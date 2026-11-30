@@ -79,7 +79,9 @@ pub fn describe(info: *const ChartInfo, buf: []u8) []const u8 {
     writeChartOverview(&writer, info) catch return buf[0..0];
 
     if (info.point_count > 0) {
-        writeDataSummary(&writer, info) catch {};
+        // A fixed writer can copy part of a label before failing. Keep only the overview.
+        const overview = writer.buffered();
+        writeDataSummary(&writer, info) catch return overview;
     }
 
     return writer.buffered();
@@ -152,9 +154,12 @@ pub fn summarize(info: *const ChartInfo, buf: []u8) []const u8 {
     writer.print("{s}", .{info.getTitle()}) catch return buf[0..0];
 
     if (info.point_count > 0 and info.max_value != null) {
-        writer.print(": max {d:.1}", .{info.max_value.?}) catch {};
+        // Return the longest complete prefix rather than an incomplete statistic.
+        const title = writer.buffered();
+        writer.print(": max {d:.1}", .{info.max_value.?}) catch return title;
         if (info.min_value) |min| {
-            writer.print(", min {d:.1}", .{min}) catch {};
+            const through_maximum = writer.buffered();
+            writer.print(", min {d:.1}", .{min}) catch return through_maximum;
         }
     }
 
@@ -482,6 +487,22 @@ test "describe uses user-provided description" {
     try std.testing.expectEqualStrings("Custom description for testing", desc);
 }
 
+test "describe keeps the overview when a statistic label overflows" {
+    var buf: [MAX_DESCRIPTION_LENGTH]u8 = undefined;
+    // Leave room for the first byte of the two-byte character, but not the second.
+    const overview = "Bar Chart and 2 categories. ";
+    const prefix = overview ++ "Maximum: 180.0 (";
+    const padding: [MAX_DESCRIPTION_LENGTH - prefix.len - 1]u8 = @splat('a');
+    const label = padding ++ "é".*;
+    const info = ChartInfo{
+        .chart_type = .bar,
+        .point_count = 2,
+        .max_value = 180,
+        .max_label = &label,
+    };
+    try std.testing.expectEqualStrings(overview, describe(&info, &buf));
+}
+
 test "summarize generates short summary" {
     var buf: [MAX_SUMMARY_LENGTH]u8 = undefined;
 
@@ -496,6 +517,23 @@ test "summarize generates short summary" {
     const summary = summarize(&info, &buf);
     try std.testing.expect(summary.len > 0);
     try std.testing.expect(summary.len < MAX_SUMMARY_LENGTH);
+}
+
+test "summarize keeps only complete statistics when the buffer fills" {
+    var buf: [MAX_SUMMARY_LENGTH]u8 = undefined;
+    const title: [MAX_SUMMARY_LENGTH - ": max 250.0".len]u8 = @splat('a');
+    var info = ChartInfo{
+        .chart_type = .pie,
+        .title = &title,
+        .point_count = 5,
+        .max_value = 250,
+        .min_value = 50,
+    };
+    const expected = title ++ ": max 250.0".*;
+    try std.testing.expectEqualStrings(&expected, summarize(&info, &buf));
+
+    info.title = &(title ++ "b".*);
+    try std.testing.expectEqualStrings(info.title.?, summarize(&info, &buf));
 }
 
 test "describePoint formats correctly" {
