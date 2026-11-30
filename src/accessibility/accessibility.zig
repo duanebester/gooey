@@ -37,6 +37,9 @@ pub const Role = types.Role;
 pub const State = types.State;
 pub const Live = types.Live;
 pub const HeadingLevel = types.HeadingLevel;
+pub const Action = types.Action;
+pub const ActionRequest = types.ActionRequest;
+pub const ActionSink = types.ActionSink;
 
 pub const Fingerprint = fingerprint.Fingerprint;
 pub const computeFingerprint = fingerprint.compute;
@@ -69,18 +72,21 @@ pub noinline fn createPlatformBridge(
     element_count_max: u16,
     window: anytype,
     view: anytype,
+    actions: ActionSink,
 ) Bridge {
     std.debug.assert(element_count_max > 0);
     if (builtin.os.tag == .macos) {
-        platform_bridge.* = .{ .mac = MacBridge.init(element_count_max, window, view) };
+        platform_bridge.* = .{ .mac = MacBridge.init(element_count_max, window, view, actions) };
         return platform_bridge.mac.bridge();
     } else if (builtin.os.tag == .windows) {
-        platform_bridge.* = .{ .windows = WindowsBridge.init(element_count_max, window) };
+        platform_bridge.* = .{
+            .windows = WindowsBridge.init(element_count_max, window, actions),
+        };
         return platform_bridge.windows.bridge();
     } else if (builtin.os.tag == .freestanding) {
         platform_bridge.* = .{ .web = .{} };
         platform_bridge.web.assumed_active = true;
-        platform_bridge.web.init(element_count_max);
+        platform_bridge.web.init(element_count_max, actions);
         return platform_bridge.web.bridge();
     } else {
         platform_bridge.* = .{ .null_bridge = {} };
@@ -96,7 +102,13 @@ test {
 test "platform bridge creation" {
     var platform_bridge: PlatformBridge = undefined;
     const capacity = TreeCapacity.standard;
-    const b = createPlatformBridge(&platform_bridge, capacity.element_count_max, null, null);
+    const b = createPlatformBridge(
+        &platform_bridge,
+        capacity.element_count_max,
+        null,
+        null,
+        .refusing,
+    );
 
     var t: Tree = undefined;
     try t.initInPlace(&capacity);

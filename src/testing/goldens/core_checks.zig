@@ -8136,3 +8136,151 @@ test "focus on a keyed link that disappears moves to the link before it" {
     app.tick(now);
     try expectFocused(&app.window, .link, "bb");
 }
+
+const ActionState = struct {
+    saves: u32 = 0,
+    card_clicks: u32 = 0,
+
+    fn save(self: *ActionState) void {
+        self.saves += 1;
+    }
+
+    fn openCard(self: *ActionState) void {
+        self.card_clicks += 1;
+    }
+};
+
+const ActionApp = gooey.App(ActionState, actionRender, .{
+    .title = "Actions",
+    .width = 200,
+    .height = 200,
+    .limits = .nano,
+});
+
+// A focusable button with its own `on_click`, and a labelled card whose clickable area is
+// an unlabelled child, so a press on the card must fall back to a click at its center.
+fn actionRender(cx: *Cx) void {
+    cx.render(ui.box(.{ .style = .{ .direction = .column } }, .{
+        ui.box(.{
+            .key = .{ .name = "save" },
+            .focusable = true,
+            .on_click = cx.on(ActionState.save, .{}),
+            .a11y = .{ .role = .button, .label = "Save" },
+            .style = .{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 } },
+        }, .{}),
+        ui.box(.{
+            .key = .{ .name = "card" },
+            .a11y = .{ .role = .group, .label = "Card" },
+            .style = .{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 40 } },
+        }, .{
+            ui.box(.{
+                .key = .{ .name = "card-area" },
+                .on_click = cx.on(ActionState.openCard, .{}),
+                .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } },
+            }, .{
+                // A disabled control inside the clickable area: pressing it must not
+                // click through to the area.
+                ui.box(.{
+                    .key = .{ .name = "muted" },
+                    .a11y = .{ .role = .checkbox, .label = "Muted", .disabled = true },
+                    .style = .{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } },
+                }, .{}),
+            }),
+        }),
+    }));
+}
+
+fn a11yNodeId(window: *internals.window.Window, name: []const u8) u64 {
+    const frame = window.rendered();
+    for (frame.a11y[0..frame.a11y_count]) |*node| {
+        const text = frame.text(node.name) orelse continue;
+        if (std.mem.eql(u8, text, name)) return @backingInt(node.id);
+    }
+    std.debug.panic("no accessibility node named \"{s}\"", .{name});
+}
+
+const A11yAction = internals.accessibility.types.Action;
+
+fn postAction(app: anytype, now: *u64, action: A11yAction, id: u64) !void {
+    const request: internals.accessibility.types.ActionRequest = .{ .action = action, .id = id };
+    try testing.expect(app.window.completions.pushA11yAction(request));
+    now.* += 1;
+    app.tick(now.*);
+    now.* += 1;
+    app.tick(now.*);
+}
+
+test "an accessibility press runs on_click or clicks the node's center, and focus moves focus" {
+    // Mirrors gpui's handle_a11y_action: a node's own handler first, otherwise a synthetic
+    // click at the center of its bounds; a node gone from the frame ignores the action.
+    const app = try testing.allocator.create(ActionApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 1;
+    app.tick(now);
+    now += 1;
+    app.tick(now);
+    const save = a11yNodeId(&app.window, "Save");
+    const card = a11yNodeId(&app.window, "Card");
+
+    try postAction(app, &now, .press, save);
+    try testing.expectEqual(@as(u32, 1), app.state.saves);
+    try testing.expectEqual(@as(u32, 0), app.state.card_clicks);
+    try postAction(app, &now, .press, card);
+    try testing.expectEqual(@as(u32, 1), app.state.card_clicks);
+    try testing.expectEqual(@as(u32, 1), app.state.saves);
+    try testing.expect(app.window.pointer == null);
+    try postAction(app, &now, .press, a11yNodeId(&app.window, "Muted"));
+    try testing.expectEqual(@as(u32, 1), app.state.card_clicks);
+
+    try testing.expect(focusedNode(&app.window) == null);
+    try postAction(app, &now, .focus, save);
+    try expectFocused(&app.window, .button, "Save");
+    // The card is not focusable, so focusing it leaves focus where it was.
+    try postAction(app, &now, .focus, card);
+    try expectFocused(&app.window, .button, "Save");
+
+    const gone = @backingInt(internals.window.ElementId.root.child(.{ .name = "gone" }));
+    try postAction(app, &now, .press, gone);
+    try postAction(app, &now, .focus, gone);
+    try testing.expectEqual(@as(u32, 1), app.state.saves);
+    try testing.expectEqual(@as(u32, 1), app.state.card_clicks);
+    try expectFocused(&app.window, .button, "Save");
+}
+
+test "accessibility actions past the pending budget are refused until the next drain" {
+    const app = try testing.allocator.create(ActionApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 1;
+    app.tick(now);
+    now += 1;
+    app.tick(now);
+    const save = a11yNodeId(&app.window, "Save");
+    const ring = &app.window.completions;
+    const pending_max = internals.events.a11y_action_pending_max;
+    var posted: u32 = 0;
+    while (posted < pending_max) : (posted += 1) {
+        try testing.expect(ring.pushA11yAction(.{ .action = .press, .id = save }));
+    }
+    try testing.expect(!ring.pushA11yAction(.{ .action = .press, .id = save }));
+    now += 1;
+    app.tick(now);
+    try testing.expectEqual(pending_max, app.state.saves);
+    try testing.expect(ring.pushA11yAction(.{ .action = .press, .id = save }));
+    now += 1;
+    app.tick(now);
+    try testing.expectEqual(pending_max + 1, app.state.saves);
+}
+
+test "a link span's accessibility press runs its on_click" {
+    const app = try testing.allocator.create(LinkApp);
+    defer testing.allocator.destroy(app);
+    var now: u64 = 1;
+    try linkApp(app, 0, &now);
+    defer app.deinitHeadless();
+    try postAction(app, &now, .press, a11yNodeId(&app.window, "bbbb bbbb"));
+    try testing.expectEqual(@as(u32, 1), app.state.opened);
+}

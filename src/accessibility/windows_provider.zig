@@ -41,6 +41,7 @@ pub const Server = struct {
     provider_high_water: u16,
     free_head: u16,
     live_count: u16,
+    actions: types.ActionSink,
 
     const Self = @This();
 
@@ -48,6 +49,7 @@ pub const Server = struct {
         self: *Self,
         hwnd: win32.HWND,
         element_count_max: u16,
+        actions: types.ActionSink,
     ) error{OutOfMemory}!void {
         try self.snapshot.initInPlace(element_count_max);
         errdefer self.snapshot.deinit();
@@ -63,6 +65,7 @@ pub const Server = struct {
         self.provider_high_water = 0;
         self.free_head = index_none;
         self.live_count = 0;
+        self.actions = actions;
         self.root.initIn(self, .root, Fingerprint.INVALID);
         assert(self.root.reference_count.load(.monotonic) == 1);
         assert(self.providers.len == providerCountMax(element_count_max));
@@ -180,6 +183,7 @@ pub const Provider = struct {
     fragment_root: *const FragmentRoot.VTable,
     value: *const uia.IValueProvider.VTable,
     range_value: *const uia.IRangeValueProvider.VTable,
+    invoke: *const uia.IInvokeProvider.VTable,
     toggle: *const uia.IToggleProvider.VTable,
     expand_collapse: *const uia.IExpandCollapseProvider.VTable,
     selection_item: *const uia.ISelectionItemProvider.VTable,
@@ -200,6 +204,7 @@ pub const Provider = struct {
             .fragment_root = &fragment_root_vtable,
             .value = &value_vtable,
             .range_value = &range_value_vtable,
+            .invoke = &invoke_vtable,
             .toggle = &toggle_vtable,
             .expand_collapse = &expand_collapse_vtable,
             .selection_item = &selection_item_vtable,
@@ -314,6 +319,9 @@ pub const Provider = struct {
             uia.UIA_RangeValuePatternId => if (snapshot_mod.supportsRangeValue(role)) {
                 return @ptrCast(&self.range_value);
             },
+            uia.UIA_InvokePatternId => if (snapshot_mod.supportsInvoke(role)) {
+                return @ptrCast(&self.invoke);
+            },
             uia.UIA_TogglePatternId => if (snapshot_mod.supportsToggle(role)) {
                 return @ptrCast(&self.toggle);
             },
@@ -332,6 +340,7 @@ pub const Provider = struct {
 fn patternIdFromIid(iid: *const uia.GUID) ?i32 {
     if (uia.guidEql(iid, &uia.IID_IValueProvider)) return uia.UIA_ValuePatternId;
     if (uia.guidEql(iid, &uia.IID_IRangeValueProvider)) return uia.UIA_RangeValuePatternId;
+    if (uia.guidEql(iid, &uia.IID_IInvokeProvider)) return uia.UIA_InvokePatternId;
     if (uia.guidEql(iid, &uia.IID_IToggleProvider)) return uia.UIA_TogglePatternId;
     if (uia.guidEql(iid, &uia.IID_IExpandCollapseProvider)) return uia.UIA_ExpandCollapsePatternId;
     if (uia.guidEql(iid, &uia.IID_ISelectionItemProvider)) return uia.UIA_SelectionItemPatternId;
@@ -385,6 +394,44 @@ fn NotSupported(comptime Interface: type) type {
             return uia.UIA_E_NOTSUPPORTED;
         }
     };
+}
+
+/// Posts an action on the provider's node for the core's next drain, the lock released
+/// first so the post never waits on a UIA thread holding it. UIA wants patterns to
+/// return at once rather than wait for the result, which the core reports by events.
+fn postAction(provider: *Provider, action: types.Action) HRESULT {
+    assert(provider.kind == .element);
+    const index = provider.lockIndex() orelse return uia.UIA_E_ELEMENTNOTAVAILABLE;
+    const server = provider.server;
+    const entry = server.snapshot.entry(index);
+    assert(entry.fingerprint.eql(provider.fingerprint));
+    const id = entry.id;
+    const disabled = entry.state.disabled;
+    const actions = server.actions;
+    server.unlockExclusive();
+    if (disabled) return uia.UIA_E_ELEMENTNOTENABLED;
+    if (id == 0) return uia.UIA_E_NOTSUPPORTED;
+    if (!actions.send(action, id)) return uia.E_FAIL;
+    return uia.S_OK;
+}
+
+fn Action(
+    comptime field: []const u8,
+    comptime Interface: type,
+    comptime action: types.Action,
+) type {
+    return struct {
+        fn call(this: *Interface) callconv(.winapi) HRESULT {
+            return postAction(providerFrom(field, this), action);
+        }
+    };
+}
+
+fn fragmentSetFocus(this: *Fragment) callconv(.winapi) HRESULT {
+    const provider = providerFrom("fragment", this);
+    assert(provider.kind != .free);
+    if (provider.kind == .root) return uia.S_OK;
+    return postAction(provider, .focus);
 }
 
 fn simpleProviderOptions(this: *Simple, out: ?*i32) callconv(.winapi) HRESULT {
@@ -561,7 +608,7 @@ const fragment_vtable: Fragment.VTable = .{
     .GetRuntimeId = fragmentRuntimeId,
     .get_BoundingRectangle = fragmentBoundingRectangle,
     .GetEmbeddedFragmentRoots = fragmentEmbeddedRoots,
-    .SetFocus = NotSupported(Fragment).call,
+    .SetFocus = fragmentSetFocus,
     .get_FragmentRoot = fragmentRoot,
 };
 
@@ -704,12 +751,22 @@ fn readToggleState(_: *const Snapshot, entry: *const Entry) i32 {
     return toggleState(entry);
 }
 
+const Invoke = uia.IInvokeProvider;
+const invoke_vtable: Invoke.VTable = .{
+    .QueryInterface = Unknown("invoke", Invoke).queryInterface,
+    .AddRef = Unknown("invoke", Invoke).addRef,
+    .Release = Unknown("invoke", Invoke).release,
+    .Invoke = Action("invoke", Invoke, .press).call,
+};
+
+// Toggling a checkbox is pressing it: its `on_click` flips the state the next frame
+// publishes, as a click would.
 const Toggle = uia.IToggleProvider;
 const toggle_vtable: Toggle.VTable = .{
     .QueryInterface = Unknown("toggle", Toggle).queryInterface,
     .AddRef = Unknown("toggle", Toggle).addRef,
     .Release = Unknown("toggle", Toggle).release,
-    .Toggle = NotSupported(Toggle).call,
+    .Toggle = Action("toggle", Toggle, .press).call,
     .get_ToggleState = Getter("toggle", Toggle, i32, readToggleState).get,
 };
 
@@ -1008,6 +1065,20 @@ comptime {
 const testing = std.testing;
 const Tree = tree_mod.Tree;
 
+const checkbox_id: u64 = 0x8000_0000_0000_0042;
+
+// The test fixture's action sink: records each post, as the core's ring would take it.
+var recorded: [4]types.ActionRequest = undefined;
+var recorded_count: u32 = 0;
+
+fn record(context: *anyopaque, request: types.ActionRequest) bool {
+    assert(context == @as(*anyopaque, &recorded));
+    assert(recorded_count < recorded.len);
+    recorded[recorded_count] = request;
+    recorded_count += 1;
+    return true;
+}
+
 const TestFixture = struct {
     hwnd: win32.HWND,
     tree: *Tree,
@@ -1039,7 +1110,11 @@ const TestFixture = struct {
 
         const server = try testing.allocator.create(Server);
         errdefer testing.allocator.destroy(server);
-        try server.initInPlace(hwnd, tree_mod.Capacity.standard.element_count_max);
+        recorded_count = 0;
+        try server.initInPlace(hwnd, tree_mod.Capacity.standard.element_count_max, .{
+            .context = &recorded,
+            .post = record,
+        });
         return .{ .hwnd = hwnd, .tree = tree, .server = server };
     }
 
@@ -1069,6 +1144,7 @@ const TestFixture = struct {
         self.tree.popElement();
         self.tree.endFrame();
         self.tree.getElementMut(1).?.bounds = .{ .x = 10, .y = 20, .width = 100, .height = 24 };
+        self.tree.getElementMut(1).?.id = checkbox_id;
         self.server.snapshot.rebuild(self.tree);
     }
 
@@ -1130,7 +1206,19 @@ test "providers navigate the tree and report names and patterns" {
     var state: i32 = -1;
     try testing.expectEqual(uia.S_OK, toggler.vtable.get_ToggleState(toggler, &state));
     try testing.expectEqual(uia.ToggleState_On, state);
-    try testing.expectEqual(uia.UIA_E_NOTSUPPORTED, toggler.vtable.Toggle(toggler));
+    try testing.expectEqual(uia.S_OK, toggler.vtable.Toggle(toggler));
+    try testing.expectEqual(uia.S_OK, checkbox.vtable.SetFocus(checkbox));
+    // The textbox has no core id, so it has no node to act on.
+    try testing.expectEqual(uia.UIA_E_NOTSUPPORTED, textbox.vtable.SetFocus(textbox));
+    try testing.expectEqual(@as(u32, 2), recorded_count);
+    try testing.expectEqual(types.Action.press, recorded[0].action);
+    try testing.expectEqual(checkbox_id, recorded[0].id);
+    try testing.expectEqual(types.Action.focus, recorded[1].action);
+    try testing.expectEqual(checkbox_id, recorded[1].id);
+    var invoke: ?*anyopaque = null;
+    const invoke_iid = &uia.IID_IInvokeProvider;
+    const invoke_result = checkbox.vtable.QueryInterface(checkbox, invoke_iid, &invoke);
+    try testing.expectEqual(uia.E_NOINTERFACE, invoke_result);
     var value: ?*anyopaque = null;
     const value_iid = &uia.IID_IValueProvider;
     const value_result = checkbox.vtable.QueryInterface(checkbox, value_iid, &value);

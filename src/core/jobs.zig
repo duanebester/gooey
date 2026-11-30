@@ -397,7 +397,7 @@ pub const Pool = struct {
         self.wake = service;
     }
 
-    fn wakeHost(self: *Pool) void {
+    pub fn wakeHost(self: *Pool) void {
         self.wake_mutex.lockUncancelable(self.io);
         defer self.wake_mutex.unlock(self.io);
         if (self.wake) |service| service.wake(service.context);

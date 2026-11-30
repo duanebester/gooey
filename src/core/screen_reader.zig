@@ -53,6 +53,8 @@ fn push(tree: *a11y.Tree, frame: *const records.Frame, node: *const records.A11y
         .orientation = if (node.range) |range| range.orientation else null,
     });
     const element = tree.getElementMut(index).?;
+    element.id = @backingInt(node.id);
+    element.href = if (node.href.len > 0) frame.text(node.href) else null;
     element.bounds = .{
         .x = node.bounds.x,
         .y = node.bounds.y,

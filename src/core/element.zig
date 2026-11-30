@@ -348,8 +348,8 @@ pub const Link = struct {
     /// A stable identity for focus across frames. Without it the link's id is the text's
     /// id and the span's index, so inserting a span before it moves focus.
     key: ?Key = null,
-    /// The link's URL, kept on its accessibility node as `A11y.href` is for a box. As for a
-    /// box, the platform bridge does not publish it yet; Gooey never opens it.
+    /// The link's URL, kept on its accessibility node as `A11y.href` is for a box, which
+    /// VoiceOver reads as the URL; Gooey never opens it.
     href: ?[]const u8 = null,
 };
 

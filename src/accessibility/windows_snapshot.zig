@@ -26,6 +26,8 @@ pub const Text = struct {
 
 pub const Entry = struct {
     fingerprint: Fingerprint,
+    /// The core's id for the node, which Invoke, Toggle, and SetFocus send back.
+    id: u64,
     bounds: layout.BoundingBox,
     value_now: f32,
     value_min: f32,
@@ -182,6 +184,7 @@ pub const Snapshot = struct {
         assert(element.parent == null or element.parent.? < index);
         const target = &self.entries[index];
         target.fingerprint = element.fingerprint;
+        target.id = element.id;
         target.bounds = element.bounds;
         target.value_now = element.value_now orelse 0;
         target.value_min = element.value_min orelse 0;
@@ -355,6 +358,13 @@ pub fn supportsRangeValue(role: types.Role) bool {
     };
 }
 
+pub fn supportsInvoke(role: types.Role) bool {
+    return switch (role) {
+        .button, .link, .menuitem => true,
+        else => false,
+    };
+}
+
 pub fn supportsToggle(role: types.Role) bool {
     return switch (role) {
         .checkbox, .switch_ => true,
@@ -384,7 +394,8 @@ pub fn isSelected(role: types.Role, state: types.State) bool {
 
 comptime {
     assert(limits.a11y_element_count_ceiling < index_none);
-    assert(@sizeOf(Entry) <= 96);
+    // 96 bytes before the node's core id, which actions name it by.
+    assert(@sizeOf(Entry) <= 104);
     assert(limits.a11y_element_count_ceiling * text_bytes_element_max <= std.math.maxInt(u32));
     assert(name_bytes_max <= value_bytes_max);
 }

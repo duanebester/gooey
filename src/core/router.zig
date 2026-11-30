@@ -9,6 +9,7 @@ const input = @import("../input/mod.zig");
 const keymap = @import("keymap.zig");
 const text_engine = @import("text_engine.zig");
 const debugger = @import("debugger.zig");
+const a11y_types = @import("../accessibility/types.zig");
 
 const assert = std.debug.assert;
 
@@ -942,6 +943,72 @@ pub fn routeJob(window: *Window, entry: *const events.JobEntry) void {
     if (effects.click_request) |id| clickRequested(window, id, null);
     window.jobs.finishDelivery(entry);
     window.render_requested = true;
+}
+
+/// Runs an assistive technology's action the way gpui's `handle_a11y_action` does. A
+/// press runs the node's `on_click` as keyboard activation does; a node with none, such as
+/// a labelled container, gets a click at the center of its bounds, so the control drawn
+/// there handles it. Focus moves keyboard focus, ring shown, as Tab does. A node gone
+/// from the rendered frame ignores the action: the user acted on a tree one frame stale.
+/// A disabled node ignores a press, as UIA's providers refuse one: its fallback click
+/// would otherwise reach an enabled ancestor, such as the row around a disabled checkbox.
+pub fn routeA11yAction(window: *Window, request: *const a11y_types.ActionRequest) void {
+    window.assertPhase(.drain);
+    assert(request.id != 0);
+    const id: ElementId = @fromBackingInt(request.id);
+    const frame = window.rendered();
+    const index = findRecord(frame, id);
+    if (index != index_none) assert(frame.hits[index].id == id);
+    switch (request.action) {
+        .press => {
+            const node = findA11yNode(frame, id);
+            if (node) |found| {
+                if (found.state.disabled) return;
+            }
+            if (index != index_none) {
+                if (frame.handlerAt(frame.hits[index].on_click)) |handler| {
+                    _ = invoke(window, handler, null, null, id);
+                    return;
+                }
+            }
+            clickAt(window, (node orelse return).bounds);
+        },
+        .focus => {
+            if (index == index_none) return;
+            if (frame.hits[index].focusable) setFocus(window, id, true);
+        },
+    }
+}
+
+fn findA11yNode(frame: *const records.Frame, id: ElementId) ?*const records.A11yNode {
+    assert(id != .root);
+    assert(frame.a11y_count <= frame.a11y.len);
+    for (frame.a11y[0..frame.a11y_count]) |*node| {
+        if (node.id == id) return node;
+    }
+    return null;
+}
+
+/// A left click at the center of `bounds`, routed as the platform's would be. The real
+/// pointer has not moved, so its position and hover are restored afterwards.
+fn clickAt(window: *Window, bounds: records.Rect) void {
+    assert(std.math.isFinite(bounds.x));
+    assert(std.math.isFinite(bounds.y));
+    if (bounds.width <= 0 or bounds.height <= 0) return;
+    const pointer = window.pointer;
+    const mouse: input.MouseEvent = .{
+        .position = .{
+            .x = @floatCast(bounds.x + bounds.width / 2),
+            .y = @floatCast(bounds.y + bounds.height / 2),
+        },
+        .button = .left,
+        .click_count = 1,
+        .modifiers = .{},
+    };
+    routeInput(window, &.{ .mouse_down = mouse });
+    routeInput(window, &.{ .mouse_up = mouse });
+    window.pointer = pointer;
+    updateHover(window);
 }
 
 fn invoke(

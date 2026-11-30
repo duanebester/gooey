@@ -10,6 +10,13 @@ pub const Element = struct {
 
     role: types.Role,
 
+    /// The core's `ElementId` for this node, which bridges send back in an
+    /// `ActionRequest`; 0 (the root id) for a node with no core element.
+    id: u64 = 0,
+
+    /// A link's target, for bridges that publish one (VoiceOver's URL attribute).
+    href: ?[]const u8 = null,
+
     name: ?[]const u8 = null,
 
     description: ?[]const u8 = null,
@@ -73,12 +80,14 @@ pub const Element = struct {
         var h = std.hash.Wyhash.init(0);
 
         h.update(std.mem.asBytes(&self.fingerprint));
+        h.update(std.mem.asBytes(&self.id));
 
         h.update(std.mem.asBytes(&self.state));
 
         if (self.name) |n| h.update(n);
         if (self.value) |v| h.update(v);
         if (self.description) |d| h.update(d);
+        if (self.href) |link| h.update(link);
 
         if (self.selection) |s| h.update(std.mem.asBytes(&s));
 

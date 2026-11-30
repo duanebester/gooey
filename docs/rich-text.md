@@ -229,12 +229,10 @@ the name, `focused` when held, and as bounds the union of its drawn segments ins
 clip. A shown link with no visible segment, scrolled away, has its first shown line's box
 instead. The node nests under the nearest accessible ancestor, as a box does.
 
-What reaches assistive technology is what a box's node reaches today: role, name, state,
-and bounds. The node records `href`, as `A11y.href` does for a box, but the platform
-bridge does not yet publish `href` for either, and no platform action routes to a
-handler. A screen reader user activates a link as a keyboard user does: Tab to it, then
-Return. Publishing `href` and accessibility actions is a bridge change for boxes and links
-together.
+What reaches assistive technology is what a box's node reaches: role, name, state,
+bounds, and `href` where the bridge publishes one (VoiceOver's URL attribute). An
+assistive technology's press on the link node runs the link's `on_click`, and its focus
+moves keyboard focus to the link, as for a box (accessibility.md, Actions).
 
 `emitAccessibility` runs before `emitFragment`, which is where segment positions are
 known. The accessibility pass appends each link's node with the text's bounds and stores

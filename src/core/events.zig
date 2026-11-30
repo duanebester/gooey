@@ -1,6 +1,8 @@
 const std = @import("std");
 const input = @import("../input/mod.zig");
 const clipboard = @import("clipboard.zig");
+const a11y_types = @import("../accessibility/types.zig");
+const FixedArray = @import("fixed_array.zig").FixedArray;
 
 const assert = std.debug.assert;
 
@@ -102,6 +104,15 @@ pub const JobEntry = struct {
 
     pub const result_index_none: u32 = std.math.maxInt(u32);
 };
+
+/// Accessibility actions waiting for the next drain. An assistive technology sends one
+/// action per user gesture and every tick drains them all, so two cover a double press
+/// within one frame. Past it `ActionSink.post` returns false and the bridge reports a
+/// failed action, which the user can repeat. They sit beside the ring's slots rather than
+/// in them, so the completion budget apps declare does not change.
+pub const a11y_action_pending_max: u32 = 2;
+
+pub const A11yActions = FixedArray(a11y_types.ActionRequest, a11y_action_pending_max);
 
 pub const JobInbox = struct {
     entries: []JobEntry,
@@ -348,6 +359,10 @@ pub const CompletionRing = struct {
     path_bytes_max: u32,
     head: std.atomic.Value(u32),
     tail: std.atomic.Value(u32),
+    /// Accessibility actions posted and not yet drained, written under `producer_mutex`.
+    a11y_actions: A11yActions,
+    /// `a11y_actions.len`, readable without the mutex so a drain with none skips it.
+    a11y_pending: std.atomic.Value(u32),
     producer_mutex: std.Io.Mutex,
     io: std.Io,
 
@@ -381,6 +396,8 @@ pub const CompletionRing = struct {
         self.path_bytes_max = options.dialog_path_bytes_max;
         self.head = .init(0);
         self.tail = .init(0);
+        self.a11y_actions = .{};
+        self.a11y_pending = .init(0);
         self.producer_mutex = .init;
         self.io = options.io;
     }
@@ -459,6 +476,33 @@ pub const CompletionRing = struct {
         self.head.store(head +% 1, .release);
     }
 
+    /// Returns false, keeping nothing, when `a11y_action_pending_max` actions already wait:
+    /// the caller is a platform accessibility call that can report failure.
+    pub fn pushA11yAction(self: *CompletionRing, request: a11y_types.ActionRequest) bool {
+        assert(request.id != 0);
+        assert(@backingInt(request.action) <= @backingInt(a11y_types.Action.focus));
+        self.producer_mutex.lockUncancelable(self.io);
+        defer self.producer_mutex.unlock(self.io);
+        assert(self.a11y_actions.len <= a11y_action_pending_max);
+        if (self.a11y_actions.len == a11y_action_pending_max) return false;
+        self.a11y_actions.appendAssumeCapacity(request);
+        self.a11y_pending.store(@intCast(self.a11y_actions.len), .release);
+        return true;
+    }
+
+    /// Moves the posted actions into `actions`. The mutex is taken only when some wait,
+    /// so a tick with none costs one atomic load.
+    fn drainA11yActions(self: *CompletionRing, actions: *A11yActions) void {
+        assert(actions.len == 0);
+        if (self.a11y_pending.load(.acquire) == 0) return;
+        self.producer_mutex.lockUncancelable(self.io);
+        defer self.producer_mutex.unlock(self.io);
+        for (self.a11y_actions.constSlice()) |request| actions.appendAssumeCapacity(request);
+        self.a11y_actions.clear();
+        self.a11y_pending.store(0, .release);
+        assert(actions.len > 0);
+    }
+
     fn claim(self: *CompletionRing, head: u32) *Slot {
         const tail = self.tail.load(.acquire);
         assert(head -% tail <= self.slots.len);
@@ -477,9 +521,11 @@ pub const CompletionRing = struct {
         queue: *EventQueue,
         image: *?ImageDecoded,
         jobs: *JobInbox,
+        actions: *A11yActions,
     ) void {
         assert(jobs.count == 0);
         assert(jobs.entries.len >= self.slots.len);
+        assert(actions.len == 0);
         const head = self.head.load(.acquire);
         var tail = self.tail.load(.monotonic);
         assert(head -% tail <= self.slots.len);
@@ -498,6 +544,7 @@ pub const CompletionRing = struct {
             }
         }
         self.tail.store(tail, .release);
+        self.drainA11yActions(actions);
     }
 
     fn slotOutcome(self: *const CompletionRing, slot: *const Slot) Completion.Outcome {
@@ -624,7 +671,8 @@ test "completion ring delivers distinct outcomes in order" {
     var image: ?ImageDecoded = null;
     var job_entries: [8]JobEntry = undefined;
     var jobs: JobInbox = .{ .entries = &job_entries, .count = 0 };
-    ring.drainInto(&queue, &image, &jobs);
+    var actions: A11yActions = .{};
+    ring.drainInto(&queue, &image, &jobs, &actions);
     try std.testing.expectEqual(@as(u32, 0), jobs.count);
     const events = queue.pending();
     try std.testing.expectEqual(@as(usize, 3), events.len);
@@ -670,7 +718,8 @@ test "completion ring holds a selection of exactly the dialog path budget per re
     var image: ?ImageDecoded = null;
     var job_entries: [8]JobEntry = undefined;
     var jobs: JobInbox = .{ .entries = &job_entries, .count = 0 };
-    ring.drainInto(&queue, &image, &jobs);
+    var actions: A11yActions = .{};
+    ring.drainInto(&queue, &image, &jobs, &actions);
     try std.testing.expectEqual(@as(u32, 0), jobs.count);
     const events = queue.pending();
     try std.testing.expectEqual(@as(usize, 2), events.len);

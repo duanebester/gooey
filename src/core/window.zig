@@ -549,6 +549,7 @@ pub const Window = struct {
     images: images_mod.Loader,
     jobs: jobs_mod.Pool,
     job_inbox: events.JobInbox,
+    a11y_actions: events.A11yActions,
     retained: retained_mod.Retained,
     inputs: text_engine.InputPool,
     areas: text_engine.AreaPool,
@@ -692,9 +693,23 @@ pub const Window = struct {
 
     pub fn bindScreenReader(self: *Window, native_window: anytype, native_view: anytype) void {
         assert(self.phase == .idle);
-        self.screen_reader.bindPlatform(native_window, native_view);
+        self.screen_reader.bindPlatform(native_window, native_view, .{
+            .context = self,
+            .post = postA11yAction,
+        });
         self.screen_reader_poll = .{};
         assert(self.screen_reader.bridgeAddressValid());
+    }
+
+    /// A bridge's `ActionSink.post`, from any thread: the action waits in the completion
+    /// ring for the next drain, and the host's wake schedules that drain.
+    fn postA11yAction(context: *anyopaque, request: a11y_types.ActionRequest) bool {
+        const self: *Window = @ptrCast(@alignCast(context));
+        assert(request.id != 0);
+        assert(self.completions.slots.len > 0);
+        if (!self.completions.pushA11yAction(request)) return false;
+        self.jobs.wakeHost();
+        return true;
     }
 
     pub fn bindWake(self: *Window, service: ?images_mod.WakeService) void {
@@ -960,6 +975,7 @@ fn initRuntimeStorage(self: *Window, gpa: std.mem.Allocator, options: *const Opt
         .count = 0,
     };
     errdefer gpa.free(self.job_inbox.entries);
+    self.a11y_actions = .{};
     self.dialog_handlers = try gpa.alloc(?handler_mod.Handler, limits.events.dialog_count_max);
     errdefer gpa.free(self.dialog_handlers);
     @memset(self.dialog_handlers, null);

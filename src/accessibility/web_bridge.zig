@@ -7,6 +7,8 @@ const Fingerprint = fingerprint_mod.Fingerprint;
 const constants = @import("constants.zig");
 const reservation = @import("../core/reservation.zig");
 
+const assert = std.debug.assert;
+
 const verbose_init_logging = false;
 
 extern "env" fn consoleLog(ptr: [*]const u8, len: u32) void;
@@ -57,6 +59,9 @@ pub const WebBridge = struct {
 
     slot_active: []bool = &.{},
 
+    /// The core's id for each slot's node, which a DOM click or focus sends back.
+    ids: []u64 = &.{},
+
     slot_count: u16 = 0,
 
     focused_slot: ?u16 = null,
@@ -65,11 +70,14 @@ pub const WebBridge = struct {
 
     check_counter: u32 = 0,
 
+    actions: types.ActionSink = .refusing,
+
     const Self = @This();
 
-    pub noinline fn init(self: *Self, element_count_max: u16) void {
+    pub noinline fn init(self: *Self, element_count_max: u16, actions: types.ActionSink) void {
         std.debug.assert(self.container_id == 0);
         std.debug.assert(element_count_max > 0);
+        self.actions = actions;
         self.reserveSlots(element_count_max) catch {
             std.log.err("accessibility: web bridge slot reservation failed", .{});
             self.assumed_active = false;
@@ -77,6 +85,7 @@ pub const WebBridge = struct {
         };
         std.debug.assert(self.dom_ids.len == element_count_max);
         self.container_id = js_createContainer();
+        active_bridge = self;
     }
 
     fn reserveSlots(self: *Self, element_count_max: u16) error{OutOfMemory}!void {
@@ -86,7 +95,11 @@ pub const WebBridge = struct {
         const fingerprints = try reservation.reserve(Fingerprint, element_count_max);
         errdefer reservation.release(Fingerprint, fingerprints, 0);
 
+        const ids = try reservation.reserve(u64, element_count_max);
+        errdefer reservation.release(u64, ids, 0);
+
         self.slot_active = try reservation.reserve(bool, element_count_max);
+        self.ids = ids;
         self.dom_ids = dom_ids;
         self.fingerprint_to_slot = fingerprints;
     }
@@ -178,6 +191,7 @@ pub const WebBridge = struct {
 
             self.slot_active[slot] = true;
             self.fingerprint_to_slot[slot] = elem.fingerprint;
+            self.ids[slot] = elem.id;
         }
     }
 
@@ -432,13 +446,16 @@ pub const WebBridge = struct {
 
     fn deinit_(ptr: *anyopaque) void {
         const self = castSelf(ptr);
+        if (active_bridge == self) active_bridge = null;
         if (self.dom_ids.len == 0) return;
         reservation.release(bool, self.slot_active, self.slot_count);
+        reservation.release(u64, self.ids, self.slot_count);
         reservation.release(Fingerprint, self.fingerprint_to_slot, self.slot_count);
         reservation.release(u32, self.dom_ids, self.slot_count);
         self.dom_ids = &.{};
         self.fingerprint_to_slot = &.{};
         self.slot_active = &.{};
+        self.ids = &.{};
         self.slot_count = 0;
     }
 
@@ -490,7 +507,41 @@ pub const WebBridge = struct {
     fn castSelf(ptr: *anyopaque) *Self {
         return @ptrCast(@alignCast(ptr));
     }
+
+    /// The action for a DOM event on the hidden element `dom_id`; false for an element
+    /// whose node is gone or has no core id, or a full action budget.
+    fn domAction(self: *Self, dom_id: u32, action: types.Action) bool {
+        std.debug.assert(dom_id != 0);
+        std.debug.assert(self.slot_count <= self.dom_ids.len);
+        for (self.dom_ids[0..self.slot_count], 0..) |slot_dom_id, slot| {
+            if (slot_dom_id != dom_id) continue;
+            if (!self.slot_active[slot] or self.ids[slot] == 0) return false;
+            return self.actions.send(action, self.ids[slot]);
+        }
+        return false;
+    }
 };
+
+/// The bridge `a11yAction` reaches; the browser runs one app on one thread.
+var active_bridge: ?*WebBridge = null;
+
+/// Called by the page when an assistive technology clicks (`action` 0, a press) or
+/// focuses (1) a hidden element, so screen readers' activation reaches the core.
+fn a11yAction(dom_id: u32, action: u32) callconv(.c) bool {
+    const self = active_bridge orelse return false;
+    assert(self.dom_ids.len > 0);
+    if (dom_id == 0) return false;
+    const kind: types.Action = switch (action) {
+        0 => .press,
+        1 => .focus,
+        else => return false,
+    };
+    return self.domAction(dom_id, kind);
+}
+
+comptime {
+    @export(&a11yAction, .{ .name = "a11yAction" });
+}
 
 comptime {
     std.debug.assert(@sizeOf(WebBridge) < 256);

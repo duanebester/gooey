@@ -28,7 +28,7 @@ pub const WindowsBridge = struct {
 
     const Self = @This();
 
-    pub fn init(element_count_max: u16, host: ?*uia.Host) Self {
+    pub fn init(element_count_max: u16, host: ?*uia.Host, actions: types.ActionSink) Self {
         assert(element_count_max > 0);
         var self: Self = .{ .host = host, .server = null, .com_entered = false, .changes = .{} };
         const window_host = host orelse return self;
@@ -40,7 +40,7 @@ pub const WindowsBridge = struct {
             std.log.err("accessibility: UI Automation storage reservation failed", .{});
             return self;
         };
-        storage[0].initInPlace(hwnd, element_count_max) catch {
+        storage[0].initInPlace(hwnd, element_count_max, actions) catch {
             reservation.release(Server, storage, 1);
             std.log.err("accessibility: UI Automation storage reservation failed", .{});
             return self;
@@ -257,7 +257,11 @@ comptime {
 const testing = std.testing;
 
 test "an inert bridge without a window is safe to drive" {
-    var inert = WindowsBridge.init(tree_mod.Capacity.standard.element_count_max, null);
+    var inert = WindowsBridge.init(
+        tree_mod.Capacity.standard.element_count_max,
+        null,
+        .refusing,
+    );
     const b = inert.bridge();
     defer b.deinit();
 
@@ -299,7 +303,11 @@ test "a bridge on a real window publishes its root, syncs, and tears down cleanl
     defer _ = win32.DestroyWindow(hwnd);
 
     var host: uia.Host = .{ .hwnd = hwnd };
-    var windows_bridge = WindowsBridge.init(tree_mod.Capacity.standard.element_count_max, &host);
+    var windows_bridge = WindowsBridge.init(
+        tree_mod.Capacity.standard.element_count_max,
+        &host,
+        .refusing,
+    );
     const b = windows_bridge.bridge();
     try testing.expect(host.root != null);
     try testing.expect(windows_bridge.server != null);

@@ -1,5 +1,7 @@
 const std = @import("std");
 
+const assert = std.debug.assert;
+
 pub const Role = enum(u8) {
     button = 0,
     checkbox = 1,
@@ -293,6 +295,44 @@ pub const Live = enum(u2) {
 pub const Orientation = enum(u1) {
     horizontal = 0,
     vertical = 1,
+};
+
+/// What an assistive technology asks a node to do: `press` is VoiceOver's press, UIA's
+/// Invoke, and a DOM click; `focus` is UIA's SetFocus. The core routes both the way
+/// keyboard activation and Tab do (`router.routeA11yAction`).
+pub const Action = enum(u8) { press, focus };
+
+/// An action on one node, named by the `ElementId` the core gave the node
+/// (`Element.id`), so the core resolves it against its rendered frame.
+pub const ActionRequest = struct {
+    action: Action,
+    id: u64,
+};
+
+/// Where a bridge posts actions. `post` is safe from any thread and returns false when
+/// the core's reserved action slots are full, which the bridge reports to the assistive
+/// technology as a failed action.
+pub const ActionSink = struct {
+    context: *anyopaque,
+    post: *const fn (context: *anyopaque, request: ActionRequest) bool,
+
+    pub fn send(self: ActionSink, action: Action, id: u64) bool {
+        assert(id != 0);
+        assert(@backingInt(action) <= @backingInt(Action.focus));
+        return self.post(self.context, .{ .action = action, .id = id });
+    }
+
+    /// For bridges with no core behind them, such as tests of the bridge alone: every
+    /// action fails, as a full sink's would.
+    pub const refusing: ActionSink = .{ .context = &refusing_context, .post = refuse };
+
+    var refusing_context: u8 = 0;
+
+    fn refuse(context: *anyopaque, request: ActionRequest) bool {
+        assert(context == @as(*anyopaque, &refusing_context));
+        assert(request.id != 0);
+        return false;
+    }
 };
 
 pub const HeadingLevel = enum(u3) {

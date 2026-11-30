@@ -147,7 +147,7 @@ target. `role` is required; every other field has a default.
 | `live`          | `Live`         | How changes inside the element are reported.       |
 | `pos_in_set`    | `?u16`         | One-based position among `set_size` siblings.      |
 | `set_size`      | `?u16`         | Number of siblings in the set.                     |
-| `href`          | `?[]const u8`  | A link target. No bridge reads it yet.             |
+| `href`          | `?[]const u8`  | A link target. VoiceOver reads it as the URL.      |
 
 A heading, from `src/examples/accessible_form.zig`. The label repeats the visible text
 because the `ui.text` child is not read:
@@ -365,9 +365,9 @@ All bridges live in `src/accessibility/`.
 
 | Platform | Bridge               | API              | Status                                     |
 | -------- | -------------------- | ---------------- | ------------------------------------------ |
-| macOS    | `mac_bridge.zig`     | NSAccessibility  | Read-only tree and announcements           |
-| Windows  | `windows_bridge.zig` | UI Automation    | Read-only tree and announcements           |
-| Web      | `web_bridge.zig`     | Hidden ARIA DOM  | Partial attributes and announcements       |
+| macOS    | `mac_bridge.zig`     | NSAccessibility  | Tree, announcements, press                 |
+| Windows  | `windows_bridge.zig` | UI Automation    | Tree, announcements, press and focus       |
+| Web      | `web_bridge.zig`     | Hidden ARIA DOM  | Partial attributes, announcements, actions |
 | Linux    | none                 | none             | No screen-reader support (decision 12)     |
 
 **macOS.** The bridge keeps a pool of `NSAccessibilityElement` objects keyed by
@@ -376,21 +376,26 @@ fingerprint. It sets role, label, value (a toggle without a value reports `check
 and children. Text fields also answer the selected range, character count, and line and
 range queries. It posts focus-changed, value-changed, and selected-text-changed
 notifications, and sends announcements with high priority for `.assertive` and medium
-for `.polite`. It does not expose `description`,
+for `.polite`. A link's `href` is its URL attribute. VoiceOver's press (VO-Space)
+posts a press action. It does not expose `description`,
 `heading_level`, `expanded`, `has_popup`, or set positions. It runs only while
 `NSWorkspace.isVoiceOverEnabled` is true.
 
 **Windows.** The bridge serves UI Automation providers from a snapshot of the tree. It
 exposes control type, name, help text (`description`), focus, enabled, live setting,
 heading level, set position and size, ARIA role, bounds in screen pixels, and hit testing.
-Patterns by role: Value, Range Value, Toggle, Expand Collapse, and Selection Item.
+Patterns by role: Invoke (buttons, links, menu items), Value, Range Value, Toggle, Expand
+Collapse, and Selection Item. Invoke and Toggle post a press action and SetFocus a focus
+action; they return at once, and a disabled node refuses them.
 Announcements are notification events, which need Windows 10 1709. It runs once a client
 asks for the root or while `UiaClientsAreListening` is true.
 
 **Web.** The bridge mirrors the tree into a visually hidden DOM under `#gooey-a11y-root`
 with ARIA roles. It sets `aria-label`, the state attributes (`aria-checked`,
 `aria-disabled`, `aria-expanded`, `aria-haspopup`, and the others from `State`), bounds,
-and DOM focus, and speaks announcements through a live region. It does not set the value,
+and DOM focus, and speaks announcements through a live region. A click on a hidden
+element, which is how screen readers activate one, posts a press action, and focusing it
+posts a focus action. It does not set the value,
 `description`, heading level, `live`, or set positions. The web host always reports a
 screen reader as present, so the tree is published on every frame.
 
@@ -398,8 +403,22 @@ screen reader as present, so the tree is published on every frame.
 was removed rather than kept as a stub. Frames still record accessibility nodes (the tests
 read them), but nothing is published, and Orca cannot see a Gooey app.
 
-No bridge supports actions. A screen reader cannot press, toggle, set a value, expand, or
-move focus through the accessibility API; users fall back to the keyboard and pointer.
+### Actions
+
+A bridge posts an assistive technology's action on a node through an `ActionSink`, naming
+the node by the `ElementId` the core gave it. The action waits in the completion ring,
+beside its counted slots, and wakes the host like a job result; the next drain routes it
+as gpui's `handle_a11y_action` does (`router.routeA11yAction`):
+
+- **Press** runs the node's `on_click`, as Return on a focused control does. A node with
+  no `on_click`, such as a labelled card whose clickable area is a child, gets a left
+  click at the center of its bounds instead, and the pointer's real position is restored.
+- **Focus** moves keyboard focus to a focusable node, ring shown, as Tab does.
+
+A node gone from the rendered frame ignores the action: the user acted on a tree one frame
+old. At most `events.a11y_action_pending_max` (2) actions wait for one drain; past it
+`post` returns false and the bridge reports a failed action, which the user can repeat.
+Setting a value and expanding have no action yet.
 
 ## Capacity limits
 
@@ -501,7 +520,8 @@ this repository but is not API.
 - Focus that leaves tries the nearest 32 Tab stops on each side; past those, or when a modal
   covers it, it is dropped and the next Tab starts from the first control.
 - `Select` has no type-ahead.
-- No bridge supports actions (press, toggle, set value, expand, focus).
+- Bridges route press and focus only; set value, expand, and select are not supported.
+  macOS has no focus action, because VoiceOver moves its own cursor without asking.
 - Linux has no screen-reader support (contract decision 12).
 - macOS: VoiceOver reports a 0x0 frame for many elements, including headings and radio
   buttons. It does not read plain arrow or Option+arrow caret moves in a `TextInput`,
@@ -510,7 +530,8 @@ this repository but is not API.
   relationships and selection containers are not exposed.
 - Web: value, `description`, heading level, and set positions are not exported, and no
   web build of `accessible_form` exists.
-- `href` reaches the rendered frame but no bridge reads it.
+- Only macOS publishes `href`; UI Automation has no link-target property and the web
+  bridge does not set one.
 - `State.pressed`, `readonly`, `required`, `invalid`, `busy`, and `hidden` have no
   `ui.A11y` field, so the core never sets them.
 - There is no public query for whether a screen reader is running (contract C8, deferred).

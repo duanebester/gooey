@@ -174,13 +174,20 @@ fn applyFont(window: *Window) void {
 
 fn drain(window: *Window) bool {
     window.setPhase(.idle, .drain);
-    window.completions.drainInto(&window.queue, &window.images.landed, &window.job_inbox);
+    window.completions.drainInto(
+        &window.queue,
+        &window.images.landed,
+        &window.job_inbox,
+        &window.a11y_actions,
+    );
     if (window.images.landed != null) window.render_requested = true;
     const pending = window.queue.pending();
     for (pending) |*event| router.route(window, event);
     window.queue.clear();
     for (window.job_inbox.pending()) |*entry| router.routeJob(window, entry);
     window.job_inbox.count = 0;
+    for (window.a11y_actions.constSlice()) |*request| router.routeA11yAction(window, request);
+    window.a11y_actions.clear();
     window.clipboard.flush();
     window.store.freeRemoved();
     if (window.jobs.runQueued()) window.render_requested = true;
