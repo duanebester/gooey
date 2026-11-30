@@ -44,6 +44,8 @@ pub const MacBridge = struct {
 
     check_counter: u32 = 0,
 
+    actions: types.ActionSink = .refusing,
+
     const Self = @This();
 
     const frame_unset = layout.BoundingBox{ .x = 0, .y = 0, .width = -1, .height = -1 };
@@ -53,6 +55,9 @@ pub const MacBridge = struct {
 
         fingerprint: fingerprint_mod.Fingerprint = fingerprint_mod.Fingerprint.INVALID,
 
+        /// The core's id for the node, which `accessibilityPerformPress` sends back.
+        id: u64 = 0,
+
         active: bool = false,
 
         value_hash: u64 = 0,
@@ -60,6 +65,8 @@ pub const MacBridge = struct {
 
         selection: ?TextSelection = null,
 
+        /// The node's bounds in the content view, which `accessibilityFrame` converts to
+        /// screen space when asked, so the frame follows the window when it moves.
         frame: layout.BoundingBox = frame_unset,
         has_children: bool = false,
         has_contents: bool = false,
@@ -68,8 +75,6 @@ pub const MacBridge = struct {
             self: *Wrapper,
             elem: *const tree_mod.Element,
             parent_ns: objc.Object,
-            ns_window: ?objc.Object,
-            content_view: ?objc.Object,
         ) void {
             std.debug.assert(elem.fingerprint.isValid());
             std.debug.assert(parent_ns.value != null);
@@ -92,6 +97,7 @@ pub const MacBridge = struct {
             const title = if (elem.role == .separator) elem.name else null;
             setAccessibilityTitle(ns, title);
             setAccessibilityHelp(ns, elem.description);
+            setAccessibilityURL(ns, elem.href);
 
             if (elem.value) |value| {
                 setAccessibilityValue(ns, value);
@@ -110,27 +116,19 @@ pub const MacBridge = struct {
             setAccessibilityFocused(ns, elem.state.focused);
             if (isSelectable(elem.role)) setAccessibilitySelected(ns, elem.state.selected);
 
-            self.refreshFrame(elem, ns_window, content_view);
+            self.refreshFrame(elem);
             self.notifyChanges(ns, elem);
 
             self.fingerprint = elem.fingerprint;
+            self.id = elem.id;
             self.active = true;
         }
 
-        fn refreshFrame(
-            self: *Wrapper,
-            elem: *const tree_mod.Element,
-            ns_window: ?objc.Object,
-            content_view: ?objc.Object,
-        ) void {
-            const ns = self.ns_element.?;
+        fn refreshFrame(self: *Wrapper, elem: *const tree_mod.Element) void {
+            std.debug.assert(self.ns_element != null);
             std.debug.assert(elem.fingerprint.isValid());
             if (elem.bounds.width <= 0 or elem.bounds.height <= 0) return;
-            const screen = convertToScreenRect(elem.bounds, ns_window, content_view);
-            std.debug.assert(screen.width >= 0);
-            if (std.meta.eql(self.frame, screen)) return;
-            setAccessibilityFrame(ns, screen);
-            self.frame = screen;
+            self.frame = elem.bounds;
         }
 
         fn notifyChanges(self: *Wrapper, ns: objc.Object, elem: *const tree_mod.Element) void {
@@ -159,15 +157,21 @@ pub const MacBridge = struct {
 
             self.active = false;
             self.fingerprint = fingerprint_mod.Fingerprint.INVALID;
+            self.id = 0;
             self.value_hash = 0;
             self.value_synced = false;
             self.selection = null;
         }
     };
 
-    pub fn init(element_count_max: u16, window: ?objc.Object, view: ?objc.Object) Self {
+    pub fn init(
+        element_count_max: u16,
+        window: ?objc.Object,
+        view: ?objc.Object,
+        actions: types.ActionSink,
+    ) Self {
         std.debug.assert(element_count_max > 0);
-        var self = Self{};
+        var self = Self{ .actions = actions };
         self.reserveSlots(element_count_max) catch {
             std.log.err("accessibility: VoiceOver wrapper reservation failed", .{});
             return self;
@@ -192,6 +196,10 @@ pub const MacBridge = struct {
     }
 
     pub fn bridge(self: *Self) bridge_mod.Bridge {
+        // The bridge lives at its final address once the core asks for its interface, so
+        // the element class's press method can reach it; one window has one bridge.
+        std.debug.assert(self.wrapper_count <= self.wrappers.len);
+        active_bridge = self;
         return .{
             .ptr = self,
             .vtable = &vtable,
@@ -240,7 +248,7 @@ pub const MacBridge = struct {
             if (wrapper.ns_element == null) continue;
             const index = tree.findElementByFingerprint(wrapper.fingerprint) orelse continue;
             const elem = tree.getElement(index).?;
-            wrapper.refreshFrame(elem, self.root_element, self.content_view);
+            wrapper.refreshFrame(elem);
         }
     }
 
@@ -403,7 +411,8 @@ pub const MacBridge = struct {
 
         const parent_ns = self.resolveParentNS(tree, elem, self.root_element orelse root);
 
-        self.wrappers[slot].update(elem, parent_ns, self.root_element, self.content_view);
+        self.wrappers[slot].update(elem, parent_ns);
+        if (self.wrappers[slot].ns_element) |ns| writeSlot(ns, slot);
     }
 
     fn resolveParentNS(
@@ -487,6 +496,7 @@ pub const MacBridge = struct {
         const self = castSelf(ptr);
 
         self.publishFocus(null);
+        if (active_bridge == self) active_bridge = null;
 
         for (self.wrappers[0..self.wrapper_count]) |*w| {
             if (w.ns_element) |ns| {
@@ -624,6 +634,22 @@ fn setAccessibilityHelp(elem: objc.Object, help: ?[]const u8) void {
     const ns_help = createNSStringFromSlice(text) orelse return;
     defer releaseNSObject(ns_help);
     elem.msgSend(void, "setAccessibilityHelp:", .{ns_help.value});
+}
+
+/// A link's target as VoiceOver's URL attribute, which it reads with the link.
+fn setAccessibilityURL(elem: objc.Object, href: ?[]const u8) void {
+    std.debug.assert(elem.value != null);
+    const text = href orelse {
+        elem.msgSend(void, "setAccessibilityURL:", .{@as(objc.c.id, null)});
+        return;
+    };
+    std.debug.assert(text.len <= 65535);
+    const ns_text = createNSStringFromSlice(text) orelse return;
+    defer releaseNSObject(ns_text);
+    const NSURL = objc.getClass("NSURL") orelse return;
+    // Nil for text NSURL cannot parse, which clears the attribute as no href would.
+    const url: objc.c.id = NSURL.msgSend(objc.c.id, "URLWithString:", .{ns_text.value});
+    elem.msgSend(void, "setAccessibilityURL:", .{url});
 }
 
 fn clearAccessibilityLabel(elem: objc.Object) void {
@@ -774,18 +800,6 @@ fn convertToScreenRect(
     };
 }
 
-fn setAccessibilityFrame(elem: objc.Object, bounds: layout.BoundingBox) void {
-    std.debug.assert(elem.value != null);
-    std.debug.assert(!std.math.isNan(bounds.x) and !std.math.isNan(bounds.y));
-
-    const frame = NSRect{
-        .origin = .{ .x = @floatCast(bounds.x), .y = @floatCast(bounds.y) },
-        .size = .{ .width = @floatCast(bounds.width), .height = @floatCast(bounds.height) },
-    };
-
-    elem.msgSend(void, "setAccessibilityFrame:", .{frame});
-}
-
 fn postFocusChangedNotification(elem: objc.Object) void {
     std.debug.assert(elem.value != null);
     postNotification(elem, NSAccessibilityFocusedUIElementChangedNotification);
@@ -853,6 +867,49 @@ test "utf16Length counts surrogate pairs" {
 
 var element_class: ?objc.Class = null;
 
+/// Each GooeyAccessibilityElement's wrapper slot, an untyped `u32` ivar written at every
+/// sync, so `performPress` and `elementFrame` find their wrapper in one step. VoiceOver
+/// asks every element's frame about twice a second while it runs; a scan of the wrappers
+/// made that O(n²), 23.5 ms per pass at 8,192 elements (ReleaseFast, Apple silicon).
+const slot_ivar = "_gooeyWrapperSlot";
+var slot_ivar_offset: usize = 0;
+
+extern "c" fn class_getInstanceVariable(cls: objc.c.Class, name: [*:0]const u8) objc.c.Ivar;
+extern "c" fn ivar_getOffset(ivar: objc.c.Ivar) isize;
+
+fn slotPointer(element: objc.c.id) *u32 {
+    std.debug.assert(element != null);
+    std.debug.assert(slot_ivar_offset > 0);
+    return @ptrFromInt(@intFromPtr(element) + slot_ivar_offset);
+}
+
+fn writeSlot(element: objc.Object, slot: u16) void {
+    std.debug.assert(element.value != null);
+    std.debug.assert(slot < limits_ceiling);
+    slotPointer(element.value).* = slot;
+}
+
+const limits_ceiling = @import("../core/limits.zig").a11y_element_count_ceiling;
+
+/// The wrapper that owns `element`, or null for an element no active bridge owns. The slot
+/// is checked against the wrapper's own element, so a stale or zeroed slot misses.
+fn wrapperOf(element: objc.c.id) ?*MacBridge.Wrapper {
+    std.debug.assert(element != null);
+    const bridge_self = active_bridge orelse return null;
+    std.debug.assert(bridge_self.wrapper_count <= bridge_self.wrappers.len);
+    const slot = slotPointer(element).*;
+    if (slot < bridge_self.wrapper_count) {
+        const wrapper = &bridge_self.wrappers[slot];
+        const ns = wrapper.ns_element orelse return null;
+        if (ns.value == element) return wrapper;
+    }
+    return null;
+}
+
+/// The bridge whose wrappers the element class's methods search; AppKit calls them on the
+/// main thread, where the core syncs the wrappers too.
+var active_bridge: ?*MacBridge = null;
+
 fn registerElementClass() void {
     if (element_class != null) return;
     const NSAccessibilityElement = objc.getClass("NSAccessibilityElement") orelse
@@ -870,14 +927,54 @@ fn registerElementClass() void {
         .{ "accessibilityLineForIndex:", textLineForIndex },
         .{ "accessibilityRangeForLine:", textRangeForLine },
         .{ "accessibilityRangeForIndex:", textRangeForIndex },
+        .{ "accessibilityPerformPress", performPress },
+        .{ "accessibilityFrame", elementFrame },
     };
     inline for (methods) |method| {
         if (!cls.addMethod(method[0], method[1])) {
             std.debug.panic("GooeyAccessibilityElement: adding {s} failed", .{method[0]});
         }
     }
+    // A plain integer ivar ("I"), not an object one, so the runtime never retains it.
+    const alignment_log2 = std.math.log2_int(u8, @alignOf(u32));
+    if (objc.c.class_addIvar(cls.value, slot_ivar, @sizeOf(u32), alignment_log2, "I") == 0) {
+        @panic("GooeyAccessibilityElement: adding " ++ slot_ivar ++ " failed");
+    }
     objc.registerClassPair(cls);
+    const offset = ivar_getOffset(class_getInstanceVariable(cls.value, slot_ivar));
+    std.debug.assert(offset > 0);
+    slot_ivar_offset = @intCast(offset);
     element_class = cls;
+}
+
+/// VoiceOver's press (VO-Space) on a node: posts a press for the core's next drain. NO
+/// tells VoiceOver the press failed, for a node already gone or a full action budget.
+fn performPress(self: objc.c.id, _: objc.c.SEL) callconv(.c) bool {
+    std.debug.assert(self != null);
+    const wrapper = wrapperOf(self) orelse return false;
+    std.debug.assert(wrapper.ns_element.?.value == self);
+    if (!wrapper.active or wrapper.id == 0) return false;
+    // NO for a disabled node, which the core would ignore, so VoiceOver says so.
+    if (!wrapper.ns_element.?.msgSend(bool, "isAccessibilityEnabled", .{})) return false;
+    return active_bridge.?.actions.send(.press, wrapper.id);
+}
+
+/// The node's screen frame, converted from its view bounds on each query rather than
+/// stored, so it follows the window through a move that builds no frame. A zero rect
+/// for an element no wrapper owns, which VoiceOver treats as offscreen.
+fn elementFrame(self: objc.c.id, _: objc.c.SEL) callconv(.c) NSRect {
+    std.debug.assert(self != null);
+    const none: NSRect = .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 0, .height = 0 } };
+    const wrapper = wrapperOf(self) orelse return none;
+    if (wrapper.frame.width < 0) return none;
+    const bridge_self = active_bridge.?;
+    const view = bridge_self.content_view;
+    const screen = convertToScreenRect(wrapper.frame, bridge_self.root_element, view);
+    std.debug.assert(screen.width >= 0);
+    return .{
+        .origin = .{ .x = screen.x, .y = screen.y },
+        .size = .{ .width = screen.width, .height = screen.height },
+    };
 }
 
 fn textValue(self: objc.c.id) ?objc.Object {
@@ -1049,11 +1146,12 @@ fn releaseNSObject(obj: objc.Object) void {
 comptime {
     std.debug.assert(@sizeOf(MacBridge) <= 1024 * 1024);
 
-    std.debug.assert(@sizeOf(MacBridge.Wrapper) <= 64);
+    // 64 bytes before the node's core id, which a press names it by.
+    std.debug.assert(@sizeOf(MacBridge.Wrapper) <= 72);
 }
 
 test "mac bridge initialization" {
-    var bridge_impl = MacBridge.init(8, null, null);
+    var bridge_impl = MacBridge.init(8, null, null, .refusing);
     const b = bridge_impl.bridge();
     defer b.deinit();
 
@@ -1075,7 +1173,7 @@ test "mac bridge wrapper lifecycle" {
 }
 
 test "mac bridge slot management" {
-    var bridge_impl = MacBridge.init(8, null, null);
+    var bridge_impl = MacBridge.init(8, null, null, .refusing);
     defer bridge_impl.bridge().deinit();
 
     const fp1 = fingerprint_mod.compute(.button, "Button1", null, 0);
@@ -1104,7 +1202,7 @@ test "a full wrapper pool reclaims elements that left the tree in skipped frames
     var tree: tree_mod.Tree = undefined;
     try tree.initInPlace(&capacity);
     defer tree.deinit();
-    var bridge_impl = MacBridge.init(capacity.element_count_max, null, null);
+    var bridge_impl = MacBridge.init(capacity.element_count_max, null, null, .refusing);
     defer bridge_impl.bridge().deinit();
 
     _ = bridge_impl.findOrAllocSlot(fingerprint_mod.compute(.button, "Old A", null, 0)).?;
@@ -1129,7 +1227,8 @@ const TestRig = struct {
     root: objc.Object,
 
     fn init(rig: *TestRig) !void {
-        rig.bridge_impl = MacBridge.init(tree_mod.Capacity.standard.element_count_max, null, null);
+        const element_count_max = tree_mod.Capacity.standard.element_count_max;
+        rig.bridge_impl = MacBridge.init(element_count_max, null, null, .refusing);
         rig.root = createNSAccessibilityElement().?;
         rig.bridge_impl.root_element = rig.root;
         rig.bridge_impl.voiceover_active = true;
@@ -1191,6 +1290,71 @@ test "mac bridge moves the frame of an element whose content did not change" {
     try std.testing.expectEqual(@as(f64, 70), moved.origin.y);
     const still = rig.native(.button, "Reset").msgSend(NSRect, "accessibilityFrame", .{});
     try std.testing.expectEqual(@as(f64, 200), still.origin.y);
+}
+
+test "each element finds its own wrapper in one step, and an unowned element finds none" {
+    // The root is a GooeyAccessibilityElement no wrapper owns: its zeroed slot names
+    // wrapper 0, whose element differs, so the lookup must miss rather than alias it.
+    var rig: TestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    rig.tree.beginFrame();
+    rig.leaf(.button, "Submit", 10);
+    rig.leaf(.button, "Reset", 40);
+    rig.leaf(.checkbox, "Terms", 70);
+    rig.tree.endFrame();
+    rig.sync();
+    try std.testing.expectEqual(@as(u16, 3), rig.bridge_impl.wrapper_count);
+    for ([_][]const u8{ "Submit", "Reset" }) |name| {
+        const ns = rig.native(.button, name);
+        const wrapper = wrapperOf(ns.value).?;
+        try std.testing.expectEqual(ns.value, wrapper.ns_element.?.value);
+    }
+    const terms = rig.native(.checkbox, "Terms");
+    const frame = terms.msgSend(NSRect, "accessibilityFrame", .{});
+    try std.testing.expectEqual(@as(f64, 80), frame.size.width);
+    try std.testing.expect(wrapperOf(rig.root.value) == null);
+    const unowned = rig.root.msgSend(NSRect, "accessibilityFrame", .{});
+    try std.testing.expectEqual(@as(f64, 0), unowned.size.width);
+}
+
+test "mac bridge frame follows its window through a move that builds no frame" {
+    // A window move publishes no frame, so a frame stored at sync would stay where the
+    // window was. Move a real window by an uneven offset with no sync between reads.
+    var rig: TestRig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    const NSWindow = objc.getClass("NSWindow").?;
+    const content_rect = NSRect{
+        .origin = .{ .x = 100, .y = 100 },
+        .size = .{ .width = 300, .height = 200 },
+    };
+    const window = NSWindow.msgSend(objc.Object, "alloc", .{}).msgSend(
+        objc.Object,
+        "initWithContentRect:styleMask:backing:defer:",
+        .{ content_rect, @as(u64, 0), @as(u64, 2), true },
+    );
+    try std.testing.expect(window.value != null);
+    window.msgSend(void, "setReleasedWhenClosed:", .{false});
+    defer window.release();
+    // A plain content view has no Gooey focus ivar, so deinit must not see it.
+    rig.bridge_impl.root_element = window;
+    rig.bridge_impl.content_view = window.msgSend(objc.Object, "contentView", .{});
+    defer {
+        rig.bridge_impl.root_element = rig.root;
+        rig.bridge_impl.content_view = null;
+    }
+    rig.tree.beginFrame();
+    rig.leaf(.button, "Submit", 10);
+    rig.tree.endFrame();
+    rig.sync();
+    const submit = rig.native(.button, "Submit");
+    const before = submit.msgSend(NSRect, "accessibilityFrame", .{});
+    try std.testing.expectEqual(@as(f64, 80), before.size.width);
+    window.msgSend(void, "setFrameOrigin:", .{@TypeOf(content_rect.origin){ .x = 140, .y = 130 }});
+    const after = submit.msgSend(NSRect, "accessibilityFrame", .{});
+    try std.testing.expectEqual(before.origin.x + 40, after.origin.x);
+    try std.testing.expectEqual(before.origin.y + 30, after.origin.y);
 }
 
 test "mac bridge clears the children of a reused wrapper that became a leaf" {

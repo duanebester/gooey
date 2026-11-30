@@ -13,6 +13,8 @@ pub const E_NOINTERFACE: HRESULT = @bitCast(@as(u32, 0x8000_4002));
 pub const E_POINTER: HRESULT = @bitCast(@as(u32, 0x8000_4003));
 pub const E_INVALIDARG: HRESULT = @bitCast(@as(u32, 0x8007_0057));
 pub const E_OUTOFMEMORY: HRESULT = @bitCast(@as(u32, 0x8007_000E));
+pub const E_FAIL: HRESULT = @bitCast(@as(u32, 0x8000_4005));
+pub const UIA_E_ELEMENTNOTENABLED: HRESULT = @bitCast(@as(u32, 0x8004_0200));
 pub const UIA_E_ELEMENTNOTAVAILABLE: HRESULT = @bitCast(@as(u32, 0x8004_0201));
 pub const UIA_E_NOTSUPPORTED: HRESULT = @bitCast(@as(u32, 0x8004_0204));
 
@@ -93,6 +95,7 @@ pub const LiveSetting_Assertive: i32 = 2;
 pub const HeadingLevel_None: i32 = 80050;
 pub const HeadingLevel1: i32 = 80051;
 
+pub const UIA_InvokePatternId: i32 = 10000;
 pub const UIA_ValuePatternId: i32 = 10002;
 pub const UIA_RangeValuePatternId: i32 = 10003;
 pub const UIA_ExpandCollapsePatternId: i32 = 10005;
@@ -193,6 +196,13 @@ pub const IID_IRangeValueProvider: GUID = .{
     .data2 = 0x33E6,
     .data3 = 0x4691,
     .data4 = .{ 0xAF, 0xE1, 0x2B, 0xE7, 0x27, 0x4B, 0x3D, 0x33 },
+};
+
+pub const IID_IInvokeProvider: GUID = .{
+    .data1 = 0x54FC_B24B,
+    .data2 = 0xE18E,
+    .data3 = 0x47A2,
+    .data4 = .{ 0xB4, 0xD3, 0xEC, 0xCB, 0xE7, 0x75, 0x99, 0xA2 },
 };
 
 pub const IID_IToggleProvider: GUID = .{
@@ -319,6 +329,18 @@ pub const IRangeValueProvider = extern struct {
         get_Minimum: GetFn(Self, f64),
         get_LargeChange: GetFn(Self, f64),
         get_SmallChange: GetFn(Self, f64),
+    };
+};
+
+pub const IInvokeProvider = extern struct {
+    vtable: *const VTable,
+
+    const Self = @This();
+    pub const VTable = extern struct {
+        QueryInterface: QueryInterfaceFn(Self),
+        AddRef: ReferenceFn(Self),
+        Release: ReferenceFn(Self),
+        Invoke: ActionFn(Self),
     };
 };
 

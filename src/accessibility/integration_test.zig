@@ -386,7 +386,13 @@ test "zero overhead pattern" {
 
 test "platform bridge creation" {
     var platform_bridge: PlatformBridge = undefined;
-    const b = a11y.createPlatformBridge(&platform_bridge, element_count_max, null, null);
+    const b = a11y.createPlatformBridge(
+        &platform_bridge,
+        element_count_max,
+        null,
+        null,
+        .refusing,
+    );
 
     const tree = try createTree();
     defer destroyTree(tree);
@@ -404,7 +410,13 @@ test "platform bridge creation" {
 
 test "platform bridge with full frame sync" {
     var platform_bridge: PlatformBridge = undefined;
-    const b = a11y.createPlatformBridge(&platform_bridge, element_count_max, null, null);
+    const b = a11y.createPlatformBridge(
+        &platform_bridge,
+        element_count_max,
+        null,
+        null,
+        .refusing,
+    );
 
     const tree = try createTree();
     defer destroyTree(tree);
@@ -441,7 +453,7 @@ test "macos bridge slot allocation" {
 
     const fingerprint = @import("fingerprint.zig");
 
-    var mac_bridge = MacBridge.init(element_count_max, null, null);
+    var mac_bridge = MacBridge.init(element_count_max, null, null, .refusing);
     defer mac_bridge.bridge().deinit();
 
     const fp1 = fingerprint.compute(.button, "Button1", null, 0);
@@ -469,7 +481,7 @@ test "macos bridge slot reuse after invalidation" {
 
     const fingerprint = @import("fingerprint.zig");
 
-    var mac_bridge = MacBridge.init(element_count_max, null, null);
+    var mac_bridge = MacBridge.init(element_count_max, null, null, .refusing);
     const b = mac_bridge.bridge();
     defer b.deinit();
 
@@ -489,7 +501,7 @@ test "macos bridge slot reuse after invalidation" {
 test "macos bridge voiceover detection" {
     if (builtin.os.tag != .macos) return;
 
-    var mac_bridge = MacBridge.init(element_count_max, null, null);
+    var mac_bridge = MacBridge.init(element_count_max, null, null, .refusing);
     const b = mac_bridge.bridge();
 
     const is_active = b.isActive();
@@ -501,7 +513,7 @@ test "macos bridge voiceover detection" {
 test "macos bridge full lifecycle" {
     if (builtin.os.tag != .macos) return;
 
-    var mac_bridge = MacBridge.init(element_count_max, null, null);
+    var mac_bridge = MacBridge.init(element_count_max, null, null, .refusing);
     const b = mac_bridge.bridge();
 
     const tree = try createTree();

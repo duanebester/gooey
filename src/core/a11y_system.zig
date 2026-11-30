@@ -26,7 +26,12 @@ pub const A11ySystem = struct {
         std.debug.assert(!self.bridge.isActive());
     }
 
-    pub fn bindPlatform(self: *Self, window: anytype, view: anytype) void {
+    pub fn bindPlatform(
+        self: *Self,
+        window: anytype,
+        view: anytype,
+        actions: a11y.ActionSink,
+    ) void {
         std.debug.assert(self.bridgeAddressValid());
         self.bridge.deinit();
         self.enabled = false;
@@ -37,6 +42,7 @@ pub const A11ySystem = struct {
             @intCast(self.tree.elements.len),
             window,
             view,
+            actions,
         );
         std.debug.assert(self.bridgeAddressValid());
     }
@@ -109,7 +115,7 @@ test "A11ySystem: initInPlace produces a disabled, freshly-counted system" {
     var sys: A11ySystem = undefined;
     try sys.initInPlace(&a11y.TreeCapacity.standard);
     defer sys.deinit();
-    sys.bindPlatform(null, null);
+    sys.bindPlatform(null, null, .refusing);
 
     try testing.expectEqual(false, sys.isEnabled());
     try testing.expectEqual(@as(u32, 0), sys.check_counter);
@@ -121,7 +127,7 @@ test "A11ySystem: a by-value copy is detected as a dangling bridge" {
     const original = try testing.allocator.create(A11ySystem);
     defer testing.allocator.destroy(original);
     try original.initInPlace(&a11y.TreeCapacity.standard);
-    original.bindPlatform(null, null);
+    original.bindPlatform(null, null, .refusing);
     defer original.deinit();
 
     const copy = try testing.allocator.create(A11ySystem);

@@ -10,6 +10,13 @@ pub const Element = struct {
 
     role: types.Role,
 
+    /// The core's `ElementId` for this node, which bridges send back in an
+    /// `ActionRequest`; 0 (the root id) for a node with no core element.
+    id: u64 = 0,
+
+    /// A link's target, for bridges that publish one (VoiceOver's URL attribute).
+    href: ?[]const u8 = null,
+
     name: ?[]const u8 = null,
 
     description: ?[]const u8 = null,
@@ -70,6 +77,10 @@ pub const Element = struct {
         std.debug.assert(self.fingerprint.isValid() or self.role == .presentation);
         std.debug.assert(@as(u16, @bitCast(self.state)) <= 0x0FFF);
 
+        // A constant seed lets the compiler fold the hasher's setup; the core id is folded
+        // into the result instead (below), so a node whose id changes under the same
+        // fingerprint resyncs. Hashing the id, or seeding with it, cost every frame diff
+        // 10% and 1.5% more instructions.
         var h = std.hash.Wyhash.init(0);
 
         h.update(std.mem.asBytes(&self.fingerprint));
@@ -79,6 +90,7 @@ pub const Element = struct {
         if (self.name) |n| h.update(n);
         if (self.value) |v| h.update(v);
         if (self.description) |d| h.update(d);
+        if (self.href) |link| h.update(link);
 
         if (self.selection) |s| h.update(std.mem.asBytes(&s));
 
@@ -92,7 +104,8 @@ pub const Element = struct {
 
         h.update(std.mem.asBytes(&self.heading_level));
 
-        return @truncate(h.final());
+        // Core ids are mixed hashes, so their low half alone tells two ids apart.
+        return @truncate(h.final() ^ self.id);
     }
 
     pub fn hasChildren(self: *const Self) bool {
@@ -263,4 +276,18 @@ test "element container check" {
 
     elem.role = .listbox;
     try std.testing.expect(elem.isContainer());
+}
+
+test "contentHash changes with the core id and the href, so a bridge resyncs them" {
+    // Two keyed rows with equal labels can trade ids under one fingerprint; a bridge
+    // that kept the old id would press the other row.
+    const fp = fingerprint_mod.compute(.link, "Docs", null, 0);
+    var elem = Element.init(fp, .link);
+    elem.id = 0x8000_0000_0000_0001;
+    const first = elem.contentHash();
+    elem.id = 0x8000_0000_0000_0002;
+    try std.testing.expect(elem.contentHash() != first);
+    const second = elem.contentHash();
+    elem.href = "https://a.b";
+    try std.testing.expect(elem.contentHash() != second);
 }

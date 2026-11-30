@@ -799,6 +799,12 @@
           el.setAttribute("role", role);
           el.setAttribute("tabindex", "-1");
           el.id = `gooey-a11y-${id}`;
+          // A screen reader's activation arrives as a click, its focus move as focus.
+          el.addEventListener("click", (event) => {
+            event.preventDefault();
+            wasmInstance.exports.a11yAction(id, 0);
+          });
+          el.addEventListener("focus", () => wasmInstance.exports.a11yAction(id, 1));
           a11yElementPool.set(id, el);
           return id;
         },
