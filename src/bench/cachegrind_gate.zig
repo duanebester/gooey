@@ -185,7 +185,10 @@ fn binaryPath(buffer: []u8, args: *const Args, side: Side, module: []const u8) [
 
 fn fileExists(io: Io, path: []const u8) bool {
     std.debug.assert(path.len > 0);
-    Dir.cwd().access(io, path, .{}) catch return false;
+    Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => fail("cannot access {s}: {s}", .{ path, @errorName(err) }),
+    };
     return true;
 }
 
@@ -203,7 +206,10 @@ fn listBenchmarks(
         @tagName(side),
         module,
     }) catch fail("path too long", .{});
-    Dir.cwd().deleteTree(io, json_dir) catch {};
+    // Stale results would contaminate this run; deleteTree already accepts a missing path.
+    Dir.cwd().deleteTree(io, json_dir) catch |err| {
+        fail("cannot clear {s}: {s}", .{ json_dir, @errorName(err) });
+    };
     Dir.cwd().createDirPath(io, json_dir) catch |err| fail("cannot create {s}: {s}", .{ json_dir, @errorName(err) });
 
     const argv = [_][]const u8{ binary, "--json-dir", json_dir };

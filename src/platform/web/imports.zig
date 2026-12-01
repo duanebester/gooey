@@ -9,13 +9,13 @@ pub fn logRaw(comptime msg: []const u8) void {
 
 pub fn log(comptime fmt: []const u8, args: anytype) void {
     var buf: [1024]u8 = undefined;
-    const str = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    const str = std.fmt.bufPrint(&buf, fmt, args) catch "Gooey log message too long";
     consoleLog(str.ptr, @intCast(str.len));
 }
 
 pub fn err(comptime fmt: []const u8, args: anytype) void {
     var buf: [1024]u8 = undefined;
-    const str = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    const str = std.fmt.bufPrint(&buf, fmt, args) catch "Gooey error message too long";
     consoleError(str.ptr, @intCast(str.len));
 }
 

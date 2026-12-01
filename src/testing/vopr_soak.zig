@@ -43,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
     while (started < options.jobs) : (started += 1) {
         threads[started] = try std.Thread.spawn(.{}, Soak.work, .{ &soak, init.gpa });
     }
-    soak.reportUntilDeadline();
+    try soak.reportUntilDeadline();
 }
 
 fn parseArgs(args: []const [*:0]const u8) ?Options {
@@ -204,11 +204,11 @@ const Soak = struct {
         appendTo(self.io, self.results, &self.results_len, tail);
     }
 
-    fn reportUntilDeadline(self: *Soak) void {
+    fn reportUntilDeadline(self: *Soak) !void {
         const second_count_max = (self.options.minutes + 1) * 60 + seed_timeout_seconds;
         var second: u64 = 1;
         while (second <= second_count_max) : (second += 1) {
-            self.io.sleep(.fromSeconds(1), .awake) catch {};
+            try self.io.sleep(.fromSeconds(1), .awake);
             const done = self.finished();
             if (done or second % progress_interval_seconds == 0) {
                 self.reportOnce();

@@ -158,8 +158,14 @@ pub fn validate(tree: *const Tree) ValidationResult {
 }
 
 pub fn dumpTree(tree: *const Tree) void {
-    const writer = std.io.getStdErr().writer();
-    dumpTreeTo(tree, writer) catch {};
+    const result = dump: {
+        const stderr = std.debug.lockStderr(&.{});
+        defer std.debug.unlockStderr();
+        break :dump dumpTreeTo(tree, stderr.terminal().writer);
+    };
+    result catch |err| {
+        std.log.warn("accessibility tree dump failed: {s}", .{@errorName(err)});
+    };
 }
 
 pub fn dumpTreeTo(tree: *const Tree, writer: anytype) !void {
@@ -175,8 +181,8 @@ pub fn dumpTreeTo(tree: *const Tree, writer: anytype) !void {
         tree.parent_stack.len,
     });
 
-    if (tree.focused_fingerprint.toU64() != Fingerprint.INVALID.toU64()) {
-        try writer.print("Focused: 0x{x:0>16}\n", .{tree.focused_fingerprint.toU64()});
+    if (tree.focused_fingerprint) |focused| {
+        try writer.print("Focused: 0x{x:0>16}\n", .{focused.toU64()});
     }
 
     try writer.print("\n--- Elements ---\n", .{});
@@ -279,8 +285,8 @@ fn dumpElementTo(elem: Element, index: usize, tree: *const Tree, writer: anytype
         }
     }
 
-    if (elem.heading_level > 0) {
-        try writer.print(" h{d}", .{elem.heading_level});
+    if (elem.heading_level != .none) {
+        try writer.print(" {s}", .{@tagName(elem.heading_level)});
     }
 
     if (elem.live != .off) {
@@ -299,10 +305,9 @@ pub fn formatElement(elem: *const Element, buf: []u8) []const u8 {
 
     if (elem.name) |name| {
         const truncated = if (name.len > 20) name[0..20] else name;
-        writer.print(": \"{s}\"", .{truncated}) catch {};
-        if (name.len > 20) {
-            writer.print("...", .{}) catch {};
-        }
+        const role = writer.buffered();
+        const suffix = if (truncated.len < name.len) "..." else "";
+        writer.print(": \"{s}\"{s}", .{ truncated, suffix }) catch return role;
     }
 
     return writer.buffered();
@@ -315,17 +320,16 @@ pub fn formatState(state: State, buf: []u8) []const u8 {
     inline for (@typeInfo(State).@"struct".field_names, @typeInfo(State).@"struct".field_types) |field_name, field_type| {
         if (field_type == bool) {
             if (@field(state, field_name)) {
-                if (!first) {
-                    writer.print(", ", .{}) catch {};
-                }
-                writer.print("{s}", .{field_name}) catch {};
+                const complete = writer.buffered();
+                const separator = if (first) "" else ", ";
+                writer.print("{s}{s}", .{ separator, field_name }) catch return complete;
                 first = false;
             }
         }
     }
 
     if (first) {
-        writer.print("(none)", .{}) catch {};
+        writer.writeAll("(none)") catch return buf[0..0];
     }
 
     return writer.buffered();
@@ -476,6 +480,9 @@ test "format element" {
     const result = formatElement(&elem, &buf);
     try std.testing.expect(std.mem.indexOf(u8, result, "button") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "Click me") != null);
+
+    var small_buffer: [9]u8 = undefined;
+    try std.testing.expectEqualStrings("button", formatElement(&elem, &small_buffer));
 }
 
 test "format state" {

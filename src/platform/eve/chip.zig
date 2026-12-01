@@ -329,12 +329,23 @@ fn readSpidevBufsiz() u32 {
     const fd = posix.openatZ(posix.AT.FDCWD, "/sys/module/spidev/parameters/bufsiz", .{
         .ACCMODE = .RDONLY,
         .CLOEXEC = true,
-    }, 0) catch return spidev_bufsiz_default;
+    }, 0) catch |err| {
+        // The kernel default also covers systems that do not expose the parameter.
+        if (err != error.FileNotFound) {
+            std.log.warn("eve: cannot open spidev bufsiz; using default: {t}", .{err});
+        }
+        return spidev_bufsiz_default;
+    };
     defer _ = std.c.close(fd);
     var text: [16]u8 = undefined;
-    const count = posix.read(fd, &text) catch return spidev_bufsiz_default;
-    const value = std.fmt.parseInt(u32, std.mem.trim(u8, text[0..count], " \n"), 10) catch
+    const count = posix.read(fd, &text) catch |err| {
+        std.log.warn("eve: cannot read spidev bufsiz; using default: {t}", .{err});
         return spidev_bufsiz_default;
+    };
+    const value = std.fmt.parseInt(u32, std.mem.trim(u8, text[0..count], " \n"), 10) catch |err| {
+        std.log.warn("eve: invalid spidev bufsiz; using default: {t}", .{err});
+        return spidev_bufsiz_default;
+    };
     if (value < spidev_bufsiz_reserve + message_bytes_min) return spidev_bufsiz_default;
     assert(value > spidev_bufsiz_reserve);
     return value;

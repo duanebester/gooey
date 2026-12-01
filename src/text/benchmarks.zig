@@ -238,12 +238,12 @@ const BenchAtlas = struct {
             .storage = storage,
             .upload_bytes_frame_max = 64,
             .consumer_count_max = 1,
-        }) catch unreachable;
+        }) catch |err| bench.fail("atlas uploads initialization", err);
         self.atlas.init(allocator, .{
             .kind = .text,
             .size = bench_atlas_size,
             .uploads = &self.uploads,
-        }) catch unreachable;
+        }) catch |err| bench.fail("text atlas initialization", err);
         std.debug.assert(self.atlas.size == bench_atlas_size);
         std.debug.assert(self.atlas.rows_active == 0);
     }
@@ -278,7 +278,7 @@ fn benchAtlasInsert(
 ) BenchmarkResult {
     std.debug.assert(glyph_width > 0);
     std.debug.assert(glyph_height > 0);
-    const bench_atlas = allocator.create(BenchAtlas) catch unreachable;
+    const bench_atlas = allocator.create(BenchAtlas) catch |err| bench.fail(name, err);
     defer allocator.destroy(bench_atlas);
     bench_atlas.init(allocator, storage);
     defer bench_atlas.deinit();
@@ -319,7 +319,7 @@ fn benchAtlasInsertMixed(
 ) BenchmarkResult {
     std.debug.assert(count > 0);
     std.debug.assert(count <= 1000);
-    const bench_atlas = allocator.create(BenchAtlas) catch unreachable;
+    const bench_atlas = allocator.create(BenchAtlas) catch |err| bench.fail(name, err);
     defer allocator.destroy(bench_atlas);
     bench_atlas.init(allocator, .gpu_upload);
     defer bench_atlas.deinit();
@@ -368,7 +368,7 @@ fn benchAtlasEvict(
     const shelf_count = bench_atlas_size / 32;
     const per_shelf = bench_atlas_size / 32;
     comptime std.debug.assert(count <= shelf_count);
-    const bench_atlas = allocator.create(BenchAtlas) catch unreachable;
+    const bench_atlas = allocator.create(BenchAtlas) catch |err| bench.fail(name, err);
     defer allocator.destroy(bench_atlas);
     bench_atlas.init(allocator, .gpu_upload);
     defer bench_atlas.deinit();
@@ -440,7 +440,8 @@ fn benchShapeCold(
 
     for (0..warmup_iters) |_| {
         text_sys.shape_cache.clear();
-        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+            bench.fail(name, err);
         run.deinit(allocator);
     }
 
@@ -453,7 +454,8 @@ fn benchShapeCold(
         text_sys.shape_cache.clear();
 
         const start = time.Instant.now();
-        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+            bench.fail(name, err);
         const end = time.Instant.now();
 
         last_width = run.width;
@@ -494,13 +496,15 @@ fn benchShapeWarm(
     const allocator = text_sys.run_allocator;
 
     {
-        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+            bench.fail(name, err);
         run.deinit(allocator);
     }
 
     for (0..warmup_iters) |_| {
         for (0..count) |_| {
-            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+                bench.fail(name, err);
             run.deinit(allocator);
         }
     }
@@ -513,7 +517,8 @@ fn benchShapeWarm(
     while (total_time_ns < MIN_SAMPLE_TIME_NS or iterations < min_iters) {
         const start = time.Instant.now();
         for (0..count) |_| {
-            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+                bench.fail(name, err);
             last_width = run.width;
             run.deinit(allocator);
         }
@@ -554,7 +559,8 @@ fn benchShapeWarmArena(
     const min_iters = getMinSampleIterations(count);
 
     {
-        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+            bench.fail(name, err);
         run.deinit(gpa);
     }
 
@@ -565,7 +571,8 @@ fn benchShapeWarmArena(
     for (0..warmup_iters) |_| {
         text_sys.run_allocator = arena_alloc;
         for (0..count) |_| {
-            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+                bench.fail(name, err);
             run.deinit(arena_alloc);
         }
         text_sys.run_allocator = gpa;
@@ -581,7 +588,8 @@ fn benchShapeWarmArena(
         text_sys.run_allocator = arena_alloc;
         const start = time.Instant.now();
         for (0..count) |_| {
-            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+            var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+                bench.fail(name, err);
             last_width = run.width;
             run.deinit(arena_alloc);
         }
@@ -623,15 +631,16 @@ fn benchShapeWarmInto(
     const min_iters = getMinSampleIterations(count);
 
     {
-        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch unreachable;
+        var run = text_sys.shapeText(.app, bench_text, .regular, null) catch |err|
+            bench.fail(name, err);
         run.deinit(allocator);
     }
 
     for (0..warmup_iters) |_| {
         for (0..count) |_| {
             var buf: [ShapedRunCache.MAX_GLYPHS_PER_ENTRY]ShapedGlyph = undefined;
-            var run = text_sys.shapeTextInto(.app, bench_text, .regular, null, &buf) catch
-                unreachable;
+            var run = text_sys.shapeTextInto(.app, bench_text, .regular, null, &buf) catch |err|
+                bench.fail(name, err);
             if (run.owned) run.deinit(allocator);
         }
     }
@@ -645,8 +654,8 @@ fn benchShapeWarmInto(
         const start = time.Instant.now();
         for (0..count) |_| {
             var buf: [ShapedRunCache.MAX_GLYPHS_PER_ENTRY]ShapedGlyph = undefined;
-            var run = text_sys.shapeTextInto(.app, bench_text, .regular, null, &buf) catch
-                unreachable;
+            var run = text_sys.shapeTextInto(.app, bench_text, .regular, null, &buf) catch |err|
+                bench.fail(name, err);
             last_width = run.width;
             if (run.owned) run.deinit(allocator);
         }
@@ -686,7 +695,7 @@ fn benchMeasureText(
 
     for (0..warmup_iters) |_| {
         for (0..count) |_| {
-            _ = text_sys.measureText(.app, bench_text, .regular) catch unreachable;
+            _ = text_sys.measureText(.app, bench_text, .regular) catch |err| bench.fail(name, err);
         }
     }
 
@@ -698,7 +707,8 @@ fn benchMeasureText(
     while (total_time_ns < MIN_SAMPLE_TIME_NS or iterations < min_iters) {
         const start = time.Instant.now();
         for (0..count) |_| {
-            last_width = text_sys.measureText(.app, bench_text, .regular) catch unreachable;
+            last_width = text_sys.measureText(.app, bench_text, .regular) catch |err|
+                bench.fail(name, err);
         }
         const end = time.Instant.now();
 
@@ -739,7 +749,8 @@ fn benchMeasureTextWrapped(
 
     for (0..warmup_iters) |_| {
         for (0..count) |_| {
-            _ = text_sys.measureTextEx(.app, bench_text, .regular, max_width) catch unreachable;
+            _ = text_sys.measureTextEx(.app, bench_text, .regular, max_width) catch |err|
+                bench.fail(name, err);
         }
     }
 
@@ -751,8 +762,12 @@ fn benchMeasureTextWrapped(
     while (total_time_ns < MIN_SAMPLE_TIME_NS or iterations < min_iters) {
         const start = time.Instant.now();
         for (0..count) |_| {
-            const measurement = text_sys.measureTextEx(.app, bench_text, .regular, max_width) catch
-                unreachable;
+            const measurement = text_sys.measureTextEx(
+                .app,
+                bench_text,
+                .regular,
+                max_width,
+            ) catch |err| bench.fail(name, err);
             last_line_count = measurement.line_count;
         }
         const end = time.Instant.now();
@@ -796,7 +811,8 @@ fn benchGlyphRasterCold(
         _ = text_sys.cache.grayscale_atlas.uploads.beginFrame(bench_frame_key);
         text_sys.cache.clear();
         for (glyph_ids) |glyph_id| {
-            _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch unreachable;
+            _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch |err|
+                bench.fail(name, err);
         }
     }
 
@@ -811,7 +827,8 @@ fn benchGlyphRasterCold(
 
         const start = time.Instant.now();
         for (glyph_ids) |glyph_id| {
-            const cached = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch unreachable;
+            const cached = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch |err|
+                bench.fail(name, err);
             last_advance_x = cached.advance_x;
         }
         const end = time.Instant.now();
@@ -853,13 +870,14 @@ fn benchGlyphRasterWarm(
     const min_iters = getMinSampleIterations(operation_count);
 
     for (glyph_ids) |glyph_id| {
-        _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch unreachable;
+        _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch |err| bench.fail(name, err);
     }
 
     for (0..3) |_| {
         for (0..repetitions) |_| {
             for (glyph_ids) |glyph_id| {
-                _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch unreachable;
+                _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch |err|
+                    bench.fail(name, err);
             }
         }
     }
@@ -873,7 +891,8 @@ fn benchGlyphRasterWarm(
         const start = time.Instant.now();
         for (0..repetitions) |_| {
             for (glyph_ids) |glyph_id| {
-                const cached = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch unreachable;
+                const cached = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch |err|
+                    bench.fail(name, err);
                 std.mem.doNotOptimizeAway(cached);
                 last_advance_x = cached.advance_x;
             }
@@ -918,7 +937,8 @@ fn benchGlyphRasterWarmSubpixel(
 
     for (0..BENCH_SUBPIXEL_VARIANTS) |sx| {
         for (glyph_ids) |glyph_id| {
-            _ = text_sys.getGlyphSubpixel(glyph_id, font_size, @intCast(sx), 0) catch unreachable;
+            _ = text_sys.getGlyphSubpixel(glyph_id, font_size, @intCast(sx), 0) catch |err|
+                bench.fail(name, err);
         }
     }
 
@@ -926,7 +946,8 @@ fn benchGlyphRasterWarmSubpixel(
         for (0..repetitions) |_| {
             for (0..BENCH_SUBPIXEL_VARIANTS) |sx| {
                 for (glyph_ids) |glyph_id| {
-                    _ = text_sys.getGlyphSubpixel(glyph_id, font_size, @intCast(sx), 0) catch unreachable;
+                    _ = text_sys.getGlyphSubpixel(glyph_id, font_size, @intCast(sx), 0) catch |err|
+                        bench.fail(name, err);
                 }
             }
         }
@@ -942,7 +963,12 @@ fn benchGlyphRasterWarmSubpixel(
         for (0..repetitions) |_| {
             for (0..BENCH_SUBPIXEL_VARIANTS) |sx| {
                 for (glyph_ids) |glyph_id| {
-                    const cached = text_sys.getGlyphSubpixel(glyph_id, font_size, @intCast(sx), 0) catch unreachable;
+                    const cached = text_sys.getGlyphSubpixel(
+                        glyph_id,
+                        font_size,
+                        @intCast(sx),
+                        0,
+                    ) catch |err| bench.fail(name, err);
                     std.mem.doNotOptimizeAway(cached);
                     last_advance_x = cached.advance_x;
                 }
@@ -1001,13 +1027,14 @@ fn benchGlyphRasterWarmPerGlyph(
     }
 
     for (glyph_ids) |glyph_id| {
-        _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch unreachable;
+        _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch |err| bench.fail(name, err);
     }
 
     for (0..3) |_| {
         for (0..repetitions) |_| {
             for (shaped_glyphs[0..glyph_count]) |glyph| {
-                _ = text_sys.getGlyphSubpixel(glyph.glyph_id, font_size, 0, 0) catch unreachable;
+                _ = text_sys.getGlyphSubpixel(glyph.glyph_id, font_size, 0, 0) catch |err|
+                    bench.fail(name, err);
             }
         }
     }
@@ -1021,7 +1048,12 @@ fn benchGlyphRasterWarmPerGlyph(
         const start = time.Instant.now();
         for (0..repetitions) |_| {
             for (shaped_glyphs[0..glyph_count]) |glyph| {
-                const cached = text_sys.getGlyphSubpixel(glyph.glyph_id, font_size, 0, 0) catch unreachable;
+                const cached = text_sys.getGlyphSubpixel(
+                    glyph.glyph_id,
+                    font_size,
+                    0,
+                    0,
+                ) catch |err| bench.fail(name, err);
                 std.mem.doNotOptimizeAway(cached);
                 last_advance_x = cached.advance_x;
             }
@@ -1084,7 +1116,7 @@ fn benchGlyphRasterWarmBatch(
     }
 
     for (glyph_ids) |glyph_id| {
-        _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch unreachable;
+        _ = text_sys.getGlyphSubpixel(glyph_id, font_size, 0, 0) catch |err| bench.fail(name, err);
     }
 
     for (0..3) |_| {
@@ -1096,7 +1128,7 @@ fn benchGlyphRasterWarmBatch(
                 font_size,
                 subpixel_xs[0..glyph_count],
                 out_cached[0..glyph_count],
-            ) catch unreachable;
+            ) catch |err| bench.fail(name, err);
         }
     }
 
@@ -1115,7 +1147,7 @@ fn benchGlyphRasterWarmBatch(
                 font_size,
                 subpixel_xs[0..glyph_count],
                 out_cached[0..glyph_count],
-            ) catch unreachable;
+            ) catch |err| bench.fail(name, err);
         }
         const end = time.Instant.now();
 
@@ -1209,32 +1241,22 @@ test "validate: IterationSamples divides by operation count" {
     try std.testing.expectApproxEqAbs(@as(f64, 2000.0), p.p99_per_op_ns, 1.0);
 }
 
-fn createTestTextSystem(allocator: std.mem.Allocator) ?*TextSystem {
-    const ts = allocator.create(TextSystem) catch return null;
-    const uploads = allocator.create(text.AtlasUploads) catch {
-        allocator.destroy(ts);
-        return null;
-    };
-    uploads.initHeadless(allocator, std.testing.io) catch {
-        allocator.destroy(uploads);
-        allocator.destroy(ts);
-        return null;
-    };
+fn createTestTextSystem(allocator: std.mem.Allocator) !*TextSystem {
+    const ts = try allocator.create(TextSystem);
+    errdefer allocator.destroy(ts);
 
-    ts.initInPlace(allocator, 1.0, std.testing.io, &bench_text_limits, .{
+    const uploads = try allocator.create(text.AtlasUploads);
+    errdefer allocator.destroy(uploads);
+    try uploads.initHeadless(allocator, std.testing.io);
+    errdefer uploads.deinit();
+
+    try ts.initInPlace(allocator, 1.0, std.testing.io, &bench_text_limits, .{
         .size = 1024,
         .uploads = uploads,
-    }) catch {
-        uploads.deinit();
-        allocator.destroy(uploads);
-        allocator.destroy(ts);
-        return null;
-    };
+    });
+    errdefer ts.deinit();
 
-    ts.loadSystemFont(.monospace, BENCH_FONT_SIZE) catch {
-        destroyTestTextSystem(allocator, ts);
-        return null;
-    };
+    try ts.loadSystemFont(.monospace, BENCH_FONT_SIZE);
 
     std.debug.assert(ts.getMetrics() != null);
     std.debug.assert(ts.scale_factor == 1.0);
@@ -1254,10 +1276,10 @@ fn destroyTestTextSystem(allocator: std.mem.Allocator, ts: *TextSystem) void {
 
 test "validate: text shaping produces glyphs" {
     const allocator = std.testing.allocator;
-    const ts = createTestTextSystem(allocator) orelse return;
+    const ts = try createTestTextSystem(allocator);
     defer destroyTestTextSystem(allocator, ts);
 
-    var run = ts.shapeText(.app, "Hello", .regular, null) catch return;
+    var run = try ts.shapeText(.app, "Hello", .regular, null);
     defer run.deinit(allocator);
 
     try std.testing.expect(run.glyphs.len > 0);
@@ -1266,14 +1288,14 @@ test "validate: text shaping produces glyphs" {
 
 test "validate: text shaping warm path returns consistent width" {
     const allocator = std.testing.allocator;
-    const ts = createTestTextSystem(allocator) orelse return;
+    const ts = try createTestTextSystem(allocator);
     defer destroyTestTextSystem(allocator, ts);
 
-    var run_first = ts.shapeText(.app, TEXT_SHORT, .regular, null) catch return;
+    var run_first = try ts.shapeText(.app, TEXT_SHORT, .regular, null);
     const first_width = run_first.width;
     run_first.deinit(allocator);
 
-    var run_second = ts.shapeText(.app, TEXT_SHORT, .regular, null) catch return;
+    var run_second = try ts.shapeText(.app, TEXT_SHORT, .regular, null);
     defer run_second.deinit(allocator);
 
     try std.testing.expectApproxEqAbs(first_width, run_second.width, 0.01);
@@ -1282,16 +1304,16 @@ test "validate: text shaping warm path returns consistent width" {
 
 test "validate: shapeTextInto warm path returns owned=false with correct glyphs" {
     const allocator = std.testing.allocator;
-    const ts = createTestTextSystem(allocator) orelse return;
+    const ts = try createTestTextSystem(allocator);
     defer destroyTestTextSystem(allocator, ts);
 
-    var prime = ts.shapeText(.app, TEXT_SHORT, .regular, null) catch return;
+    var prime = try ts.shapeText(.app, TEXT_SHORT, .regular, null);
     const expected_width = prime.width;
     const expected_count = prime.glyphs.len;
     prime.deinit(allocator);
 
     var buf: [ShapedRunCache.MAX_GLYPHS_PER_ENTRY]ShapedGlyph = undefined;
-    var into_run = ts.shapeTextInto(.app, TEXT_SHORT, .regular, null, &buf) catch return;
+    var into_run = try ts.shapeTextInto(.app, TEXT_SHORT, .regular, null, &buf);
     defer if (into_run.owned) into_run.deinit(allocator);
 
     try std.testing.expect(!into_run.owned);
@@ -1307,36 +1329,36 @@ test "validate: shapeTextInto warm path returns owned=false with correct glyphs"
 
 test "validate: text measurement returns positive width" {
     const allocator = std.testing.allocator;
-    const ts = createTestTextSystem(allocator) orelse return;
+    const ts = try createTestTextSystem(allocator);
     defer destroyTestTextSystem(allocator, ts);
 
-    const width = ts.measureText(.app, TEXT_SHORT, .regular) catch return;
+    const width = try ts.measureText(.app, TEXT_SHORT, .regular);
     try std.testing.expect(width > 0);
     try std.testing.expect(width < 10000);
 }
 
 test "validate: text measurement with wrapping produces multiple lines" {
     const allocator = std.testing.allocator;
-    const ts = createTestTextSystem(allocator) orelse return;
+    const ts = try createTestTextSystem(allocator);
     defer destroyTestTextSystem(allocator, ts);
 
-    const measurement = ts.measureTextEx(.app, TEXT_MEDIUM, .regular, 50.0) catch return;
+    const measurement = try ts.measureTextEx(.app, TEXT_MEDIUM, .regular, 50.0);
     try std.testing.expect(measurement.line_count >= 1);
     try std.testing.expect(measurement.width > 0);
 }
 
 test "validate: glyph rasterization produces cached glyph" {
     const allocator = std.testing.allocator;
-    const ts = createTestTextSystem(allocator) orelse return;
+    const ts = try createTestTextSystem(allocator);
     defer destroyTestTextSystem(allocator, ts);
 
-    var run = ts.shapeText(.app, "A", .regular, null) catch return;
+    var run = try ts.shapeText(.app, "A", .regular, null);
     defer run.deinit(allocator);
 
-    if (run.glyphs.len == 0) return;
+    try std.testing.expect(run.glyphs.len > 0);
 
     const glyph_id = run.glyphs[0].glyph_id;
-    const cached = ts.getGlyphSubpixel(glyph_id, BENCH_FONT_SIZE, 0, 0) catch return;
+    const cached = try ts.getGlyphSubpixel(glyph_id, BENCH_FONT_SIZE, 0, 0);
 
     try std.testing.expect(cached.advance_x > 0);
     try std.testing.expect(cached.atlas_size > 0);
@@ -1344,32 +1366,32 @@ test "validate: glyph rasterization produces cached glyph" {
 
 test "validate: resolveGlyphBatch matches per-glyph lookups" {
     const allocator = std.testing.allocator;
-    const ts = createTestTextSystem(allocator) orelse return;
+    const ts = try createTestTextSystem(allocator);
     defer destroyTestTextSystem(allocator, ts);
 
-    var run = ts.shapeText(.app, "Hello", .regular, null) catch return;
+    var run = try ts.shapeText(.app, "Hello", .regular, null);
     defer run.deinit(allocator);
 
-    if (run.glyphs.len == 0) return;
+    try std.testing.expect(run.glyphs.len > 0);
     std.debug.assert(run.glyphs.len <= MAX_UNIQUE_GLYPHS);
 
     const glyph_count = run.glyphs.len;
 
     var per_glyph: [MAX_UNIQUE_GLYPHS]CachedGlyph = undefined;
     for (run.glyphs, 0..) |glyph, i| {
-        per_glyph[i] = ts.getGlyphSubpixel(glyph.glyph_id, BENCH_FONT_SIZE, 0, 0) catch return;
+        per_glyph[i] = try ts.getGlyphSubpixel(glyph.glyph_id, BENCH_FONT_SIZE, 0, 0);
     }
 
     var subpixel_xs: [MAX_UNIQUE_GLYPHS]u8 = @splat(0);
     var batch: [MAX_UNIQUE_GLYPHS]CachedGlyph = undefined;
-    ts.resolveGlyphBatch(
+    try ts.resolveGlyphBatch(
         .app,
         run.glyphs,
         .regular,
         BENCH_FONT_SIZE,
         subpixel_xs[0..glyph_count],
         batch[0..glyph_count],
-    ) catch return;
+    );
 
     for (0..glyph_count) |i| {
         try std.testing.expectEqual(per_glyph[i].region.x, batch[i].region.x);
@@ -1475,7 +1497,7 @@ fn runAtlasBenchmarks(gpa: std.mem.Allocator, reporter: *bench.Reporter) void {
 }
 
 fn printAtlasUtilization(gpa: std.mem.Allocator) void {
-    const bench_atlas = gpa.create(BenchAtlas) catch unreachable;
+    const bench_atlas = gpa.create(BenchAtlas) catch |err| bench.fail("atlas utilization", err);
     defer gpa.destroy(bench_atlas);
     bench_atlas.init(gpa, .gpu_upload);
     defer bench_atlas.deinit();

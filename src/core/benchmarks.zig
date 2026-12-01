@@ -227,7 +227,7 @@ fn benchTriangulate(
     const warmup_count = getWarmupIterations(operation_count);
     for (0..warmup_count) |_| {
         triangulator.reset();
-        _ = triangulator.triangulate(polygon_vertices, polygon) catch unreachable;
+        _ = triangulator.triangulate(polygon_vertices, polygon) catch |err| bench.fail(name, err);
     }
 
     const min_iterations = getMinSampleIterations(operation_count);
@@ -237,7 +237,8 @@ fn benchTriangulate(
     while (sampler.total_time_ns < MIN_SAMPLE_TIME_NS or sampler.iterations < min_iterations) {
         triangulator.reset();
         const start = time.Instant.now();
-        const indices = triangulator.triangulate(polygon_vertices, polygon) catch unreachable;
+        const indices = triangulator.triangulate(polygon_vertices, polygon) catch |err|
+            bench.fail(name, err);
         const end = time.Instant.now();
         last_index_count = indices.len;
         sampler.record(end.since(start));
@@ -272,7 +273,14 @@ fn benchStrokeExpand(
 
     const warmup_count = getWarmupIterations(operation_count);
     for (0..warmup_count) |_| {
-        _ = stroke_mod.expandStroke(path_points, stroke_width, cap, join, miter_limit, closed) catch unreachable;
+        _ = stroke_mod.expandStroke(
+            path_points,
+            stroke_width,
+            cap,
+            join,
+            miter_limit,
+            closed,
+        ) catch |err| bench.fail(name, err);
     }
 
     const min_iterations = getMinSampleIterations(operation_count);
@@ -281,7 +289,14 @@ fn benchStrokeExpand(
 
     while (sampler.total_time_ns < MIN_SAMPLE_TIME_NS or sampler.iterations < min_iterations) {
         const start = time.Instant.now();
-        const result = stroke_mod.expandStroke(path_points, stroke_width, cap, join, miter_limit, closed) catch unreachable;
+        const result = stroke_mod.expandStroke(
+            path_points,
+            stroke_width,
+            cap,
+            join,
+            miter_limit,
+            closed,
+        ) catch |err| bench.fail(name, err);
         const end = time.Instant.now();
         last_output_count = result.points.len;
         sampler.record(end.since(start));
@@ -316,7 +331,14 @@ fn benchStrokeToTriangles(
 
     const warmup_count = getWarmupIterations(operation_count);
     for (0..warmup_count) |_| {
-        _ = stroke_mod.expandStrokeToTriangles(path_points, stroke_width, cap, join, miter_limit, closed) catch unreachable;
+        _ = stroke_mod.expandStrokeToTriangles(
+            path_points,
+            stroke_width,
+            cap,
+            join,
+            miter_limit,
+            closed,
+        ) catch |err| bench.fail(name, err);
     }
 
     const min_iterations = getMinSampleIterations(operation_count);
@@ -325,7 +347,14 @@ fn benchStrokeToTriangles(
 
     while (sampler.total_time_ns < MIN_SAMPLE_TIME_NS or sampler.iterations < min_iterations) {
         const start = time.Instant.now();
-        const result = stroke_mod.expandStrokeToTriangles(path_points, stroke_width, cap, join, miter_limit, closed) catch unreachable;
+        const result = stroke_mod.expandStrokeToTriangles(
+            path_points,
+            stroke_width,
+            cap,
+            join,
+            miter_limit,
+            closed,
+        ) catch |err| bench.fail(name, err);
         const end = time.Instant.now();
         last_triangle_count = result.indices.len / 3;
         sampler.record(end.since(start));

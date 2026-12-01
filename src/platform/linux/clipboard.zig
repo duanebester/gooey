@@ -353,17 +353,41 @@ pub const ClipboardState = struct {
         const offer = self.current_offer orelse return 0;
         if (!self.offer_has_text) return 0;
         var pipe_fds: [2]i32 = undefined;
-        if (std.c.pipe(&pipe_fds) != 0) return 0;
+        const pipe_result = std.c.pipe(&pipe_fds);
+        if (pipe_result != 0) {
+            const errno = std.posix.errno(pipe_result);
+            log.warn("clipboard: opening transfer pipe failed: {t}", .{errno});
+            return 0;
+        }
         const read_fd = pipe_fds[0];
+        defer _ = std.c.close(read_fd);
         dataOfferReceive(offer, MIME_TYPE_TEXT_PLAIN, pipe_fds[1]);
-        if (self.display) |display| _ = wayland.wl_display_flush(display);
-        _ = std.c.close(@intCast(pipe_fds[1]));
-        defer _ = std.c.close(@intCast(read_fd));
+        // Wayland duplicates the descriptor; keeping our writer open would prevent EOF.
+        _ = std.c.close(pipe_fds[1]);
+        if (self.display) |display| {
+            const result = wayland.wl_display_flush(display);
+            if (result < 0) {
+                // A synchronous read cannot wait for a request that was not flushed.
+                const errno = std.posix.errno(result);
+                log.warn("clipboard: flushing receive request failed: {t}", .{errno});
+                return 0;
+            }
+        }
+        return read_offer_pipe(read_fd, out);
+    }
+
+    fn read_offer_pipe(read_fd: std.posix.fd_t, out: []u8) u32 {
+        assert(read_fd >= 0);
+        assert(out.len > 0);
         var total: usize = 0;
         var reads: u32 = 0;
         while (total < out.len) : (reads += 1) {
             assert(reads <= out.len);
-            const n = std.posix.read(@intCast(read_fd), out[total..]) catch break;
+            const n = std.posix.read(@intCast(read_fd), out[total..]) catch |err| {
+                // A failed transfer must not be delivered as a partial paste.
+                log.warn("clipboard: reading text failed: {s}", .{@errorName(err)});
+                return 0;
+            };
             if (n == 0) break;
             total += n;
         }
@@ -399,7 +423,15 @@ pub const ClipboardState = struct {
         dataDeviceSetSelection(device, source, self.last_serial);
 
         if (self.display) |display| {
-            _ = wayland.wl_display_flush(display);
+            const result = wayland.wl_display_flush(display);
+            if (result < 0) {
+                const errno = std.posix.errno(result);
+                // The selection is asynchronous; the event loop can flush queued requests.
+                if (errno != .AGAIN) {
+                    log.warn("clipboard: flushing selection failed: {t}", .{errno});
+                    return false;
+                }
+            }
         }
 
         return true;
@@ -418,9 +450,13 @@ pub const ClipboardState = struct {
             if (rc < 0) {
                 const err = std.posix.errno(rc);
                 if (err == .INTR) continue;
+                log.warn("clipboard: writing text failed: {t}", .{err});
                 break;
             }
-            if (rc == 0) break;
+            if (rc == 0) {
+                log.warn("clipboard: write made no progress", .{});
+                break;
+            }
             written += @intCast(rc);
         }
 
@@ -605,4 +641,17 @@ pub fn setText(text: []const u8) bool {
 
 pub fn readText(out: []u8) u32 {
     return global_state.readText(out);
+}
+
+test "clipboard pipe does not return a prefix after a failed read" {
+    var pipe_fds: [2]std.posix.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.pipe2(&pipe_fds, .{ .NONBLOCK = true }));
+    defer _ = std.c.close(pipe_fds[0]);
+    defer _ = std.c.close(pipe_fds[1]);
+
+    const text = "abc";
+    var target: [8]u8 = undefined;
+    try std.testing.expectEqual(@as(isize, text.len), std.c.write(pipe_fds[1], text, text.len));
+    // The first read gets the prefix; the next gets WouldBlock rather than EOF.
+    try std.testing.expectEqual(@as(u32, 0), ClipboardState.read_offer_pipe(pipe_fds[0], &target));
 }

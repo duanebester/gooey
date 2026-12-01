@@ -214,7 +214,10 @@ const header = "frame,tick_ns,build_ns,layout_ns,emit_ns,publish_ns,pack_ns,draw
 fn dump(state: *State, frame_count: u64) void {
     assert(frame_count <= state.entries.len);
     if (comptime builtin.os.tag == .freestanding) {
-        const logged = dumpLines(state, frame_count, LogSink{});
+        const logged = dumpLines(state, frame_count, LogSink{}) catch |err| {
+            std.log.err("frame trace: formatting failed: {s}", .{@errorName(err)});
+            return;
+        };
         std.log.info("frame trace: logged {d} frames", .{logged});
         return;
     }
@@ -226,7 +229,11 @@ fn dump(state: *State, frame_count: u64) void {
 
     var buffer: [4096]u8 = undefined;
     var writer = file.writerStreaming(state.io, &buffer);
-    const written = dumpLines(state, frame_count, FileSink{ .writer = &writer.interface });
+    const sink = FileSink{ .writer = &writer.interface };
+    const written = dumpLines(state, frame_count, sink) catch |err| {
+        std.log.err("frame trace: writing {s} failed: {s}", .{ file_name, @errorName(err) });
+        return;
+    };
     writer.flush() catch |err| {
         std.log.err("frame trace: writing {s} failed: {s}", .{ file_name, @errorName(err) });
         return;
@@ -237,19 +244,19 @@ fn dump(state: *State, frame_count: u64) void {
 const FileSink = struct {
     writer: *std.Io.Writer,
 
-    fn line(self: FileSink, text: []const u8) void {
-        self.writer.writeAll(text) catch return;
-        self.writer.writeByte('\n') catch return;
+    fn line(self: FileSink, text: []const u8) std.Io.Writer.Error!void {
+        try self.writer.writeAll(text);
+        try self.writer.writeByte('\n');
     }
 };
 
 const LogSink = struct {
-    fn line(_: LogSink, text: []const u8) void {
+    fn line(_: LogSink, text: []const u8) error{}!void {
         std.log.info("frame-trace,{s}", .{text});
     }
 };
 
-fn dumpLines(state: *const State, frame_count: u64, sink: anytype) u64 {
+fn dumpLines(state: *const Trace, frame_count: u64, sink: anytype) !u64 {
     var line_buffer: [512]u8 = undefined;
     const meta_format = "# gooey frame trace: scenario={t} " ++
         "seconds={d} os={t} arch={t} renderer={s} optimize={t}";
@@ -262,9 +269,9 @@ fn dumpLines(state: *const State, frame_count: u64, sink: anytype) u64 {
         builtin.mode,
     };
     assert(std.fmt.count(meta_format, meta_args) <= line_buffer.len);
-    const meta = std.fmt.bufPrint(&line_buffer, meta_format, meta_args) catch unreachable;
-    sink.line(meta);
-    sink.line(header);
+    const meta = try std.fmt.bufPrint(&line_buffer, meta_format, meta_args);
+    try sink.line(meta);
+    try sink.line(header);
     var written: u64 = 0;
     var index: u64 = warmup_frame_count;
     while (index < frame_count) : (index += 1) {
@@ -272,7 +279,7 @@ fn dumpLines(state: *const State, frame_count: u64, sink: anytype) u64 {
         const e = &state.entries[@intCast(index)];
         if (e.done_ns == 0) continue;
         assert(e.frame_number == index + 1);
-        const row = std.fmt.bufPrint(&line_buffer, "{d},{d},{d},{d},{d},{d},{d},{d},{d}," ++
+        const row = try std.fmt.bufPrint(&line_buffer, "{d},{d},{d},{d},{d},{d},{d},{d},{d}," ++
             "{d},{d},{d},{d},{d}", .{
             e.frame_number,
             relative(state, e.tick_ns),
@@ -288,20 +295,36 @@ fn dumpLines(state: *const State, frame_count: u64, sink: anytype) u64 {
             e.viewport_width_px,
             e.viewport_height_px,
             presentRelative(state, e.present_ns),
-        }) catch unreachable;
-        sink.line(row);
+        });
+        try sink.line(row);
         written += 1;
     }
     assert(written <= frame_count);
     return written;
 }
 
-fn presentRelative(state: *const State, ns: u64) u64 {
+fn presentRelative(state: *const Trace, ns: u64) u64 {
     if (ns <= present_dropped) return ns;
     return relative(state, ns);
 }
 
-fn relative(state: *const State, ns: u64) u64 {
+fn relative(state: *const Trace, ns: u64) u64 {
     assert(ns >= state.start_ns);
     return ns - state.start_ns;
+}
+
+test "frame trace returns the write error instead of reporting success" {
+    const state: Trace = .{
+        .entries = &.{},
+        .io = std.testing.io,
+        .start_ns = 0,
+        .tick_ns = 0,
+        .step_count = 0,
+        .finished = true,
+    };
+    var buffer: [8]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try std.testing.expectError(error.WriteFailed, dumpLines(&state, 0, FileSink{
+        .writer = &writer,
+    }));
 }

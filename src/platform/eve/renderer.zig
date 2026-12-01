@@ -605,7 +605,10 @@ const Perf = struct {
         const underruns_start = self.underruns_start;
         const words_max = self.words_max;
         self.* = .{ .start_ns = now };
-        const underruns = chip.readUnderruns() catch return;
+        const underruns = chip.readUnderruns() catch |err| {
+            std.log.warn("eve: reading REG_UNDERRUN failed: {s}", .{@errorName(err)});
+            return;
+        };
         self.underruns_start = underruns;
         const start = underruns_start orelse return;
         const lines = underruns -% start;

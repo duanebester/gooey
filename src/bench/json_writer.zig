@@ -180,6 +180,12 @@ const JsonPayload = struct {
     benchmarks: []const JsonBenchmarkEntry,
 };
 
+/// A failed benchmark must not publish a seemingly valid measurement.
+pub fn fail(comptime name: []const u8, err: anyerror) noreturn {
+    std.debug.print("bench: {s} failed: {s}\n", .{ name, @errorName(err) });
+    std.process.exit(1);
+}
+
 pub const Reporter = struct {
     entries: [MAX_ENTRIES]Entry = undefined,
     count: u32 = 0,
@@ -234,12 +240,7 @@ pub const Reporter = struct {
     pub fn finish(self: *const Reporter) void {
         if (!self.json_enabled) return;
 
-        self.writeJsonFile() catch |err| {
-            std.debug.print(
-                "bench: failed to write JSON: {s}\n",
-                .{@errorName(err)},
-            );
-        };
+        self.writeJsonFile() catch |err| fail("writing benchmark JSON", err);
     }
 
     pub fn beginBenchmark(self: *const Reporter) void {

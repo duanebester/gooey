@@ -30,7 +30,6 @@ const watch_root_count_max: usize = 8;
 const MAX_WATCHED_FILES: usize = 10_000;
 
 var should_quit: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
-var global_watcher: ?*Watcher = null;
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
@@ -60,11 +59,6 @@ pub fn main(init: std.process.Init) !void {
     );
     defer watcher.deinit();
 
-    global_watcher = &watcher;
-    defer {
-        global_watcher = null;
-    }
-
     const handler = posix.Sigaction{
         .handler = .{ .handler = handleSignal },
         .mask = posix.sigemptyset(),
@@ -73,7 +67,7 @@ pub fn main(init: std.process.Init) !void {
     _ = posix.sigaction(posix.SIG.INT, &handler, null);
     _ = posix.sigaction(posix.SIG.TERM, &handler, null);
 
-    watcher.run();
+    try watcher.run();
 
     std.debug.print("\n👋 Goodbye!\n", .{});
 }
@@ -121,14 +115,8 @@ fn isBareZigBuild(command: []const []const u8) bool {
 
 fn handleSignal(sig: posix.SIG) callconv(.c) void {
     _ = sig;
+    // Signal handlers cannot safely log or inspect the watcher's mutable child state.
     should_quit.store(true, .release);
-
-    if (global_watcher) |w| {
-        if (w.child) |*child| {
-            const pid = child.id orelse return;
-            _ = posix.kill(-pid, posix.SIG.TERM) catch {};
-        }
-    }
 }
 
 const Watcher = struct {
@@ -163,7 +151,9 @@ const Watcher = struct {
     }
 
     fn deinit(self: *Watcher) void {
-        self.killChild();
+        self.killChild() catch |err| {
+            std.log.err("watcher: stopping child failed: {s}", .{@errorName(err)});
+        };
 
         var it = self.file_times.keyIterator();
         while (it.next()) |key| {
@@ -172,8 +162,8 @@ const Watcher = struct {
         self.file_times.deinit();
     }
 
-    fn run(self: *Watcher) void {
-        _ = self.scanForChanges() catch return;
+    fn run(self: *Watcher) !void {
+        _ = try self.scanForChanges();
 
         std.debug.print("🔨 Building...\n", .{});
         self.spawnChild();
@@ -183,7 +173,7 @@ const Watcher = struct {
 
             if (should_quit.load(.acquire)) break;
 
-            if (self.scanForChanges() catch false) {
+            if (try self.scanForChanges()) {
                 const now = milliTimestamp();
 
                 if (now - self.last_change < debounce_ms) {
@@ -193,7 +183,7 @@ const Watcher = struct {
 
                 std.debug.print("\n🔄 Change detected, rebuilding...\n", .{});
 
-                self.killChild();
+                try self.killChild();
 
                 sleep(50 * std.time.ns_per_ms);
 
@@ -251,17 +241,16 @@ const Watcher = struct {
 
             const mtime = stat.mtime.nanoseconds;
 
-            if (self.file_times.get(full_path)) |old_time| {
-                if (mtime != old_time) {
-                    self.file_times.put(full_path, mtime) catch {};
+            if (self.file_times.getPtr(full_path)) |old_time| {
+                if (mtime != old_time.*) {
+                    old_time.* = mtime;
                     changed = true;
                     std.debug.print("   📝 {s}\n", .{entry.path});
                 }
                 self.allocator.free(full_path);
             } else {
-                self.file_times.put(full_path, mtime) catch {
-                    self.allocator.free(full_path);
-                };
+                errdefer self.allocator.free(full_path);
+                try self.file_times.put(full_path, mtime);
             }
         }
 
@@ -280,20 +269,25 @@ const Watcher = struct {
         std.debug.print("🚀 Running...\n\n", .{});
     }
 
-    fn killChild(self: *Watcher) void {
+    fn killChild(self: *Watcher) !void {
         if (self.child) |*child| {
             const pid = child.id orelse {
                 self.child = null;
                 return;
             };
 
-            _ = posix.kill(-pid, posix.SIG.TERM) catch {};
+            posix.kill(-pid, posix.SIG.TERM) catch |err| {
+                // The process group can exit before we signal it; still reap the child.
+                if (err != error.ProcessNotFound) return err;
+            };
 
             sleep(100 * std.time.ns_per_ms);
 
-            _ = posix.kill(-pid, posix.SIG.KILL) catch {};
+            posix.kill(-pid, posix.SIG.KILL) catch |err| {
+                if (err != error.ProcessNotFound) return err;
+            };
 
-            _ = child.wait(self.io) catch {};
+            _ = try child.wait(self.io);
             self.child = null;
         }
     }

@@ -568,11 +568,11 @@ pub const SvgElementParser = struct {
 
             const attr = self.parseAttribute() orelse continue;
             if (std.mem.eql(u8, attr.name, "cx")) {
-                cx = self.parseAttrFloat(attr.value);
+                cx = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "cy")) {
-                cy = self.parseAttrFloat(attr.value);
+                cy = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "r")) {
-                r = self.parseAttrFloat(attr.value);
+                r = try self.parseAttrFloat(attr.value);
             }
         }
         self.skipToElementEnd();
@@ -604,13 +604,13 @@ pub const SvgElementParser = struct {
 
             const attr = self.parseAttribute() orelse continue;
             if (std.mem.eql(u8, attr.name, "cx")) {
-                cx = self.parseAttrFloat(attr.value);
+                cx = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "cy")) {
-                cy = self.parseAttrFloat(attr.value);
+                cy = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "rx")) {
-                rx = self.parseAttrFloat(attr.value);
+                rx = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "ry")) {
-                ry = self.parseAttrFloat(attr.value);
+                ry = try self.parseAttrFloat(attr.value);
             }
         }
         self.skipToElementEnd();
@@ -644,17 +644,17 @@ pub const SvgElementParser = struct {
 
             const attr = self.parseAttribute() orelse continue;
             if (std.mem.eql(u8, attr.name, "x")) {
-                x = self.parseAttrFloat(attr.value);
+                x = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "y")) {
-                y = self.parseAttrFloat(attr.value);
+                y = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "width")) {
-                width = self.parseAttrFloat(attr.value);
+                width = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "height")) {
-                height = self.parseAttrFloat(attr.value);
+                height = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "rx")) {
-                rx = self.parseAttrFloat(attr.value);
+                rx = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "ry")) {
-                ry = self.parseAttrFloat(attr.value);
+                ry = try self.parseAttrFloat(attr.value);
             }
         }
         self.skipToElementEnd();
@@ -726,13 +726,13 @@ pub const SvgElementParser = struct {
 
             const attr = self.parseAttribute() orelse continue;
             if (std.mem.eql(u8, attr.name, "x1")) {
-                x1 = self.parseAttrFloat(attr.value);
+                x1 = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "y1")) {
-                y1 = self.parseAttrFloat(attr.value);
+                y1 = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "x2")) {
-                x2 = self.parseAttrFloat(attr.value);
+                x2 = try self.parseAttrFloat(attr.value);
             } else if (std.mem.eql(u8, attr.name, "y2")) {
-                y2 = self.parseAttrFloat(attr.value);
+                y2 = try self.parseAttrFloat(attr.value);
             }
         }
         self.skipToElementEnd();
@@ -764,7 +764,7 @@ pub const SvgElementParser = struct {
         var points_parser = PointsParser.init(points_str);
         var first = true;
 
-        while (points_parser.nextPoint()) |pt| {
+        while (try points_parser.nextPoint()) |pt| {
             if (first) {
                 try path.commands.append(self.allocator, .move_to);
                 first = false;
@@ -845,9 +845,11 @@ pub const SvgElementParser = struct {
         return .{ .name = name, .value = value };
     }
 
-    fn parseAttrFloat(self: *Self, value: []const u8) f32 {
+    fn parseAttrFloat(self: *Self, value: []const u8) !f32 {
         _ = self;
-        return std.fmt.parseFloat(f32, value) catch 0;
+        const number = try std.fmt.parseFloat(f32, value);
+        if (!std.math.isFinite(number)) return error.InvalidNumber;
+        return number;
     }
 
     fn skipToElementEnd(self: *Self) void {
@@ -891,20 +893,20 @@ const PointsParser = struct {
         return .{ .src = src, .pos = 0 };
     }
 
-    fn nextPoint(self: *PointsParser) ?Vec2 {
+    fn nextPoint(self: *PointsParser) !?Vec2 {
         self.skipDelimiters();
         if (self.pos >= self.src.len) return null;
 
-        const x = self.parseFloat() orelse return null;
+        const x = try self.parseFloat();
         self.skipDelimiters();
-        const y = self.parseFloat() orelse return null;
+        const y = try self.parseFloat();
 
         return Vec2.init(x, y);
     }
 
-    fn parseFloat(self: *PointsParser) ?f32 {
+    fn parseFloat(self: *PointsParser) !f32 {
         self.skipDelimiters();
-        if (self.pos >= self.src.len) return null;
+        if (self.pos >= self.src.len) return error.ExpectedNumber;
 
         const start = self.pos;
 
@@ -923,8 +925,10 @@ const PointsParser = struct {
             }
         }
 
-        if (self.pos == start) return null;
-        return std.fmt.parseFloat(f32, self.src[start..self.pos]) catch null;
+        if (self.pos == start) return error.ExpectedNumber;
+        const number = try std.fmt.parseFloat(f32, self.src[start..self.pos]);
+        if (!std.math.isFinite(number)) return error.InvalidNumber;
+        return number;
     }
 
     fn skipDelimiters(self: *PointsParser) void {
@@ -1477,6 +1481,8 @@ test "parseBounded rejects empty and unparsable paths without growing" {
         "<unknown/>",
         // Reject malformed path data even when there is a drawable prefix.
         "<path d=\"M0 0 L2 3 X\"/>",
+        "<polygon points=\"0,0 2,3 4\"/>",
+        "<line x2=\"not-a-number\" y2=\"10\"/>",
     };
     for (sources) |source| {
         var path = SvgPath.init(gpa);
