@@ -1040,6 +1040,11 @@ fn buildSine64() StrokeData {
 fn buildCircle32() StrokeData {
     return generateCirclePath(32);
 }
+fn build_circle_56() StrokeData {
+    // Every outer join on a convex path writes nine points into one 512-point side.
+    comptime assert(56 * (stroke_mod.ROUND_SEGMENTS + 1) <= stroke_mod.MAX_STROKE_OUTPUT / 2);
+    return generateCirclePath(56);
+}
 fn buildCircle64() StrokeData {
     return generateCirclePath(64);
 }
@@ -1393,7 +1398,13 @@ pub fn main(init: std.process.Init) !void {
     collect(&reporter, benchStrokeExpand("circle_32_closed_miter", buildCircle32, .butt, .miter, true));
     collect(&reporter, benchStrokeExpand("circle_64_closed_miter", buildCircle64, .butt, .miter, true));
     collect(&reporter, benchStrokeExpand("circle_32_closed_round", buildCircle32, .butt, .round, true));
-    collect(&reporter, benchStrokeExpand("circle_64_closed_round", buildCircle64, .butt, .round, true));
+    collect(&reporter, benchStrokeExpand(
+        "circle_56_closed_round",
+        build_circle_56,
+        .butt,
+        .round,
+        true,
+    ));
 
     std.debug.print(&@as([105]u8, @splat('=')) ++ "\n", .{});
 
