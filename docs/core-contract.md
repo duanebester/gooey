@@ -70,10 +70,13 @@ tick(window): drain ─▶ build ─▶ layout ─▶ emit records ─▶ pack �
 
 ## Rules for every block
 
-1. **Two threads, one owner each.** Build, layout, emit, and every handler run on the main
-   thread. Pack, draw, and present run on one render thread per app, paced by the display.
-   They meet only at the two record buffers: the main thread fills `built`, the render
-   thread draws `presented`, and a completed frame swaps them. Platforms may capture events
+1. **One main thread, one render thread per window, one owner each.** Build, layout, emit,
+   and every handler of every window run on the main thread. Pack, draw, and present run on
+   one render thread per window, paced by that window's display (decision 31, pending; it
+   was one render thread per app while an app had one window). A window's two threads meet
+   only at its two record buffers: the main thread fills `built`, the render thread draws
+   `presented`, and a completed frame swaps them. Render threads share nothing with each
+   other but the atlas upload journal, which locks. Platforms may capture events
    on any thread but only push them through a bounded queue. On macOS the render thread
    runs a `CADisplayLink` on its own run loop (approved decision 5). This removes
    `render_mutex`. The web is the one exception (decision 9): the browser gives the app
@@ -398,8 +401,10 @@ Contract:
   0.4.2), which runs its `on_click` after the handler and cannot click again,
   background jobs (`spawn`, `cancelJob`, `jobResult`, `jobDone`, `jobId`; 0.6, see
   "Background jobs" below), and moving a scroll box (`scrollTo`, 0.6, §5). It has no
-  window open or close (one window per app, decision 14) and no access to `Window`
-  internals. Timed renders are requested from `render`
+  access to `Window` internals. It opens a window of a declared kind
+  (`openWindow(Kind)`) and closes the handler's own window (`closeWindow`) within
+  `ResourceLimits.window.count_max` (decision 31, pending; replaces decision 14's
+  one-window cut). Timed renders are requested from `render`
   (`cx.requestRenderAfter`); the clipboard belongs to the text engines (decision 10).
 - Every handler is invoked by the router from the drain phase, on the main thread. The number
   of invocations per tick is bounded by the number of drained events.
@@ -712,6 +717,7 @@ pub fn Config(comptime State: type) type {  // generic for `on_init` (decision 7
         min_height: u32 = 0,
         jobs: []const type = &.{},     // background job types (0.6)
         menus: []const MenuItem(State) = &.{.edit},  // macOS menu bar (decision 30, pending)
+        windows: []const type = &.{},  // window kinds effects.openWindow opens (decision 31)
         on_init: ?*const fn (state: *State, init: Init, effects: *Effects) void = null,
         on_deinit: ?*const fn (state: *State) void = null,  // after every job returned
     };
@@ -853,8 +859,8 @@ Contract:
 - `NullRenderer` implements the contract on `src/testing/test_backend.zig` and records packed
   frames for goldens.
 - `PlatformWindow` loses its `on_input` and `on_render` callbacks. It receives an
-  `*EventQueue` and a `*const Query`, and signals ticks. There is one window per app and no
-  liquid glass (decision 14).
+  `*EventQueue` and a `*const Query`, and signals ticks. Each window binds its own
+  platform window (decision 31, pending); there is no liquid glass (decision 14).
 - Services, each one comptime choice per target: `TextBackend` (shape, rasterize, metrics),
   `ImageDecoder` (decode into reserved staging), `SvgRasterizer`.
 
@@ -1039,7 +1045,8 @@ PR #77's `ResourceLimits` keeps its shape and profiles and gains fields next to 
 ```zig
 pub const ResourceLimits = struct {
     paint: PaintLimits,         // per-kind instance and geometry counts per frame
-    window: WindowLimits,       // framebuffer_width_max, framebuffer_height_max
+    window: WindowLimits,       // framebuffer_width_max, framebuffer_height_max,
+                                // count_max (decision 31, pending)
     frame: FrameLimits,         // in_flight_count
     atlas: AtlasLimits,         // upload_bytes_frame_max, text/svg/image sizes, SVG bounds,
                                 // image requests and decode bytes, svg_entry_count_max,
@@ -1070,9 +1077,12 @@ pub const ResourceLimits = struct {
 };
 ```
 
-There is no `window_count_max` field: an app has one window (decision 14). The platform
-window registry and the atlas upload journal hold the constant `limits.window_count_max`
-(1) in place.
+`window.count_max` is how many windows the app can have open at once, the main window
+included (decision 31, pending). Every named profile sets 1; an app that opens more
+windows raises it, up to `window_count_ceiling` (8). The atlas upload journal registers one
+consumer per window, and the SVG and image caches hold `count_max` open frames. The
+Linux, Windows, framebuffer, EVE, and web hosts show one window: their window registry
+holds one, and `effects.openWindow` on them fails fast as an exhausted pool of 1.
 
 The text system reserves its caches at init from `text`: `glyph_cache_count_max` rendered
 glyphs (a frame that draws more distinct glyphs fails fast; otherwise glyphs whose atlas
@@ -1472,6 +1482,7 @@ wrappers for list iteration.
 14. **Cuts: multi-window, glass, custom shaders (2026-11-09).** These carry no 0.3.1
     behaviour onto the core; they leave 0.4.0 to lower the floor (plan "Open decisions").
     - **Multi-window:** one window per app. Native file dialogs cover the dialog case.
+      (Reversed on macOS by decision 31, pending approval.)
       `multi_window_app` and the `multi_window` example are deleted. Multi-window is
       deferred, not abandoned. `platform/window_registry.zig` stays as is: every platform
       registers its one window there, and it allocates only at init. A later release
@@ -1798,6 +1809,48 @@ wrappers for list iteration.
       `.nano` (32, 64, 2) to `.large` (256, 128, 4). The macOS host reserves one
       `NSMenuItem` and one `NSMenu` handle per budgeted item and creates every native menu
       object during initialization; at run time the bar only validates and dispatches.
+
+31. **Multiple windows (2026-12-02, pending approval by Duane).** Reverses decision 14's
+    one-window cut on macOS, the first step toward multi-document video and CAD apps.
+    - **Budget.** `ResourceLimits.window.count_max` counts every window open at once, the
+      main window included. Its ceiling is `window_count_ceiling = 8`; every named profile
+      sets 1, so existing apps reserve nothing new. `checkAtlasCacheRelationships`
+      multiplies the open-frame bound by `count_max`: each window keeps its own frame open
+      on the shared atlases, so the SVG and image caches must hold every window's frame.
+    - **Kinds.** `Config.windows: []const type` declares the extra kinds. Each kind has
+      `pub const title: []const u8`, `pub const width: u32`, `pub const height: u32`, and
+      `pub fn render(cx: *Cx) void`; `App` checks them at comptime and fails compilation
+      when kinds are declared while `count_max` is 1. The root `render` stays the main
+      window's. All windows share `State`, entities, theme, fonts, and atlases; each has
+      its own retained store, text-engine pools, focus, queue, completion ring, jobs and
+      image workers, frames, and accessibility tree.
+    - **Static slots.** `App` reserves `count_max - 1` extra core windows in
+      `initCore`, each with every reservation a main window takes and its own `Store`
+      over the app's entity pools. The macOS host creates, during initialization, one
+      platform window per slot (hidden past the first), with its own `CAMetalLayer`,
+      Metal renderer, `CADisplayLink`, render thread, and core tick. Opening a window
+      claims a free slot, resets its focus, pointer, and gesture state, sets the kind's
+      title and size, and shows it; closing hides it and frees the slot. Nothing is
+      created, grown, or freed after the initialization boundary. A frame in flight when
+      its window hides presents into the hidden layer; the next open reuses the slot.
+    - **API.** `effects.openWindow(Kind)` queues an open, and `effects.closeWindow()`
+      closes the handler's own window, both serviced at the end of the drain. Opens queue
+      per window up to `window_count_ceiling` per tick. No free slot panics, naming the
+      pool `windows`, `count_max`, the windows open, 1 requested, and the frame. Closing
+      the main window, from its close button, the Quit item, or `closeWindow` in it,
+      closes every window and quits, as before; closing an extra window frees its slot.
+      On hosts without the window service (every host but macOS) an open fails fast the
+      same way with capacity 1.
+    - **Routing.** Platform events go to their own window's queue. A menu item's
+      `Event.action` (decision 30) goes to the key window, or the main window when no
+      Gooey window is key, and is validated against that window's focus path. Windows
+      share `State`, so a tick whose drain ran any handler requests a render in every
+      other open window; a rebuild runs no handlers, so this never echoes.
+    - **Shared text system.** Build and drain run on the main thread one window at a time,
+      so each window's tick points the text system's run allocator at its own text
+      scratch before it drains. Windows on displays with different scale factors switch
+      the text system's scale when they build, as one window moving between displays
+      already does.
 
 ## Open questions
 

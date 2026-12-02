@@ -67,12 +67,14 @@ pub const MAX_IMAGE_PATH_BYTES: u32 = 4_096;
 
 pub const atlas_open_frame_count_max: u32 = 1;
 
-pub const window_count_max: u32 = 1;
+/// The most windows an app can open at once (`ResourceLimits.window.count_max`).
+pub const window_count_ceiling: u32 = 8;
 
 pub const image_decode_outstanding_max: u32 = 1;
 
 comptime {
-    assert(window_count_max == 1);
+    assert(window_count_ceiling >= 1);
+    assert(window_count_ceiling <= std.math.maxInt(u8));
     assert(image_decode_outstanding_max == 1);
     assert(MAX_IMAGE_DECODE_BYTES > MAX_ATLAS_SIZE * MAX_ATLAS_SIZE * 4);
     assert(MAX_SVG_RASTERIZATIONS_PER_FRAME <= MAX_SVG_ENTRIES);
@@ -331,7 +333,9 @@ pub const ResourceLimits = struct {
     }
 
     fn checkAtlasCacheRelationships(self: *const ResourceLimits) ?Violation {
-        const svg_bound = atlas_open_frame_count_max * self.paint.svg_count_frame_max;
+        // Each window keeps its own frame open on the shared atlases.
+        const open_frames = atlas_open_frame_count_max * self.window.count_max;
+        const svg_bound = open_frames * self.paint.svg_count_frame_max;
         if (self.atlas.svg_entry_count_max < svg_bound) {
             return .{
                 .budget = .atlas,
@@ -341,7 +345,7 @@ pub const ResourceLimits = struct {
                 .bound = svg_bound,
             };
         }
-        const image_bound = atlas_open_frame_count_max * self.paint.image_count_frame_max;
+        const image_bound = open_frames * self.paint.image_count_frame_max;
         if (self.atlas.image_entry_count_max < image_bound) {
             return .{
                 .budget = .atlas,
@@ -613,41 +617,54 @@ pub const PaintLimits = struct {
 pub const WindowLimits = struct {
     framebuffer_width_max: u32,
     framebuffer_height_max: u32,
+    /// Windows open at once, the main window included. Every named profile sets 1; an app
+    /// that opens more raises it, up to `window_count_ceiling` (contract decision 31).
+    count_max: u32,
 
     pub const nano: WindowLimits = .{
         .framebuffer_width_max = 2560,
         .framebuffer_height_max = 1600,
+        .count_max = 1,
     };
 
     pub const embedded: WindowLimits = .{
         .framebuffer_width_max = 1280,
         .framebuffer_height_max = 800,
+        .count_max = 1,
     };
 
     pub const small: WindowLimits = .{
         .framebuffer_width_max = 3840,
         .framebuffer_height_max = 2160,
+        .count_max = 1,
     };
 
     pub const standard: WindowLimits = .{
         .framebuffer_width_max = 3840,
         .framebuffer_height_max = 2400,
+        .count_max = 1,
     };
 
     pub const large: WindowLimits = .{
         .framebuffer_width_max = 5120,
         .framebuffer_height_max = 2880,
+        .count_max = 1,
     };
 
+    /// The framework ceilings, except `count_max`: the profile keeps one window, because
+    /// each extra window multiplies the atlas caches' open-frame bound and the ceiling
+    /// caches hold one. `check` bounds `count_max` by `window_count_ceiling`.
     pub const ceiling: WindowLimits = .{
         .framebuffer_width_max = MAX_FRAMEBUFFER_WIDTH,
         .framebuffer_height_max = MAX_FRAMEBUFFER_HEIGHT,
+        .count_max = 1,
     };
 
     pub fn check(self: *const WindowLimits) ?Violation {
         inline for (@typeInfo(WindowLimits).@"struct".field_names) |field_name| {
             const value: u32 = @field(self, field_name);
-            const bound: u32 = @field(ceiling, field_name);
+            const is_count = comptime std.mem.eql(u8, field_name, "count_max");
+            const bound: u32 = if (is_count) window_count_ceiling else @field(ceiling, field_name);
             if (value == 0) {
                 return .{
                     .budget = .window,
@@ -2027,6 +2044,33 @@ test "check bounds each text cache field by its ceiling and its relationships" {
     try std.testing.expectEqualStrings("preedit_bytes_max", preedit.field);
     try std.testing.expectEqual(Violation.Rule.above_relationship, preedit.rule);
     try std.testing.expectEqual(limits.events.text_bytes_max, preedit.bound);
+}
+
+test "check bounds the window count by its ceiling and every window's open atlas frame" {
+    // Exactly the ceiling passes and one more fails; a second window doubles the SVG and
+    // image caches' open-frame bound, so a budget sized for one window stops passing.
+    var limits = ResourceLimits.standard;
+    limits.window.count_max = 0;
+    try std.testing.expectEqual(Violation.Rule.zero, limits.check().?.rule);
+    limits.window.count_max = window_count_ceiling + 1;
+    const above = limits.check().?;
+    try std.testing.expectEqual(Violation.Budget.window, above.budget);
+    try std.testing.expectEqualStrings("count_max", above.field);
+    try std.testing.expectEqual(Violation.Rule.above_ceiling, above.rule);
+    try std.testing.expectEqual(window_count_ceiling, above.bound);
+
+    limits = ResourceLimits.standard;
+    limits.atlas.svg_entry_count_max = limits.paint.svg_count_frame_max;
+    limits.atlas.image_entry_count_max = 2 * limits.paint.image_count_frame_max;
+    try std.testing.expect(limits.check() == null);
+    limits.window.count_max = 2;
+    const svg = limits.check().?;
+    try std.testing.expectEqualStrings("svg_entry_count_max", svg.field);
+    try std.testing.expectEqual(2 * limits.paint.svg_count_frame_max, svg.bound);
+    limits.atlas.svg_entry_count_max = 2 * limits.paint.svg_count_frame_max;
+    try std.testing.expect(limits.check() == null);
+    limits.window.count_max = 3;
+    try std.testing.expectEqualStrings("svg_entry_count_max", limits.check().?.field);
 }
 
 test "check bounds each atlas cache field by its ceiling and its relationships" {

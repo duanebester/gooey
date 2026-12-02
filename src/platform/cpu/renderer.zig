@@ -519,7 +519,7 @@ const testing = std.testing;
 
 const test_limits = backend.RenderLimits{
     .paint = limits_mod.PaintLimits.nano,
-    .window = .{ .framebuffer_width_max = 16, .framebuffer_height_max = 16 },
+    .window = .{ .framebuffer_width_max = 16, .framebuffer_height_max = 16, .count_max = 1 },
     .frame = limits_mod.FrameLimits.nano,
     .atlas = limits_mod.AtlasLimits.nano,
     .shaders = &.{},

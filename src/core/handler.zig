@@ -212,6 +212,8 @@ pub const Effects = struct {
     dialogs: ?DialogView,
     action: u64,
     action_arg: u64,
+    window_open: usize,
+    close_window: bool,
 
     pub const JobId = jobs.JobId;
     pub const JobHandlers = jobs.Handlers;
@@ -287,6 +289,8 @@ pub const Effects = struct {
             .dialogs = null,
             .action = 0,
             .action_arg = 0,
+            .window_open = 0,
+            .close_window = false,
         };
     }
 
@@ -435,6 +439,20 @@ pub const Effects = struct {
 
     pub fn quit(self: *Effects) void {
         self.quit_requested = true;
+    }
+
+    /// Opens a window of `Kind`, one of `Config.windows`, after the drain. Panics when
+    /// `ResourceLimits.window.count_max` windows are already open (contract decision 31).
+    pub fn openWindow(self: *Effects, comptime Kind: type) void {
+        assert(self.window_open == 0);
+        self.window_open = typeId(Kind);
+        assert(self.window_open != 0);
+    }
+
+    /// Closes the window this handler runs in after the drain. In the main window it quits,
+    /// as the main window's close button does.
+    pub fn closeWindow(self: *Effects) void {
+        self.close_window = true;
     }
 
     pub fn openFileDialog(self: *Effects, request: FileDialogRequest) DialogError!void {

@@ -1053,6 +1053,21 @@ fn invoke(
     return effects.propagation_stopped;
 }
 
+fn queueWindowOpen(window: *Window, type_id: usize) void {
+    assert(type_id != 0);
+    assert(window.window_open_count <= window.window_opens.len);
+    if (window.window_open_count == window.window_opens.len) {
+        std.debug.panic("window open queue 'window_opens' exhausted: capacity {d}, {d} in " ++
+            "use, 1 requested (frame {d}). At most window_count_ceiling windows can open.", .{
+            window.window_opens.len,
+            window.window_open_count,
+            window.frame_number,
+        });
+    }
+    window.window_opens[window.window_open_count] = type_id;
+    window.window_open_count += 1;
+}
+
 fn clickRequested(window: *Window, id: ElementId, event: ?*const input.InputEvent) void {
     assert(id.isKeyed());
     const frame = window.rendered();
@@ -1079,8 +1094,17 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     effects.gesture_idle = window.drag.phase == .idle and window.capture.id == .root;
     effects.dialogs = .{ .pending = &window.pending_dialog, .slots = window.dialog_handlers };
     handler.call(window.store, effects);
+    window.handler_run_count +%= 1;
     if (effects.render_requested) window.render_requested = true;
     if (effects.quit_requested) window.quit_requested = true;
+    if (effects.window_open != 0) queueWindowOpen(window, effects.window_open);
+    if (effects.close_window) {
+        if (window.kind == window_mod.kind_main) {
+            window.quit_requested = true;
+        } else {
+            window.close_window_requested = true;
+        }
+    }
     const from_keyboard = if (effects.event) |event| isKeyboard(event) else false;
     switch (effects.focus_request) {
         .none => {},

@@ -15,6 +15,8 @@ const core_events = @import("../../core/events.zig");
 const core_handler = @import("../../core/handler.zig");
 const records = @import("../../core/records.zig");
 const frame_trace = @import("../../core/frame_trace.zig");
+const limits_mod = @import("../../core/limits.zig");
+const app_mod = @import("../../core/app.zig");
 
 const assert = std.debug.assert;
 
@@ -42,7 +44,12 @@ const presented_ring_count: u32 = 4;
 
 const qos_class_user_interactive: c_uint = 0x21;
 
-var active_host: std.atomic.Value(?*Host) = .init(null);
+/// The running app's window hosts, for the platform's loop-turn callback; null once every
+/// host stopped, which ends the event loop.
+var active_pool: std.atomic.Value(?*Pool) = .init(null);
+
+/// Offsets each opened window from the main window's top-left corner, in points.
+const cascade_offset: f64 = 32;
 
 pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io) !void {
     app.beginInit(backing);
@@ -53,55 +60,254 @@ pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io
     try platform.initInPlace();
     defer platform.deinit();
 
-    const window = try PlatformWindow.init(gpa, platform, &.{
-        .title = App.title,
-        .width = @floatFromInt(App.width),
-        .height = @floatFromInt(App.height),
-        .background_color = App.theme.bg,
-        .min_size = interface.minSize(App.min_width, App.min_height),
-        .title_bar = App.title_bar,
-        .limits = App.limits_reserved,
-        .shaders = App.shaders,
-    });
-    defer window.deinit();
+    var windows: [App.window_count]*PlatformWindow = undefined;
+    try createWindows(App, gpa, platform, &windows);
+    defer for (windows) |window| window.deinit();
     try platform.installMainMenu(gpa, &.{
         .budget = &App.limits.menu,
         .entries = App.menu_table.entries,
         .app = platform.app,
-        .quit_window = window.ns_window,
+        .quit_window = windows[0].ns_window,
     });
     defer platform.deinitMainMenu(gpa);
 
-    try app.initCore(io, @floatCast(window.scale_factor));
+    try app.initCore(io, @floatCast(windows[0].scale_factor));
     defer app.deinit();
 
-    const host = try gpa.create(Host);
-    defer gpa.destroy(host);
-    try host.initInPlace(.{
+    var cores: [App.window_count]*core_window.Window = undefined;
+    for (&cores, 0..) |*core, index| core.* = app.coreWindow(@intCast(index));
+    const pool = try gpa.create(Pool);
+    defer gpa.destroy(pool);
+    try pool.initInPlace(gpa, &.{
         .platform = platform,
-        .window = window,
-        .core = &app.window,
+        .windows = &windows,
+        .cores = &cores,
         .app = app,
-        .tick_main = App.tickMainErased,
+        .tick_main = App.tickWindowMainErased,
         .menu_checked = App.menuCheckedErased,
+        .kind_of = App.windowKindOf,
+        .kinds = &App.window_kinds,
         .io = io,
     });
-    defer host.deinit();
+    defer pool.deinit(gpa);
 
     app.finishInit();
     defer app.stop();
     assert(app.guard.lifecycle == .running);
-    host.scheduleTick();
+    pool.hosts[0].scheduleTick();
     platform.run();
 }
 
-pub const Host = struct {
+/// Creates every window the budget allows during initialization: the main window shown,
+/// the rest ordered out until `effects.openWindow` claims them (contract decision 31).
+fn createWindows(
+    comptime App: type,
+    gpa: std.mem.Allocator,
     platform: *MacPlatform,
+    windows: *[App.window_count]*PlatformWindow,
+) !void {
+    comptime assert(App.window_count >= 1);
+    for (windows, 0..) |*slot, index| {
+        errdefer for (windows[0..index]) |done| done.deinit();
+        const main = index == 0;
+        slot.* = try PlatformWindow.init(gpa, platform, &.{
+            .title = App.title,
+            .width = @floatFromInt(App.width),
+            .height = @floatFromInt(App.height),
+            .background_color = App.theme.bg,
+            .min_size = if (main) interface.minSize(App.min_width, App.min_height) else null,
+            .title_bar = App.title_bar,
+            .limits = App.limits_reserved,
+            .shaders = App.shaders,
+            .visible = main,
+        });
+    }
+    assert(windows[0].ns_window.msgSend(bool, "isVisible", .{}));
+}
+
+/// One host per budgeted window, created at init. Slot 0 is the main window; closing it
+/// stops every host and quits. The others open and close within the reserved slots.
+pub const Pool = struct {
+    platform: *MacPlatform,
+    hosts: []Host,
+    app: *anyopaque,
+    tick_main: *const fn (app: *anyopaque, window: *core_window.Window, now_ns: u64) void,
+    menu_checked: *const fn (app: *const anyopaque, index: u16) bool,
+    kind_of: *const fn (type_id: usize) u8,
+    kinds: []const app_mod.WindowKind,
+    open_count: u32,
+
+    pub const Options = struct {
+        platform: *MacPlatform,
+        windows: []const *PlatformWindow,
+        cores: []const *core_window.Window,
+        app: *anyopaque,
+        tick_main: *const fn (app: *anyopaque, window: *core_window.Window, now_ns: u64) void,
+        menu_checked: *const fn (app: *const anyopaque, index: u16) bool,
+        kind_of: *const fn (type_id: usize) u8,
+        kinds: []const app_mod.WindowKind,
+        io: std.Io,
+    };
+
+    pub fn initInPlace(self: *Pool, gpa: std.mem.Allocator, options: *const Options) !void {
+        assert(options.windows.len == options.cores.len);
+        assert(options.windows.len >= 1);
+        assert(options.windows.len <= limits_mod.window_count_ceiling);
+        assert(active_pool.load(.acquire) == null);
+        self.platform = options.platform;
+        self.app = options.app;
+        self.tick_main = options.tick_main;
+        self.menu_checked = options.menu_checked;
+        self.kind_of = options.kind_of;
+        self.kinds = options.kinds;
+        self.open_count = 1;
+        self.hosts = try gpa.alloc(Host, options.windows.len);
+        errdefer gpa.free(self.hosts);
+        for (self.hosts, 0..) |*host, index| {
+            errdefer for (self.hosts[0..index]) |*done| done.deinit();
+            try host.initInPlace(.{
+                .pool = self,
+                .index = @intCast(index),
+                .window = options.windows[index],
+                .core = options.cores[index],
+                .io = options.io,
+            });
+        }
+        self.platform.setLoopTurnCallback(onLoopTurn);
+        if (self.platform.menu_bar) |menu_bar| menu_bar.bind(.{
+            .context = self,
+            .perform = menuPerform,
+            .claims = menuClaims,
+            .checked = menuChecked,
+        });
+        active_pool.store(self, .release);
+        assert(self.hosts[0].open.load(.monotonic));
+    }
+
+    pub fn deinit(self: *Pool, gpa: std.mem.Allocator) void {
+        self.stopAll();
+        if (self.platform.menu_bar) |menu_bar| menu_bar.bind(null);
+        self.platform.setLoopTurnCallback(null);
+        for (0..self.hosts.len) |offset| self.hosts[self.hosts.len - 1 - offset].deinit();
+        gpa.free(self.hosts);
+        assert(active_pool.load(.acquire) == null);
+    }
+
+    /// Stops every window's render thread and ends the loop; the main window's close.
+    pub fn stopAll(self: *Pool) void {
+        for (self.hosts) |*host| host.stop();
+        active_pool.store(null, .release);
+        assert(self.hosts[0].thread == null);
+    }
+
+    /// Claims a free slot for a window of `kind` and shows it. No free slot is a capacity
+    /// planning error: `ResourceLimits.window.count_max` is too low for the app.
+    fn open(self: *Pool, opener: *const Host, kind: u8) void {
+        assert(kind >= 1);
+        assert(kind <= self.kinds.len);
+        assert(self.open_count <= self.hosts.len);
+        const host = self.freeHost() orelse std.debug.panic("window pool 'windows' " ++
+            "exhausted: capacity {d} (ResourceLimits.window.count_max), {d} open, 1 " ++
+            "requested (a {s} window, frame {d} of the opener). Raise count_max.", .{
+            self.hosts.len,
+            self.open_count,
+            self.kinds[kind - 1].title,
+            opener.core.frame_number,
+        });
+        assert(!host.close_pending);
+        assert(!host.core.frame_in_flight.load(.acquire));
+        core_window.reopen(host.core, kind);
+        const info = &self.kinds[kind - 1];
+        host.open.store(true, .release);
+        self.open_count += 1;
+        host.window.show(&.{
+            .title = info.title,
+            .width = @floatFromInt(info.width),
+            .height = @floatFromInt(info.height),
+            .top_left = self.cascadePoint(host.index),
+        });
+        host.scheduleTick();
+        assert(self.open_count <= self.hosts.len);
+    }
+
+    /// Windows share `State`: when handlers ran in `changed`'s tick, every other open window
+    /// rebuilds. A rebuild runs no handlers, so this never echoes back.
+    fn renderOthers(self: *Pool, changed: *const Host) void {
+        for (self.hosts) |*host| {
+            if (host == changed) continue;
+            if (!host.open.load(.acquire)) continue;
+            assert(host.core.phase == .idle);
+            host.core.render_requested = true;
+            host.scheduleTick();
+        }
+    }
+
+    fn freeHost(self: *Pool) ?*Host {
+        for (self.hosts[1..]) |*host| {
+            if (!host.open.load(.acquire)) return host;
+        }
+        return null;
+    }
+
+    fn cascadePoint(self: *const Pool, index: u8) appkit.NSPoint {
+        assert(index > 0);
+        const main = self.hosts[0].window.ns_window;
+        const frame: appkit.NSRect = main.msgSend(appkit.NSRect, "frame", .{});
+        const offset = cascade_offset * @as(f64, @floatFromInt(index));
+        return .{ .x = frame.origin.x + offset, .y = frame.origin.y + frame.size.height - offset };
+    }
+
+    /// Hides a closing extra window once its last frame presented; frees its slot.
+    fn finishClose(self: *Pool, host: *Host) void {
+        assert(host.index > 0);
+        assert(host.close_pending);
+        assert(!host.core.frame_in_flight.load(.acquire));
+        assert(self.open_count > 1);
+        host.close_pending = false;
+        host.open.store(false, .release);
+        self.open_count -= 1;
+        host.window.hide();
+        host.ime_owner = null;
+        host.ime_rect = null;
+        assert(!host.open.load(.monotonic));
+    }
+
+    /// Hidden windows draw nothing, but stay atlas consumers so the shared upload journal
+    /// can retire uploads and a reopened window has every glyph. Each consumes its pending
+    /// uploads here, on the main thread, after an open window built a frame.
+    fn syncHiddenAtlases(self: *Pool) void {
+        for (self.hosts[1..]) |*host| {
+            if (host.open.load(.acquire)) continue;
+            if (host.core.frame_in_flight.load(.acquire)) continue;
+            const uploads = host.core.resources.atlas_uploads;
+            const key = host.core.atlas_consumer_key;
+            if (!uploads.hasPending(key)) continue;
+            core_backend.uploadPendingAtlases(&host.window.renderer, uploads, key);
+            host.window.renderer.commitUploads();
+        }
+    }
+
+    /// The host of the key Gooey window, or the main window's when none is key; menu items
+    /// act on it (contract decision 30).
+    fn keyHost(self: *Pool) *Host {
+        const key = self.platform.app.msgSend(objc.c.id, "keyWindow", .{});
+        for (self.hosts) |*host| {
+            if (!host.open.load(.acquire)) continue;
+            if (host.window.ns_window.value == key) return host;
+        }
+        return &self.hosts[0];
+    }
+};
+
+pub const Host = struct {
+    pool: *Pool,
+    index: u8,
     window: *PlatformWindow,
     core: *core_window.Window,
-    app: *anyopaque,
-    tick_main: *const fn (app: *anyopaque, now_ns: u64) void,
-    menu_checked: *const fn (app: *const anyopaque, index: u16) bool,
+    /// Shown and ticking; the render thread reads it, so it is atomic.
+    open: std.atomic.Value(bool),
+    /// `effects.closeWindow` ran; the window hides once its frame in flight presents.
+    close_pending: bool,
     io: std.Io,
     start: std.Io.Timestamp,
     query: core_router.Query,
@@ -121,24 +327,22 @@ pub const Host = struct {
     presented: if (frame_trace.enabled) PresentedRing else void,
 
     pub const Options = struct {
-        platform: *MacPlatform,
+        pool: *Pool,
+        index: u8,
         window: *PlatformWindow,
         core: *core_window.Window,
-        app: *anyopaque,
-        tick_main: *const fn (app: *anyopaque, now_ns: u64) void,
-        menu_checked: *const fn (app: *const anyopaque, index: u16) bool,
         io: std.Io,
     };
 
     pub fn initInPlace(self: *Host, options: Options) !void {
-        assert(active_host.load(.acquire) == null);
         assert(options.core.presenter == null);
-        self.platform = options.platform;
+        assert(options.index < options.pool.hosts.len);
+        self.pool = options.pool;
+        self.index = options.index;
         self.window = options.window;
         self.core = options.core;
-        self.app = options.app;
-        self.tick_main = options.tick_main;
-        self.menu_checked = options.menu_checked;
+        self.open = .init(options.index == 0);
+        self.close_pending = false;
         self.io = options.io;
         self.start = std.Io.Timestamp.now(options.io, .awake);
         self.query = .{ .window = options.core };
@@ -158,10 +362,8 @@ pub const Host = struct {
         if (frame_trace.enabled) self.presented = .{};
         self.bindWindow();
         errdefer self.unbindWindow();
-        self.link = try createLink(self.window);
+        self.link = try createLink(self);
         errdefer self.link.release();
-        active_host.store(self, .release);
-        errdefer active_host.store(null, .release);
         self.thread = try std.Thread.spawn(.{}, renderThreadMain, .{self});
         while (self.render_loop.load(.acquire) == null) std.atomic.spinLoopHint();
         assert(self.thread != null);
@@ -179,13 +381,11 @@ pub const Host = struct {
             .schedule_tick = scheduleTickErased,
         });
         self.window.setCloseCallback(onClose);
-        self.platform.setLoopTurnCallback(onLoopTurn);
-        if (self.platform.menu_bar) |menu_bar| menu_bar.bind(.{
+        self.core.window_service = .{
             .context = self,
-            .perform = menuPerform,
-            .claims = menuClaims,
-            .checked = menuChecked,
-        });
+            .open = serviceOpen,
+            .close = serviceClose,
+        };
         self.core.presenter = .{ .context = self, .draw = draw };
         self.core.file_dialog = .{ .context = self, .open = openDialog };
         self.core.bindWake(.{ .context = self, .wake = scheduleTickErased });
@@ -213,7 +413,7 @@ pub const Host = struct {
         assert(self.thread == null);
         assert(self.core.atlas_consumer_key == @intFromPtr(self.window));
         self.core.resources.unregisterAtlasConsumer(self.core.atlas_consumer_key);
-        if (self.platform.menu_bar) |menu_bar| menu_bar.bind(null);
+        self.core.window_service = null;
         self.core.presenter = null;
         self.core.file_dialog = null;
         self.core.bindWake(null);
@@ -229,7 +429,6 @@ pub const Host = struct {
         self.thread = null;
         if (frame_trace.enabled) self.presented.releaseAll();
         self.link.release();
-        active_host.store(null, .release);
         assert(self.thread == null);
     }
 
@@ -255,18 +454,30 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
     const host: *Host = @ptrCast(@alignCast(context.?));
     host.tick_scheduled.store(false, .release);
     if (host.stopping.load(.acquire)) return;
+    if (!host.open.load(.acquire)) return;
     if (host.core.phase != .idle) return;
-    host.tick_main(host.app, host.nowNs());
-    applyCursor(host);
-    applyAppearance(host);
-    syncIme(host);
-    host.render_deadline_ns.store(host.core.render_deadline_ns, .release);
-    if (host.core.quit_requested) {
-        host.stop();
-        host.platform.quit();
-        return;
+    const pool = host.pool;
+    if (!host.close_pending) {
+        const handler_runs = host.core.handler_run_count;
+        pool.tick_main(pool.app, host.core, host.nowNs());
+        if (host.core.handler_run_count != handler_runs) pool.renderOthers(host);
+        applyCursor(host);
+        applyAppearance(host);
+        syncIme(host);
+        host.render_deadline_ns.store(host.core.render_deadline_ns, .release);
+        if (host.core.quit_requested) {
+            pool.stopAll();
+            pool.platform.quit();
+            return;
+        }
+        pool.syncHiddenAtlases();
     }
     const in_flight = host.core.frame_in_flight.load(.acquire);
+    if (host.close_pending) {
+        // The display link presents the last frame and schedules the tick that hides it.
+        if (!in_flight) pool.finishClose(host);
+        return;
+    }
     const pending = host.core.render_requested or host.core.queue.count > 0;
     if (pending and !in_flight) host.scheduleTick();
 }
@@ -317,31 +528,55 @@ fn applyAppearance(host: *Host) void {
     assert(host.theme.? == host.core.theme);
 }
 
+/// The main window's close button stops every window and quits; an extra window's closes
+/// that window, as `effects.closeWindow` in it does, and AppKit keeps it for a later open.
 fn onClose(window: *PlatformWindow) bool {
-    const host = active_host.load(.acquire) orelse return true;
+    const binding = window.core orelse return true;
+    const host: *Host = @ptrCast(@alignCast(binding.context));
     assert(host.window == window);
-    host.stop();
-    host.platform.postWakeEvent();
-    return true;
+    if (host.index == 0) {
+        host.pool.stopAll();
+        host.pool.platform.postWakeEvent();
+        return true;
+    }
+    if (host.open.load(.acquire)) serviceClose(host);
+    return false;
 }
 
 fn onLoopTurn(platform: *MacPlatform) void {
-    const host = active_host.load(.acquire);
-    if (host != null) return;
+    if (active_pool.load(.acquire) != null) return;
     if (platform.isRunning()) platform.quit();
 }
 
-fn createLink(window: *PlatformWindow) !objc.Object {
+fn serviceOpen(context: *anyopaque, type_id: usize) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(host.core.phase == .drain);
+    host.pool.open(host, host.pool.kind_of(type_id));
+}
+
+fn serviceClose(context: *anyopaque) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(host.index > 0);
+    assert(host.open.load(.acquire));
+    host.close_pending = true;
+    host.scheduleTick();
+}
+
+fn createLink(host: *Host) !objc.Object {
+    const window = host.window;
     assert(window.ns_view.value != null);
     const NSObject = objc.getClass("NSObject") orelse return error.ClassNotFound;
     const target_class = objc.getClass("GooeyCoreTickTarget") orelse blk: {
         const class = objc.allocateClassPair(NSObject, "GooeyCoreTickTarget") orelse
             return error.ClassNotFound;
+        if (!class.addIvar("_gooeyHost")) return error.IvarAddFailed;
         if (!class.addMethod("tick:", displayLinkTick)) return error.MethodAddFailed;
         objc.registerClassPair(class);
         break :blk class;
     };
     const target = target_class.msgSend(objc.Object, "new", .{});
+    const host_id: objc.c.id = @ptrCast(host);
+    target.setInstanceVariable("_gooeyHost", objc.Object.fromId(host_id));
     const link = window.ns_view.msgSend(objc.Object, "displayLinkWithTarget:selector:", .{
         target.value,
         objc.sel("tick:").value,
@@ -370,9 +605,12 @@ fn renderThreadMain(host: *Host) void {
     assert(host.stopping.load(.acquire));
 }
 
-fn displayLinkTick(_: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
-    const host = active_host.load(.acquire) orelse return;
+fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+    const pointer = objc.Object.fromId(target).getInstanceVariable("_gooeyHost");
+    const host: *Host = @ptrCast(@alignCast(pointer.value orelse return));
     if (host.stopping.load(.acquire)) return;
+    // A hidden window has no frame in flight (finishClose waits for it) and draws nothing.
+    if (!host.open.load(.acquire)) return;
     if (!host.core.frame_in_flight.load(.acquire)) {
         const deadline = host.render_deadline_ns.load(.acquire);
         if (deadline == core_window.deadline_none) return;
@@ -503,27 +741,28 @@ fn openDialog(
     return .{ .file_selected = joined };
 }
 
-/// A chosen menu item: its action waits in the queue for the next drain, as a keystroke
-/// does, and runs from the router with the shortcut's handler.
+/// A chosen menu item: its action waits in the key window's queue for the next drain, as
+/// a keystroke does, and runs from the router with the shortcut's handler.
 fn menuPerform(context: *anyopaque, command: core_events.ActionCommand) void {
-    const host: *Host = @ptrCast(@alignCast(context));
+    const pool: *Pool = @ptrCast(@alignCast(context));
     assert(command.action != 0);
+    const host = pool.keyHost();
     if (host.stopping.load(.acquire)) return;
     host.core.queue.push(.{ .action = command });
     host.scheduleTick();
 }
 
 fn menuClaims(context: *anyopaque, action: u64) bool {
-    const host: *Host = @ptrCast(@alignCast(context));
+    const pool: *Pool = @ptrCast(@alignCast(context));
+    const host = pool.keyHost();
     assert(host.core.phase == .idle);
     if (host.stopping.load(.acquire)) return false;
     return host.query.actionClaims(action);
 }
 
 fn menuChecked(context: *anyopaque, index: u16) bool {
-    const host: *Host = @ptrCast(@alignCast(context));
-    assert(host.core.phase == .idle);
-    return host.menu_checked(host.app, index);
+    const pool: *Pool = @ptrCast(@alignCast(context));
+    return pool.menu_checked(pool.app, index);
 }
 
 fn clipboardRead(_: *anyopaque, out: []u8) u32 {
