@@ -181,7 +181,7 @@ const JsonPayload = struct {
 };
 
 /// A failed benchmark must not publish a seemingly valid measurement.
-pub fn fail(comptime name: []const u8, err: anyerror) noreturn {
+pub noinline fn fail(name: []const u8, err: anyerror) noreturn {
     std.debug.print("bench: {s} failed: {s}\n", .{ name, @errorName(err) });
     std.process.exit(1);
 }

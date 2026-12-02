@@ -215,7 +215,13 @@ const Watcher = struct {
         var walker = try dir.walk(self.allocator);
         defer walker.deinit();
 
-        while (try walker.next(self.io)) |entry| {
+        while (true) {
+            const entry = (walker.next(self.io) catch |err| {
+                // Propagate allocation failure; transient walk errors retry on the next poll.
+                if (err == error.OutOfMemory) return err;
+                std.debug.print("⚠️  Failed to scan {s}: {s}\n", .{ watch_path, @errorName(err) });
+                break;
+            }) orelse break;
             if (entry.kind != .file) continue;
             if (!std.mem.endsWith(u8, entry.path, ".zig")) continue;
 
@@ -270,26 +276,23 @@ const Watcher = struct {
     }
 
     fn killChild(self: *Watcher) !void {
-        if (self.child) |*child| {
-            const pid = child.id orelse {
-                self.child = null;
-                return;
-            };
+        // Clear self.child before signaling so a failure cannot trigger a second wait in deinit.
+        var child = self.child orelse return;
+        self.child = null;
+        const pid = child.id orelse return;
 
-            posix.kill(-pid, posix.SIG.TERM) catch |err| {
-                // The process group can exit before we signal it; still reap the child.
-                if (err != error.ProcessNotFound) return err;
-            };
+        posix.kill(-pid, posix.SIG.TERM) catch |err| {
+            // The process group can exit before we signal it; still reap the child.
+            if (err != error.ProcessNotFound) return err;
+        };
 
-            sleep(100 * std.time.ns_per_ms);
+        sleep(100 * std.time.ns_per_ms);
 
-            posix.kill(-pid, posix.SIG.KILL) catch |err| {
-                if (err != error.ProcessNotFound) return err;
-            };
+        posix.kill(-pid, posix.SIG.KILL) catch |err| {
+            if (err != error.ProcessNotFound) return err;
+        };
 
-            _ = try child.wait(self.io);
-            self.child = null;
-        }
+        _ = try child.wait(self.io);
     }
 };
 

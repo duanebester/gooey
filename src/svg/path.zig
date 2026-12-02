@@ -505,6 +505,8 @@ pub const SvgElementParser = struct {
         self.src = src;
         self.pos = 0;
         path.clear();
+        // A failing element or allocation must not leave a half-built or torn path.
+        errdefer path.clear();
 
         self.skipWhitespace();
         if (self.atEnd()) return;
@@ -1481,6 +1483,7 @@ test "parseBounded rejects empty and unparsable paths without growing" {
         "<unknown/>",
         // Reject malformed path data even when there is a drawable prefix.
         "<path d=\"M0 0 L2 3 X\"/>",
+        "<circle cx=\"12\" cy=\"12\" r=\"5\"/><path d=\"M0 0 X\"/>",
         "<polygon points=\"0,0 2,3 4\"/>",
         "<line x2=\"not-a-number\" y2=\"10\"/>",
     };
@@ -1488,6 +1491,8 @@ test "parseBounded rejects empty and unparsable paths without growing" {
         var path = SvgPath.init(gpa);
         defer path.deinit();
         try std.testing.expectError(error.EmptyPath, parseBounded(gpa, &path, source));
+        try std.testing.expectEqual(@as(usize, 0), path.commands.items.len);
+        try std.testing.expectEqual(@as(usize, 0), path.data.items.len);
         try std.testing.expectEqual(source.len, path.commands.capacity);
     }
 }
@@ -1786,6 +1791,8 @@ test "SvgElementParser returns an allocation failure inside a path element" {
 
     // The command allocation succeeds; allocating its coordinates fails.
     try std.testing.expectError(error.OutOfMemory, parser.parse(&path, "<path d=\"M5 12\"/>"));
+    try std.testing.expectEqual(@as(usize, 0), path.commands.items.len);
+    try std.testing.expectEqual(@as(usize, 0), path.data.items.len);
 }
 
 test "SvgElementParser parses multiple elements" {
