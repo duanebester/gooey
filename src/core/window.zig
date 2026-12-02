@@ -524,6 +524,23 @@ pub const FileDialogService = struct {
 
 pub const WakeService = images_mod.WakeService;
 
+/// Opens and closes windows for `effects.openWindow` and `effects.closeWindow`, called at
+/// the end of the drain. Only the macOS host binds one (contract decision 31).
+pub const WindowService = struct {
+    context: *anyopaque,
+    /// Opens a window of the kind whose type id is `type_id`; panics when none is free.
+    open: *const fn (context: *anyopaque, type_id: usize) void,
+    /// Hides this window and frees its slot; never called for the main window.
+    close: *const fn (context: *anyopaque) void,
+};
+
+/// Opens one window can queue in one drain; more panic. One per slot is the most that can
+/// succeed, so the ceiling bounds them.
+pub const window_open_pending_max: u32 = limits_mod.window_count_ceiling;
+
+/// The main window's kind; extra windows take 1 + their index in `Config.windows`.
+pub const kind_main: u8 = 0;
+
 pub const Window = struct {
     gpa: std.mem.Allocator,
     limits: ResourceLimits,
@@ -564,6 +581,15 @@ pub const Window = struct {
     text_scratch_allocator: std.heap.FixedBufferAllocator,
     presenter: ?Presenter,
     file_dialog: ?FileDialogService,
+    window_service: ?WindowService,
+    /// Which render function builds this window: `kind_main` or an extra kind.
+    kind: u8,
+    window_opens: [window_open_pending_max]usize,
+    window_open_count: u32,
+    close_window_requested: bool,
+    /// Handlers this window has run, wrapping. Windows share `State`, so a host with more
+    /// than one window rebuilds the others when a tick changes it (contract decision 31).
+    handler_run_count: u64,
     focus: ElementId,
     focus_visible: bool,
     focus_reveal: bool,
@@ -770,6 +796,56 @@ pub const Options = struct {
     job_runs: jobs_mod.Mode,
 };
 
+/// The build's open-box and component-depth counters, and the stack addresses that
+/// measure bytes per component level (decision 1), all at their pre-build zero.
+fn initDepthTracking(self: *Window) void {
+    self.open_depth = 0;
+    self.component_depth = 0;
+    self.component_depth_peak = 0;
+    self.depth_base_address = 0;
+    self.depth_peak_base_address = 0;
+    self.depth_peak_address = 0;
+    assert(self.component_depth == 0);
+    assert(self.depth_peak_address == 0);
+}
+
+/// The multi-window state (contract decision 31): a main window with no requests queued.
+fn initWindowRequests(self: *Window) void {
+    self.window_service = null;
+    self.kind = kind_main;
+    self.window_opens = @splat(0);
+    self.window_open_count = 0;
+    self.close_window_requested = false;
+    self.handler_run_count = 0;
+    assert(self.window_open_count == 0);
+    assert(self.kind == kind_main);
+}
+
+/// Readies a reserved extra window for a new open as `kind`: it forgets the last open's
+/// focus, pointer, and gestures and builds a frame. Its retained state sweeps as usual, and
+/// a frame still in flight from the last open presents first.
+pub fn reopen(self: *Window, kind: u8) void {
+    assert(self.phase == .idle);
+    assert(kind != kind_main);
+    self.kind = kind;
+    self.focus = .root;
+    self.focus_visible = false;
+    self.focus_reveal = false;
+    self.hover_len = 0;
+    self.focus_len = 0;
+    self.press_len = 0;
+    self.scroll_drag = .root;
+    self.capture = Capture.none;
+    self.drag = Drag.idle;
+    self.pointer = null;
+    self.quit_requested = false;
+    self.close_window_requested = false;
+    self.window_open_count = 0;
+    self.queue.clear();
+    self.render_requested = true;
+    assert(self.kind == kind);
+}
+
 pub fn useKeymapConvention(self: *Window, convention: keymap_mod.Convention) void {
     assert(self.phase == .idle);
     self.keymap = self.keymap_tables.of(convention);
@@ -804,6 +880,7 @@ pub noinline fn initInPlace(self: *Window, gpa: std.mem.Allocator, options: *con
     self.resources.text_system.useRunAllocator(self.text_scratch_allocator.allocator());
     self.presenter = null;
     self.file_dialog = null;
+    initWindowRequests(self);
     self.focus = .root;
     self.focus_visible = false;
     self.focus_reveal = false;
@@ -841,12 +918,7 @@ pub noinline fn initInPlace(self: *Window, gpa: std.mem.Allocator, options: *con
     self.scale_factor = options.scale_factor;
     self.title_bar_inset = .{};
     self.clear_color = options.theme.bg;
-    self.open_depth = 0;
-    self.component_depth = 0;
-    self.component_depth_peak = 0;
-    self.depth_base_address = 0;
-    self.depth_peak_base_address = 0;
-    self.depth_peak_address = 0;
+    initDepthTracking(self);
     debugger_mod.initState(&self.debugger);
     assert(self.built_index == 0);
 }

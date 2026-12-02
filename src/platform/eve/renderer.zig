@@ -629,7 +629,7 @@ const limits_mod = @import("../../core/limits.zig");
 
 const test_limits = backend.RenderLimits{
     .paint = limits_mod.PaintLimits.nano,
-    .window = .{ .framebuffer_width_max = 1024, .framebuffer_height_max = 600 },
+    .window = .{ .framebuffer_width_max = 1024, .framebuffer_height_max = 600, .count_max = 1 },
     .frame = limits_mod.FrameLimits.nano,
     .atlas = limits_mod.AtlasLimits.nano,
     .shaders = &.{},

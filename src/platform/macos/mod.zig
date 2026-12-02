@@ -11,6 +11,8 @@ pub const appkit = @import("appkit.zig");
 
 pub const input_view = @import("input_view.zig");
 
+pub const menu_bar = @import("menu_bar.zig");
+
 const interface = @import("../interface.zig");
 
 pub const Platform = platform.MacPlatform;

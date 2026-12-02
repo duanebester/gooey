@@ -235,6 +235,14 @@ pub const Renderer = struct {
         return .{ .encoder = encoder, .drawable = drawable.drawable };
     }
 
+    /// Commits atlas uploads encoded outside `draw`: a hidden window keeps its atlases
+    /// current this way on the main thread while its render thread draws nothing.
+    pub fn commitUploads(self: *Self) void {
+        if (self.command_buffer == null) return;
+        self.commitWithoutDrawing();
+        assert(self.command_buffer == null);
+    }
+
     fn commitWithoutDrawing(self: *Self) void {
         const command_buffer = self.command_buffer.?;
         self.endBlit();

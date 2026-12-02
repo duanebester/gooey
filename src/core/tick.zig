@@ -29,6 +29,8 @@ pub fn tickMain(app: anytype, window: *Window, now_ns: u64) bool {
         window.quit_requested = true;
     }
     if (!in_flight) window.text_scratch_allocator.reset();
+    // Windows share the text system and tick one at a time on the main thread.
+    window.resources.text_system.useRunAllocator(window.text_scratch_allocator.allocator());
     if (drain(window)) {
         assert(window.render_requested);
         return false;
@@ -70,7 +72,7 @@ fn buildFrame(comptime App: type, window: *Window) void {
     debugger.beginBuild();
     router.updateFocusPath(window);
     cx_mod.beginBuild(window);
-    App.render(cx_mod.of(window));
+    App.renderKind(window.kind, cx_mod.of(window));
     cx_mod.endBuild(window);
 
     window.setPhase(.build, .layout);
@@ -197,8 +199,32 @@ fn drain(window: *Window) bool {
         dialog_ran = openDialog(window, request);
         if (dialog_ran) assert(window.queue.count > 0);
     }
+    serviceWindowRequests(window);
     window.setPhase(.drain, .idle);
     return dialog_ran;
+}
+
+/// Runs the drain's queued window opens and its own close, after every handler, so the
+/// host shows and hides windows between handlers' effects and the build.
+fn serviceWindowRequests(window: *Window) void {
+    window.assertPhase(.drain);
+    assert(window.window_open_count <= window.window_opens.len);
+    if (window.close_window_requested) assert(window.kind != window_mod.kind_main);
+    if (window.window_open_count == 0 and !window.close_window_requested) return;
+    const service = window.window_service orelse std.debug.panic("window pool 'windows' " ++
+        "exhausted: capacity 1, 1 open, {d} requested (frame {d}). This backend shows " ++
+        "one window; effects.openWindow needs the macOS host.", .{
+        window.window_open_count,
+        window.frame_number,
+    });
+    const opens = window.window_opens[0..window.window_open_count];
+    window.window_open_count = 0;
+    for (opens) |type_id| service.open(service.context, type_id);
+    if (window.close_window_requested) {
+        window.close_window_requested = false;
+        service.close(service.context);
+    }
+    assert(window.window_open_count == 0);
 }
 
 fn openDialog(window: *Window, request: @import("handler.zig").FileDialogRequest) bool {

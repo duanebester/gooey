@@ -17,6 +17,7 @@ const text_engine = @import("text_engine.zig");
 const jobs_mod = @import("jobs.zig");
 const images = @import("images.zig");
 const shader_mod = @import("shader.zig");
+const menu_mod = @import("menu.zig");
 
 const assert = std.debug.assert;
 
@@ -56,6 +57,12 @@ pub fn Config(comptime State: type) type {
         min_height: u32 = 0,
         jobs: []const type = &.{},
         shaders: []const type = &.{},
+        /// Menu-bar menus after the app menu, which the framework adds (macOS only).
+        menus: []const menu_mod.Item(State) = &.{.edit},
+        /// Window kinds `effects.openWindow` opens beside the main window (macOS only).
+        /// Each declares `title`, `width`, `height`, and `render(cx)`; together they share
+        /// `limits.window.count_max - 1` slots (contract decision 31).
+        windows: []const type = &.{},
         on_init: ?*const fn (state: *State, init: Init, effects: *Effects) void = null,
         on_deinit: ?*const fn (state: *State) void = null,
     };
@@ -195,6 +202,45 @@ fn checkEntities(comptime State: type, comptime types: []const type) void {
     }
 }
 
+fn checkWindows(comptime types: []const type, comptime limits: *const ResourceLimits) void {
+    comptime {
+        if (types.len > 0 and limits.window.count_max < 2) {
+            @compileError("gooey.App: Config.windows declares window kinds but " ++
+                "ResourceLimits.window.count_max is 1; raise it to the most windows open " ++
+                "at once, the main window included");
+        }
+        if (types.len >= std.math.maxInt(u8)) @compileError("gooey.App: too many window kinds");
+        for (types, 0..) |T, index| {
+            const name = @typeName(T);
+            for (.{ "title", "width", "height", "render" }) |decl| {
+                if (!@hasDecl(T, decl)) @compileError("gooey.App: window kind " ++ name ++
+                    " lacks pub " ++ decl ++ "; declare title, width, height, and render");
+            }
+            const title: []const u8 = T.title;
+            if (title.len == 0 or title.len > 255) {
+                @compileError("gooey.App: window kind " ++ name ++ "'s title is empty or " ++
+                    "above 255 bytes");
+            }
+            if (T.width == 0 or T.height == 0) {
+                @compileError("gooey.App: window kind " ++ name ++ " has a zero size");
+            }
+            if (T.width > limits.window.framebuffer_width_max or
+                T.height > limits.window.framebuffer_height_max)
+            {
+                @compileError("gooey.App: window kind " ++ name ++ " is larger than " ++
+                    "ResourceLimits.window's framebuffer");
+            }
+            for (types[0..index]) |Earlier| {
+                if (Earlier == T) @compileError("gooey.App: window kind " ++ name ++
+                    " is listed twice");
+            }
+        }
+    }
+}
+
+/// A declared window kind's title and size, for the host that opens it.
+pub const WindowKind = struct { title: [:0]const u8, width: u32, height: u32 };
+
 fn hostBackend() shader_mod.Backend {
     return switch (builtin.os.tag) {
         .macos => .metal,
@@ -231,6 +277,7 @@ pub fn App(
         }
         checkEntities(State, config.entities);
         checkJobs(config.jobs, &config.limits);
+        checkWindows(config.windows, &config.limits);
         shader_mod.checkList(config.shaders, &config.limits.paint);
         assert(config.width > 0);
         assert(config.height > 0);
@@ -241,16 +288,37 @@ pub fn App(
         guard: lifecycle.LifecycleGuard,
         state: State,
         store: handler_mod.Store,
-        store_pools: [config.entities.len + engine_pool_count_max]handler_mod.EntityPool,
+        store_pools: [store_pool_count]handler_mod.EntityPool,
         entity_pools: [config.entities.len]entities_mod.Pool,
         resources: app_resources.AppResources,
         window: Window,
+        /// Reserved slots for windows past the main one, each with its own store over the
+        /// shared entity pools (contract decision 31).
+        extra_windows: [extra_window_count]Window,
+        extra_stores: [extra_window_count]handler_mod.Store,
+        extra_store_pools: [extra_window_count][store_pool_count]handler_mod.EntityPool,
         process: Init,
         job_type_ids: [config.jobs.len]usize,
 
         const Self = @This();
 
+        pub const extra_window_count: u32 = config.limits.window.count_max - 1;
+        const store_pool_count = config.entities.len + engine_pool_count_max;
+        pub const window_count: u32 = config.limits.window.count_max;
+
+        pub const window_kinds: [config.windows.len]WindowKind = blk: {
+            var kinds: [config.windows.len]WindowKind = undefined;
+            for (config.windows, 0..) |T, index| kinds[index] = .{
+                .title = T.title ++ "",
+                .width = T.width,
+                .height = T.height,
+            };
+            break :blk kinds;
+        };
+
         comptime {
+            // Every platform checks the menus against the budget, not only macOS.
+            _ = menu_table;
             if (builtin.cpu.arch.isWasm()) {
                 shader_mod.requireSources(config.shaders, .webgpu);
                 _ = web_host.Exports(Self);
@@ -269,9 +337,45 @@ pub fn App(
         pub const font_limits = config.limits.text.fonts;
         pub const keymap = keymap_mod.compileBoth(config.keymap);
         pub const shaders = shader_mod.specList(config.shaders);
+        pub const menu_table = menu_mod.table(
+            State,
+            config.title,
+            config.menus,
+            keymap.mac,
+            &config.limits.menu,
+        );
 
         pub fn render(cx: *Cx) void {
             render_fn(cx);
+        }
+
+        /// Builds a window of `kind`: `window_mod.kind_main` or 1 + a `Config.windows` index.
+        pub fn renderKind(kind: u8, cx: *Cx) void {
+            assert(kind <= config.windows.len);
+            if (kind == window_mod.kind_main) return render_fn(cx);
+            inline for (config.windows, 1..) |T, index| {
+                if (kind == index) return T.render(cx);
+            }
+            unreachable;
+        }
+
+        /// The kind `effects.openWindow(T)` names; panics for a type not in Config.windows.
+        pub fn windowKindOf(type_id: usize) u8 {
+            assert(type_id != 0);
+            inline for (config.windows, 1..) |T, index| {
+                if (handler_mod.typeId(T) == type_id) return index;
+            }
+            std.debug.panic("effects.openWindow({s}): not in Config.windows", .{
+                handler_mod.typeName(type_id),
+            });
+        }
+
+        /// Window slot `index`: 0 is the main window, 1 and up the reserved extra windows.
+        pub fn coreWindow(self: *Self, index: u32) *Window {
+            assert(index < window_count);
+            if (index == 0) return &self.window;
+            if (comptime extra_window_count == 0) unreachable;
+            return &self.extra_windows[index - 1];
         }
 
         pub const HeadlessOptions = struct {
@@ -344,22 +448,45 @@ pub fn App(
                 .font_size = fontSize(State, config),
                 .text = &config.limits.text,
                 .mono = config.fonts.mono,
-            }, &config.limits.atlas);
+            }, &config.limits.atlas, window_count);
             errdefer self.resources.deinit();
-            try window_mod.initInPlace(&self.window, gpa, &.{
+            try self.initWindow(gpa, &self.window, &self.store, options);
+            errdefer window_mod.deinit(&self.window);
+            for (0..extra_window_count) |index| {
+                errdefer for (self.extra_windows[0..index]) |*done| window_mod.deinit(done);
+                const store = &self.extra_stores[index];
+                const pools = &self.extra_store_pools[index];
+                store.* = handler_mod.Store.init(State, &self.state, pools);
+                self.registerEntityPools(store);
+                try self.initWindow(gpa, &self.extra_windows[index], store, options);
+            }
+            assert(self.window.kind == window_mod.kind_main);
+        }
+
+        fn initWindow(
+            self: *Self,
+            gpa: std.mem.Allocator,
+            window: *Window,
+            store: *handler_mod.Store,
+            options: *const HeadlessOptions,
+        ) !void {
+            assert(store.root_state == @as(*anyopaque, &self.state));
+            assert(store.retained == null);
+            try window_mod.initInPlace(window, gpa, &.{
                 .width = @floatFromInt(config.width),
                 .height = @floatFromInt(config.height),
-                .scale_factor = scale_factor,
+                .scale_factor = options.scale_factor,
                 .limits = &config.limits,
                 .theme = config.theme,
                 .keymap = keymap,
-                .store = &self.store,
+                .store = store,
                 .resources = &self.resources,
                 .job_types = &self.job_type_ids,
                 .shaders = shaders,
                 .image_decodes = options.image_decodes,
                 .job_runs = options.job_runs,
             });
+            assert(window.store == store);
         }
 
         pub fn setBrowserProcess(self: *Self, io: std.Io) void {
@@ -391,6 +518,10 @@ pub fn App(
             assert(self.guard.lifecycle == .running);
             assert(self.window.phase == .idle);
             self.window.jobs.stop();
+            for (&self.extra_windows) |*extra| {
+                assert(extra.phase == .idle);
+                extra.jobs.stop();
+            }
             self.guard.enterDeinitializing();
             if (config.on_deinit) |on_deinit| on_deinit(&self.state);
             assert(self.window.jobs.stopped);
@@ -401,6 +532,11 @@ pub fn App(
                 "running app: call App.stop first, before any teardown frees", .{});
             if (self.guard.lifecycle == .initializing) self.guard.enterDeinitializing();
             assert(self.guard.lifecycle == .deinitializing);
+            // Extra windows tear down in reverse of their init order.
+            const extras = &self.extra_windows;
+            for (0..extra_window_count) |offset| {
+                window_mod.deinit(&extras[extras.len - 1 - offset]);
+            }
             window_mod.deinit(&self.window);
             self.resources.deinit();
             self.deinitEntityPools(self.guard.allocator());
@@ -414,16 +550,26 @@ pub fn App(
                 errdefer for (self.entity_pools[0..index]) |*done| done.deinit(gpa);
                 const stride: u32 = @sizeOf(T);
                 try pool.initInPlace(gpa, @typeName(T), stride, count);
-                self.store.registerPool(.{
+            }
+            self.registerEntityPools(&self.store);
+            assert(self.store.pool_count == config.entities.len);
+        }
+
+        /// Every window's store resolves the same app entity pools.
+        fn registerEntityPools(self: *Self, store: *handler_mod.Store) void {
+            assert(store.pool_count == 0);
+            inline for (config.entities, 0..) |T, index| {
+                const pool = &self.entity_pools[index];
+                store.registerPool(.{
                     .type_id = handler_mod.typeId(T),
                     .name = pool.name,
                     .base = pool.bytes.ptr,
-                    .stride = stride,
+                    .stride = @sizeOf(T),
                     .generations = pool.generations,
                     .app_pool = pool,
                 });
             }
-            assert(self.store.pool_count == config.entities.len);
+            assert(store.pool_count == config.entities.len);
         }
 
         fn deinitEntityPools(self: *Self, gpa: std.mem.Allocator) void {
@@ -434,6 +580,24 @@ pub fn App(
             assert(self.store.root_state == @as(*anyopaque, &self.state));
             assert(self.guard.lifecycle == .running);
             tick_mod.tick(self, &self.window, now_ns);
+        }
+
+        /// Whether menu entry `index`'s `checked` reads true; false when it has none.
+        pub fn menuCheckedErased(context: *const anyopaque, index: u16) bool {
+            const self: *const Self = @ptrCast(@alignCast(context));
+            assert(self.guard.lifecycle == .running);
+            assert(index < menu_table.entries.len);
+            const checked = menu_table.checked[index] orelse return false;
+            assert(menu_table.entries[index].checkable);
+            return checked(&self.state);
+        }
+
+        /// Ticks one window slot's main-thread side; the macOS host runs one per window.
+        pub fn tickWindowMainErased(context: *anyopaque, window: *Window, now_ns: u64) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            assert(self.guard.lifecycle == .running);
+            assert(window.store.root_state == @as(*anyopaque, &self.state));
+            _ = tick_mod.tickMain(self, window, now_ns);
         }
 
         pub fn tickMainErased(context: *anyopaque, now_ns: u64) void {

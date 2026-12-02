@@ -1171,7 +1171,11 @@ test "track limits cap the client at the window budget, then max_size, then min_
         .min_size = .{ .width = 2000, .height = 100 },
         .max_size = .{ .width = 1000, .height = std.math.inf(f64) },
     };
-    options.limits.window = .{ .framebuffer_width_max = 2560, .framebuffer_height_max = 1600 };
+    options.limits.window = .{
+        .framebuffer_width_max = 2560,
+        .framebuffer_height_max = 1600,
+        .count_max = 1,
+    };
     const window = testLimitsWindow(&options);
 
     const limits = window.trackLimits(dpi);
@@ -1194,7 +1198,11 @@ test "a new window fits the work area, then grows to min_size, never past the bu
         .width = 3000,
         .height = 3000,
     };
-    options.limits.window = .{ .framebuffer_width_max = 4000, .framebuffer_height_max = 1500 };
+    options.limits.window = .{
+        .framebuffer_width_max = 4000,
+        .framebuffer_height_max = 1500,
+        .count_max = 1,
+    };
     const placement = OpeningPlacement{ .dpi = dpi, .work_area = work_area };
 
     const fitted = testLimitsWindow(&options).openingOuterSize(&options, placement);

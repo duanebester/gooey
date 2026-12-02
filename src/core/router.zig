@@ -50,6 +50,13 @@ pub const Query = struct {
         return .{ .offset = ime.selected_start, .len = ime.selected_end - ime.selected_start };
     }
 
+    /// Whether an `Event.action` for `action` would find a handler on the focus path.
+    pub fn actionClaims(self: *const Query, action: u64) bool {
+        assert(self.window.phase != .build);
+        assert(action != 0);
+        return findActionHandler(self.window, action, 0) != null;
+    }
+
     pub fn keymapClaims(self: *const Query, key: input.KeyEvent) bool {
         assert(self.window.phase != .build);
         if (debugger.isToggle(&key)) return true;
@@ -125,7 +132,23 @@ pub fn route(window: *Window, event: *const events.Event) void {
             },
             .close_requested => window.quit_requested = true,
         },
+        .action => |command| routeAction(window, command),
     }
+}
+
+/// Runs an action chosen outside the content, such as a menu item, with the handler that
+/// the same action matched from a keystroke would run. With no handler on the focus path
+/// it does nothing: the platform shows such an item disabled, so this is a stale choice.
+fn routeAction(window: *Window, command: events.ActionCommand) void {
+    window.assertPhase(.drain);
+    assert(command.action != 0);
+    const found = findActionHandler(window, command.action, command.arg) orelse return;
+    assert(found.action == command.action);
+    var effects = handler_mod.Effects.init(null, found.id);
+    effects.action = found.action;
+    effects.action_arg = found.arg;
+    call(window, found.handler, &effects);
+    if (effects.click_request) |id| clickRequested(window, id, null);
 }
 
 fn routeInput(window: *Window, event: *const input.InputEvent) void {
@@ -877,10 +900,15 @@ fn findAction(window: *const Window, key: *const input.KeyEvent) ?FoundAction {
     const start = FocusPath.init(window);
     const found = keymap.match(window.keymap, key, start) orelse return null;
     assert(found.action != 0);
-    var path = start;
+    return findActionHandler(window, found.action, found.arg);
+}
+
+fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction {
+    assert(action != 0);
+    var path = FocusPath.init(window);
     while (path.next()) |record| {
-        const handler = path.frame.actionHandler(record, found.action) orelse continue;
-        return .{ .id = record.id, .handler = handler, .action = found.action, .arg = found.arg };
+        const handler = path.frame.actionHandler(record, action) orelse continue;
+        return .{ .id = record.id, .handler = handler, .action = action, .arg = arg };
     }
     return null;
 }
@@ -1025,6 +1053,21 @@ fn invoke(
     return effects.propagation_stopped;
 }
 
+fn queueWindowOpen(window: *Window, type_id: usize) void {
+    assert(type_id != 0);
+    assert(window.window_open_count <= window.window_opens.len);
+    if (window.window_open_count == window.window_opens.len) {
+        std.debug.panic("window open queue 'window_opens' exhausted: capacity {d}, {d} in " ++
+            "use, 1 requested (frame {d}). At most window_count_ceiling windows can open.", .{
+            window.window_opens.len,
+            window.window_open_count,
+            window.frame_number,
+        });
+    }
+    window.window_opens[window.window_open_count] = type_id;
+    window.window_open_count += 1;
+}
+
 fn clickRequested(window: *Window, id: ElementId, event: ?*const input.InputEvent) void {
     assert(id.isKeyed());
     const frame = window.rendered();
@@ -1051,8 +1094,17 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     effects.gesture_idle = window.drag.phase == .idle and window.capture.id == .root;
     effects.dialogs = .{ .pending = &window.pending_dialog, .slots = window.dialog_handlers };
     handler.call(window.store, effects);
+    window.handler_run_count +%= 1;
     if (effects.render_requested) window.render_requested = true;
     if (effects.quit_requested) window.quit_requested = true;
+    if (effects.window_open != 0) queueWindowOpen(window, effects.window_open);
+    if (effects.close_window) {
+        if (window.kind == window_mod.kind_main) {
+            window.quit_requested = true;
+        } else {
+            window.close_window_requested = true;
+        }
+    }
     const from_keyboard = if (effects.event) |event| isKeyboard(event) else false;
     switch (effects.focus_request) {
         .none => {},

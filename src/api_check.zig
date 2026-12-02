@@ -288,6 +288,7 @@ fn pinExact() void {
             "input",       "text",              "accessibility",     "log",
             "std_options", "testing",           "internals",         "TitleBar",
             "actions",     "keymaps",           "Shader",            "shaders",
+            "MenuItem",
         });
         expectDecls(gooey.shaders, "gooey.shaders", &.{
             "LinearGradient",        "LinearGradientParams", "Gradient",

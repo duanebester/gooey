@@ -42,9 +42,17 @@ pub const AppResources = struct {
         scale: f32,
         font_config: FontConfig,
         atlas_limits: *const AtlasLimits,
+        window_count_max: u32,
     ) !Self {
         var self: Self = undefined;
-        try self.initOwnedInPlace(allocator, io, scale, font_config, atlas_limits);
+        try self.initOwnedInPlace(
+            allocator,
+            io,
+            scale,
+            font_config,
+            atlas_limits,
+            window_count_max,
+        );
         return self;
     }
 
@@ -68,8 +76,12 @@ pub const AppResources = struct {
         scale: f32,
         font_config: FontConfig,
         atlas_limits: *const AtlasLimits,
+        /// `ResourceLimits.window.count_max`: one atlas consumer registers per window.
+        window_count_max: u32,
     ) !void {
         std.debug.assert(scale > 0);
+        std.debug.assert(window_count_max >= 1);
+        std.debug.assert(window_count_max <= limits_mod.window_count_ceiling);
         std.debug.assert(scale <= 4.0);
         std.debug.assert(font_config.font_size > 0);
         std.debug.assert(font_config.font_size < 1000);
@@ -80,7 +92,7 @@ pub const AppResources = struct {
         try atlas_uploads.init(allocator, io, .{
             .storage = platform.atlas_storage,
             .upload_bytes_frame_max = atlas_limits.upload_bytes_frame_max,
-            .consumer_count_max = limits_mod.window_count_max,
+            .consumer_count_max = window_count_max,
         });
         errdefer atlas_uploads.deinit();
 
@@ -187,6 +199,7 @@ test "AppResources: initOwned allocates and frees cleanly" {
         1.0,
         test_font_config,
         &AtlasLimits.standard,
+        1,
     );
     defer resources.deinit();
 
@@ -206,6 +219,7 @@ test "AppResources: initOwnedInPlace produces an owned instance" {
         1.0,
         test_font_config,
         &AtlasLimits.standard,
+        1,
     );
     defer slot.deinit();
 
@@ -222,6 +236,7 @@ test "AppResources: custom font config loads named font" {
         1.0,
         .{ .font_name = null, .font_size = 14.0, .text = &TextLimits.nano },
         &AtlasLimits.nano,
+        1,
     );
     defer resources.deinit();
 

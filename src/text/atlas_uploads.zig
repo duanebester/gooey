@@ -142,7 +142,7 @@ pub const AtlasUploads = struct {
         if (self.consumer_count == self.consumers.len) {
             std.debug.panic("AtlasUploads pool 'consumers' exhausted: capacity {d}, " ++
                 "{d} in use, 1 requested. One renderer registers per window " ++
-                "(limits.window_count_max).", .{ self.consumers.len, self.consumer_count });
+                "(ResourceLimits.window.count_max).", .{ self.consumers.len, self.consumer_count });
         }
         for (self.consumers) |*consumer| {
             if (consumer.key != 0) continue;

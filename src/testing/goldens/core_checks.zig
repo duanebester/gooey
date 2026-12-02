@@ -2999,6 +2999,132 @@ test "Cmd+Z in the actions example undoes the focused field, not the root's Undo
     try testing.expectEqualStrings("hi", driver.app.state.draft);
 }
 
+test "a menu item runs the handler its shortcut runs, and is enabled only where one is" {
+    // Drives the actions example's View and Edit menus through `Event.action`, as the macOS
+    // menu bar does: Save has a handler only inside the focused editor, Undo goes to the
+    // focused field before the root, and Loud's checked state reads the app state.
+    const App = actions.AppWith(.cmd);
+    const Driver = core_driver.CoreDriver(App);
+    const driver = try testing.allocator.create(Driver);
+    defer testing.allocator.destroy(driver);
+    try driver.initInPlace(testing.allocator, testing.io, &traces.actions);
+    defer driver.deinit();
+    const window = &driver.app.window;
+    const query = internals.Query{ .window = window };
+    const save = comptime menuEntry(App, "Save");
+    const loud = comptime menuEntry(App, "Loud");
+    const undo = comptime menuEntry(App, "Undo");
+    try testing.expectEqual(gooey.input.KeyCode.s, App.menu_table.entries[save].keystroke.?.key);
+    driver.frame();
+    try testing.expect(!query.actionClaims(App.menu_table.entries[save].action));
+    try testing.expect(query.actionClaims(App.menu_table.entries[loud].action));
+    window.queue.push(.{ .action = commandOf(App, save) });
+    driver.frame();
+    try testing.expectEqualStrings("", driver.app.state.message);
+
+    driver.deliver(.{ .mouse_down = mouse(124, 120) });
+    driver.deliver(.{ .mouse_up = mouse(124, 120) });
+    driver.deliver(.{ .text_input = .{ .text = "hi" } });
+    driver.frame();
+    try testing.expect(query.actionClaims(App.menu_table.entries[save].action));
+    window.queue.push(.{ .action = commandOf(App, undo) });
+    driver.frame();
+    try testing.expectEqualStrings("", driver.app.state.draft);
+    try testing.expectEqualStrings("", driver.app.state.message);
+    window.queue.push(.{ .action = commandOf(App, save) });
+    driver.frame();
+    try testing.expectEqualStrings("Saved!", driver.app.state.message);
+
+    try testing.expect(!App.menuCheckedErased(&driver.app, loud));
+    window.queue.push(.{ .action = commandOf(App, loud) });
+    driver.frame();
+    try testing.expect(driver.app.state.loud);
+    try testing.expect(App.menuCheckedErased(&driver.app, loud));
+    try testing.expect(!App.menuCheckedErased(&driver.app, save));
+}
+
+test "openWindow reaches the window service and the extra slot renders its kind" {
+    // Stands in for the macOS host: a fake service records opens and closes, and the test
+    // readies and ticks the reserved slot as the host would. closeWindow closes an extra
+    // window but quits from the main one, as the main window's close button does.
+    const App = actions.AppWith(.cmd);
+    const Driver = core_driver.CoreDriver(App);
+    const driver = try testing.allocator.create(Driver);
+    defer testing.allocator.destroy(driver);
+    try driver.initInPlace(testing.allocator, testing.io, &traces.actions);
+    defer driver.deinit();
+    try testing.expectEqual(@as(u32, 2), App.window_count);
+    const Service = struct {
+        opened: usize = 0,
+        closed: u32 = 0,
+        fn open(context: *anyopaque, type_id: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            assert(self.opened == 0);
+            self.opened = type_id;
+        }
+        fn close(context: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.closed += 1;
+        }
+    };
+    var service: Service = .{};
+    const binding: internals.window.WindowService = .{
+        .context = &service,
+        .open = Service.open,
+        .close = Service.close,
+    };
+    const main_window = &driver.app.window;
+    main_window.window_service = binding;
+    driver.frame();
+    main_window.queue.push(.{ .action = commandOf(App, comptime menuEntry(App, "New Inspector")) });
+    driver.frame();
+    try testing.expect(service.opened != 0);
+    try testing.expectEqual(@as(u8, 1), App.windowKindOf(service.opened));
+    try testing.expectEqualStrings("Inspector opened", driver.app.state.message);
+
+    const extra = driver.app.coreWindow(1);
+    try testing.expect(extra != main_window);
+    try testing.expect(extra.store != main_window.store);
+    extra.window_service = binding;
+    internals.window.reopen(extra, 1);
+    var now: u64 = driver.now_ns;
+    now += 1;
+    try testing.expect(internals.tick.tickMain(&driver.app, extra, now));
+    internals.tick.presentBuilt(extra);
+    try testing.expectEqual(@as(u64, 1), extra.frame_number);
+    try testing.expect(frameHasText(extra.built(), "Loud: off"));
+    const close = commandOf(App, comptime menuEntry(App, "Close Window"));
+    const query = internals.Query{ .window = extra };
+    now += 1;
+    _ = internals.tick.tickMain(&driver.app, extra, now);
+    try testing.expect(query.actionClaims(close.action));
+    extra.queue.push(.{ .action = close });
+    now += 1;
+    _ = internals.tick.tickMain(&driver.app, extra, now);
+    try testing.expectEqual(@as(u32, 1), service.closed);
+    try testing.expect(!extra.quit_requested);
+    try testing.expect(!(internals.Query{ .window = main_window }).actionClaims(close.action));
+}
+
+fn frameHasText(frame: *const internals.records.Frame, needle: []const u8) bool {
+    return std.mem.indexOf(u8, frame.text_bytes[0..frame.text_len], needle) != null;
+}
+
+fn menuEntry(comptime App: type, comptime title: []const u8) u16 {
+    comptime {
+        for (App.menu_table.entries, 0..) |entry, index| {
+            if (std.mem.eql(u8, entry.title, title)) return index;
+        }
+        @compileError("no menu entry " ++ title);
+    }
+}
+
+fn commandOf(comptime App: type, index: u16) internals.events.ActionCommand {
+    const entry = App.menu_table.entries[index];
+    assert(entry.role == .action);
+    return .{ .action = entry.action, .arg = entry.arg };
+}
+
 test "the keymap claims no key while the focused field composes" {
     const Driver = core_driver.CoreDriver(actions.AppWith(.cmd));
     const driver = try testing.allocator.create(Driver);

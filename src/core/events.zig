@@ -89,7 +89,12 @@ pub const Event = union(enum) {
     input: InputEvent,
     completion: Completion,
     window: WindowEvent,
+    action: ActionCommand,
 };
+
+/// An action chosen outside the window's content, such as a native menu item. The router
+/// dispatches it along the focus path as it does an action a keystroke matched.
+pub const ActionCommand = struct { action: u64, arg: u64 };
 
 pub const JobEntry = struct {
     slot: u32,

@@ -108,7 +108,9 @@ pub const Window = struct {
             .scale_factor = viewport.scale_factor,
         }, &render_limits);
 
-        self.ns_window.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
+        if (options.visible) {
+            self.ns_window.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
+        }
 
         assert(self.core == null);
         assert(self.delegate != null);
@@ -393,6 +395,40 @@ pub const Window = struct {
             .scale_factor = @floatCast(scale),
         } } });
         binding.schedule_tick(binding.context);
+    }
+
+    pub const ShowOptions = struct {
+        title: []const u8,
+        width: f64,
+        height: f64,
+        /// Where the window's top-left corner goes, in screen points.
+        top_left: appkit.NSPoint,
+    };
+
+    /// Shows a reserved window with a new title and content size. The size reaches the core
+    /// through `handleResize`, as a user's resize does.
+    pub fn show(self: *Self, options: *const ShowOptions) void {
+        assert(self.ns_window.value != null);
+        assert(options.width >= 1);
+        assert(options.height >= 1);
+        self.setTitle(options.title);
+        self.ns_window.msgSend(void, "setContentSize:", .{NSSize{
+            .width = options.width,
+            .height = options.height,
+        }});
+        self.applySizeLimits(self.ns_window.msgSend(f64, "backingScaleFactor", .{}));
+        self.ns_window.msgSend(void, "setFrameTopLeftPoint:", .{options.top_left});
+        self.ns_window.msgSend(void, "makeKeyAndOrderFront:", .{@as(?*anyopaque, null)});
+        self.handleResize();
+        assert(self.ns_window.msgSend(bool, "isVisible", .{}));
+    }
+
+    /// Orders the window out; its AppKit objects, layer, and renderer stay for a later show.
+    pub fn hide(self: *Self) void {
+        assert(self.ns_window.value != null);
+        self.clearMarkedText();
+        self.ns_window.msgSend(void, "orderOut:", .{@as(?*anyopaque, null)});
+        assert(!self.ns_window.msgSend(bool, "isVisible", .{}));
     }
 
     pub fn handleClose(self: *Self) bool {
@@ -722,6 +758,7 @@ test "contentSizeMax floors the budget's framebuffer to whole points at each sca
     const window_limits = limits_mod.WindowLimits{
         .framebuffer_width_max = 2560,
         .framebuffer_height_max = 1600,
+        .count_max = 1,
     };
     const retina = contentSizeMax(&window_limits, 2);
     try std.testing.expectEqual(@as(f64, 1280), retina.width);
@@ -748,6 +785,7 @@ test "framebufferViewport keeps the scale within the limits and clamps past them
     const window_limits = limits_mod.WindowLimits{
         .framebuffer_width_max = 2560,
         .framebuffer_height_max = 1600,
+        .count_max = 1,
     };
     const fits = framebufferViewport(.{
         .width = 1280,

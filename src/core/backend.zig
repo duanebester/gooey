@@ -183,6 +183,7 @@ test "fitLogical keeps the scale within the budget and lowers it past" {
     const window = limits_mod.WindowLimits{
         .framebuffer_width_max = 2000,
         .framebuffer_height_max = 900,
+        .count_max = 1,
     };
     const fits = Viewport.fitLogical(1000, 450, 2, &window);
     try std.testing.expectEqual(@as(f32, 2), fits.scale_factor);
