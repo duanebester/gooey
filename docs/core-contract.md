@@ -477,7 +477,10 @@ pub const Event = union(enum) {
     input: InputEvent,
     completion: Completion,
     window: WindowEvent,
+    action: ActionCommand,          // a menu item's action (decision 30, pending)
 };
+
+pub const ActionCommand = struct { action: u64, arg: u64 };
 
 pub const EventQueue = struct {
     pub fn push(self: *EventQueue, event: Event) void;
@@ -489,6 +492,7 @@ pub const Query = struct {
     pub fn imeOwner(self: *const Query) ?ElementId; // a change ends the IME composition
     pub fn imeSelectedRange(self: *const Query) ?TextRange;
     pub fn keymapClaims(self: *const Query, key: KeyEvent) bool;
+    pub fn actionClaims(self: *const Query, action: u64) bool;  // decision 30, pending
 };
 
 pub fn tick(app: *App, window: *Window, now_ns: u64) void;
@@ -707,6 +711,7 @@ pub fn Config(comptime State: type) type {  // generic for `on_init` (decision 7
         min_width: u32 = 0,            // smallest content size; 0 sets no minimum
         min_height: u32 = 0,
         jobs: []const type = &.{},     // background job types (0.6)
+        menus: []const MenuItem(State) = &.{.edit},  // macOS menu bar (decision 30, pending)
         on_init: ?*const fn (state: *State, init: Init, effects: *Effects) void = null,
         on_deinit: ?*const fn (state: *State) void = null,  // after every job returned
     };
@@ -1060,6 +1065,8 @@ pub const ResourceLimits = struct {
     entities: EntityLimits,     // count_per_type_max
     a11y: A11yLimits,           // element_count_max, announcement_polite_pending_max,
                                 // announcement_message_bytes_max, value_bytes_max
+    menu: MenuLimits,           // item_count_max, title_bytes_max, depth_max
+                                // (decision 30, pending)
 };
 ```
 
@@ -1759,6 +1766,38 @@ wrappers for list iteration.
     lines after the word batch that ends its last line. In the Cachegrind gate every
     existing benchmark is within +0.032 %; a layout of 100 cards clamped to three lines runs
     48 % fewer instructions than the same cards unclamped.
+
+30. **Native menu bar (2026-12-02, pending approval by Duane).** macOS apps get a real menu
+    bar in place of the lone Quit item that targeted the window's `performClose:`.
+    - **Declared at comptime.** `Config.menus: []const MenuItem(State)` lists the menu-bar
+      menus after the app menu, which the framework always adds: About, Hide (⌘H), Hide
+      Others (⌥⌘H), Show All, and Quit (⌘Q), titled from `Config.title`. The default is
+      `&.{.edit}`, the Edit menu text input needs: Undo, Redo, Cut, Copy, Paste, and Select
+      All, which dispatch `actions.undo` and the other framework edit actions. A
+      `MenuItem` is an `.action` (a `ui.action` and an optional `arg`, as a keymap binding
+      names), a `.separator`, or a `.submenu` with `items`; an action item may set
+      `checked: fn (state: *const State) bool`. `core/menu.zig` flattens the menus at
+      comptime into one preorder table, walked with an explicit stack (§6), and fails
+      compilation on a menu that breaks a rule or the budget. Other platforms ignore it.
+    - **One handler per action.** An item's key equivalent is the keystroke the mac keymap
+      binds to the same action and arg (the last such binding, as `keymap.match` lets the
+      last one win). Choosing the item pushes `Event.action` onto the key window's queue,
+      and the router runs it from the drain through the focus-path lookup a matched
+      keystroke uses, so the item and its shortcut run the same handler. The view's
+      `performKeyEquivalent:` still claims a keystroke the keymap handles before AppKit
+      offers it to the menu, so a shortcut runs once, with its key context. An item is
+      enabled while `Query.actionClaims` finds a handler on the focus path, and shows a
+      check mark while its `checked` returns true; AppKit asks both when the menu opens,
+      on the main thread, between ticks.
+    - **Budget.** `ResourceLimits.menu: MenuLimits` holds `item_count_max` (every title,
+      submenu, item, and separator, the app menu's 8 included), `title_bytes_max` (the
+      longest title), and `depth_max` (nesting below the menu bar; a menu-bar menu's
+      items are at depth 1). Framework ceilings are 512 items (tags are `u16`), 256
+      title bytes, and 4 levels; `item_count_max` must hold the app menu, and the depth
+      ceiling stays below it, so nesting can never outrun its items. Profiles run from
+      `.nano` (32, 64, 2) to `.large` (256, 128, 4). The macOS host reserves one
+      `NSMenuItem` and one `NSMenu` handle per budgeted item and creates every native menu
+      object during initialization; at run time the bar only validates and dispatches.
 
 ## Open questions
 

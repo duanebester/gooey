@@ -97,6 +97,7 @@ pub const ResourceLimits = struct {
     text: TextLimits,
     entities: EntityLimits,
     a11y: A11yLimits,
+    menu: MenuLimits,
 
     pub const profile_names = rung_names ++ [_][]const u8{"embedded"};
 
@@ -114,6 +115,7 @@ pub const ResourceLimits = struct {
         .text = TextLimits.embedded,
         .entities = EntityLimits.nano,
         .a11y = A11yLimits.nano,
+        .menu = MenuLimits.nano,
     };
 
     pub const nano: ResourceLimits = .{
@@ -128,6 +130,7 @@ pub const ResourceLimits = struct {
         .text = TextLimits.nano,
         .entities = EntityLimits.nano,
         .a11y = A11yLimits.nano,
+        .menu = MenuLimits.nano,
     };
 
     pub const small: ResourceLimits = .{
@@ -142,6 +145,7 @@ pub const ResourceLimits = struct {
         .text = TextLimits.small,
         .entities = EntityLimits.small,
         .a11y = A11yLimits.small,
+        .menu = MenuLimits.small,
     };
 
     pub const standard: ResourceLimits = .{
@@ -156,6 +160,7 @@ pub const ResourceLimits = struct {
         .text = TextLimits.standard,
         .entities = EntityLimits.standard,
         .a11y = A11yLimits.standard,
+        .menu = MenuLimits.standard,
     };
 
     pub const large: ResourceLimits = .{
@@ -170,6 +175,7 @@ pub const ResourceLimits = struct {
         .text = TextLimits.large,
         .entities = EntityLimits.large,
         .a11y = A11yLimits.large,
+        .menu = MenuLimits.large,
     };
 
     pub const ceiling: ResourceLimits = .{
@@ -184,6 +190,7 @@ pub const ResourceLimits = struct {
         .text = TextLimits.ceiling,
         .entities = EntityLimits.ceiling,
         .a11y = A11yLimits.ceiling,
+        .menu = MenuLimits.ceiling,
     };
 
     pub fn check(self: *const ResourceLimits) ?Violation {
@@ -198,6 +205,7 @@ pub const ResourceLimits = struct {
         if (self.text.check()) |violation| return violation;
         if (checkCeilings(EntityLimits, .entities, &self.entities)) |violation| return violation;
         if (checkCeilings(A11yLimits, .a11y, &self.a11y)) |violation| return violation;
+        if (self.menu.check()) |violation| return violation;
         return self.checkCoreRelationships();
     }
 
@@ -1424,6 +1432,82 @@ comptime {
         std.math.maxInt(u32));
 }
 
+/// The native menu bar's budget (macOS). Menus are declared at comptime in `gooey.App`'s
+/// `menus`; the platform builds every native menu and item at init and keeps one handle per
+/// item, so `item_count_max` sizes that storage. Every app also gets the framework's app
+/// menu (`menu_app_item_count` items), so the budget must hold it.
+pub const MenuLimits = struct {
+    /// Menu-bar titles, submenus, items, and separators, the app menu's included.
+    item_count_max: u32,
+    /// The longest title of any one item, in UTF-8 bytes.
+    title_bytes_max: u32,
+    /// Nesting levels below the menu bar: an item in a menu-bar menu is at depth 1.
+    depth_max: u32,
+
+    pub const nano: MenuLimits = .{ .item_count_max = 32, .title_bytes_max = 64, .depth_max = 2 };
+    pub const small: MenuLimits = .{
+        .item_count_max = 64,
+        .title_bytes_max = 64,
+        .depth_max = 3,
+    };
+    pub const standard: MenuLimits = .{
+        .item_count_max = 128,
+        .title_bytes_max = 128,
+        .depth_max = 3,
+    };
+    pub const large: MenuLimits = .{
+        .item_count_max = 256,
+        .title_bytes_max = 128,
+        .depth_max = 4,
+    };
+    pub const ceiling: MenuLimits = .{
+        .item_count_max = menu_item_count_ceiling,
+        .title_bytes_max = 256,
+        .depth_max = menu_depth_ceiling,
+    };
+
+    pub fn check(self: *const MenuLimits) ?Violation {
+        if (checkCeilings(MenuLimits, .menu, self)) |violation| return violation;
+        if (self.item_count_max < menu_app_item_count) {
+            return .{
+                .budget = .menu,
+                .field = "item_count_max",
+                .rule = .below_relationship,
+                .value = self.item_count_max,
+                .bound = menu_app_item_count,
+            };
+        }
+        // Each level of nesting needs a submenu item above it; the ceilings already keep
+        // depth_max below any item count that holds the app menu (asserted below).
+        assert(self.depth_max < self.item_count_max);
+        return null;
+    }
+
+    comptime {
+        assert(nano.check() == null);
+        assert(small.check() == null);
+        assert(standard.check() == null);
+        assert(large.check() == null);
+        assert(ceiling.check() == null);
+    }
+};
+
+/// Item indexes are `u16` in the platform's tags and the comptime table.
+pub const menu_item_count_ceiling: u32 = 512;
+
+pub const menu_depth_ceiling: u32 = 4;
+
+/// The framework's app menu: its menu-bar title, About, Hide, Hide Others, Show All, Quit,
+/// and two separators.
+pub const menu_app_item_count: u32 = 8;
+
+comptime {
+    assert(menu_item_count_ceiling <= std.math.maxInt(u16));
+    assert(menu_depth_ceiling <= std.math.maxInt(u8));
+    assert(menu_app_item_count <= MenuLimits.nano.item_count_max);
+    assert(menu_depth_ceiling < menu_app_item_count);
+}
+
 fn checkCeilings(comptime T: type, comptime budget: Violation.Budget, self: *const T) ?Violation {
     inline for (@typeInfo(T).@"struct".field_names) |field_name| {
         const value: u32 = @field(self, field_name);
@@ -1494,6 +1578,7 @@ pub const Violation = struct {
         text,
         entities,
         a11y,
+        menu,
     };
     pub const Rule = enum {
         zero,
@@ -1868,6 +1953,30 @@ test "check bounds each a11y field by its ceiling and its relationships" {
     try std.testing.expectEqualStrings("value_bytes_max", value.field);
     try std.testing.expectEqual(Violation.Rule.above_relationship, value.rule);
     try std.testing.expectEqual(limits.build.text_bytes_frame_max, value.bound);
+}
+
+test "check bounds the menu budget by its ceilings, the app menu, and the item count" {
+    // Each field fails at zero and one past its ceiling; the item count must hold the
+    // framework's app menu exactly, and nesting may not outrun the items that open it.
+    inline for (.{ "item_count_max", "title_bytes_max", "depth_max" }) |field| {
+        var limits = ResourceLimits.ceiling;
+        try std.testing.expect(limits.check() == null);
+        @field(limits.menu, field) = 0;
+        try std.testing.expectEqual(Violation.Rule.zero, limits.check().?.rule);
+        @field(limits.menu, field) = @field(MenuLimits.ceiling, field) + 1;
+        const above = limits.check().?;
+        try std.testing.expectEqual(Violation.Budget.menu, above.budget);
+        try std.testing.expectEqualStrings(field, above.field);
+        try std.testing.expectEqual(Violation.Rule.above_ceiling, above.rule);
+    }
+    var limits = ResourceLimits.nano;
+    limits.menu.item_count_max = menu_app_item_count;
+    try std.testing.expect(limits.check() == null);
+    limits.menu.item_count_max = menu_app_item_count - 1;
+    const short = limits.check().?;
+    try std.testing.expectEqualStrings("item_count_max", short.field);
+    try std.testing.expectEqual(Violation.Rule.below_relationship, short.rule);
+    try std.testing.expectEqual(menu_app_item_count, short.bound);
 }
 
 test "check bounds each text cache field by its ceiling and its relationships" {

@@ -2999,6 +2999,65 @@ test "Cmd+Z in the actions example undoes the focused field, not the root's Undo
     try testing.expectEqualStrings("hi", driver.app.state.draft);
 }
 
+test "a menu item runs the handler its shortcut runs, and is enabled only where one is" {
+    // Drives the actions example's View and Edit menus through `Event.action`, as the macOS
+    // menu bar does: Save has a handler only inside the focused editor, Undo goes to the
+    // focused field before the root, and Loud's checked state reads the app state.
+    const App = actions.AppWith(.cmd);
+    const Driver = core_driver.CoreDriver(App);
+    const driver = try testing.allocator.create(Driver);
+    defer testing.allocator.destroy(driver);
+    try driver.initInPlace(testing.allocator, testing.io, &traces.actions);
+    defer driver.deinit();
+    const window = &driver.app.window;
+    const query = internals.Query{ .window = window };
+    const save = comptime menuEntry(App, "Save");
+    const loud = comptime menuEntry(App, "Loud");
+    const undo = comptime menuEntry(App, "Undo");
+    try testing.expectEqual(gooey.input.KeyCode.s, App.menu_table.entries[save].keystroke.?.key);
+    driver.frame();
+    try testing.expect(!query.actionClaims(App.menu_table.entries[save].action));
+    try testing.expect(query.actionClaims(App.menu_table.entries[loud].action));
+    window.queue.push(.{ .action = commandOf(App, save) });
+    driver.frame();
+    try testing.expectEqualStrings("", driver.app.state.message);
+
+    driver.deliver(.{ .mouse_down = mouse(124, 120) });
+    driver.deliver(.{ .mouse_up = mouse(124, 120) });
+    driver.deliver(.{ .text_input = .{ .text = "hi" } });
+    driver.frame();
+    try testing.expect(query.actionClaims(App.menu_table.entries[save].action));
+    window.queue.push(.{ .action = commandOf(App, undo) });
+    driver.frame();
+    try testing.expectEqualStrings("", driver.app.state.draft);
+    try testing.expectEqualStrings("", driver.app.state.message);
+    window.queue.push(.{ .action = commandOf(App, save) });
+    driver.frame();
+    try testing.expectEqualStrings("Saved!", driver.app.state.message);
+
+    try testing.expect(!App.menuCheckedErased(&driver.app, loud));
+    window.queue.push(.{ .action = commandOf(App, loud) });
+    driver.frame();
+    try testing.expect(driver.app.state.loud);
+    try testing.expect(App.menuCheckedErased(&driver.app, loud));
+    try testing.expect(!App.menuCheckedErased(&driver.app, save));
+}
+
+fn menuEntry(comptime App: type, comptime title: []const u8) u16 {
+    comptime {
+        for (App.menu_table.entries, 0..) |entry, index| {
+            if (std.mem.eql(u8, entry.title, title)) return index;
+        }
+        @compileError("no menu entry " ++ title);
+    }
+}
+
+fn commandOf(comptime App: type, index: u16) internals.events.ActionCommand {
+    const entry = App.menu_table.entries[index];
+    assert(entry.role == .action);
+    return .{ .action = entry.action, .arg = entry.arg };
+}
+
 test "the keymap claims no key while the focused field composes" {
     const Driver = core_driver.CoreDriver(actions.AppWith(.cmd));
     const driver = try testing.allocator.create(Driver);

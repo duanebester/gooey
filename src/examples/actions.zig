@@ -11,10 +11,21 @@ const Undo = gooey.actions.Undo;
 const Redo = gooey.actions.Redo;
 const Save = struct {};
 const Cancel = struct {};
+const ToggleLoud = struct {};
 
 pub const State = struct {
     message: []const u8 = "",
     draft: []const u8 = "",
+    loud: bool = false,
+
+    pub fn toggleLoud(self: *State) void {
+        self.loud = !self.loud;
+        self.message = if (self.loud) "Loud on" else "Loud off";
+    }
+
+    fn isLoud(self: *const State) bool {
+        return self.loud;
+    }
 
     pub fn undo(self: *State) void {
         self.message = "Undo!";
@@ -51,7 +62,16 @@ pub fn AppWith(comptime modifier: Modifier) type {
         .keymap = gooey.keymaps.text_default ++ &[_]gooey.keymaps.Binding{
             .{ .keys = m ++ "-s", .action = ui.action(Save), .key_context = .named("Editor") },
             .{ .keys = "escape", .action = ui.action(Cancel) },
+            .{ .keys = m ++ "-l", .action = ui.action(ToggleLoud) },
         },
+        // The native menu bar (macOS): each item shows the keymap's shortcut for its action
+        // and runs the same handler; Save is enabled only while the editor has focus.
+        .menus = &.{ .edit, .{ .title = "View", .role = .submenu, .items = &.{
+            .{ .title = "Save", .action = ui.action(Save) },
+            .{ .title = "Cancel", .action = ui.action(Cancel) },
+            .separator,
+            .{ .title = "Loud", .action = ui.action(ToggleLoud), .checked = State.isLoud },
+        } } },
     });
 }
 
@@ -81,6 +101,7 @@ fn renderDemo(cx: *Cx, labels: Labels) void {
             .{ .action = ui.action(Undo), .handler = cx.on(State.undo, .{}) },
             .{ .action = ui.action(Redo), .handler = cx.on(State.redo, .{}) },
             .{ .action = ui.action(Cancel), .handler = cx.on(State.cancel, .{}) },
+            .{ .action = ui.action(ToggleLoud), .handler = cx.on(State.toggleLoud, .{}) },
         },
         .style = .{ .padding = .all(24), .gap = 16 },
     }, .{

@@ -17,6 +17,7 @@ const text_engine = @import("text_engine.zig");
 const jobs_mod = @import("jobs.zig");
 const images = @import("images.zig");
 const shader_mod = @import("shader.zig");
+const menu_mod = @import("menu.zig");
 
 const assert = std.debug.assert;
 
@@ -56,6 +57,8 @@ pub fn Config(comptime State: type) type {
         min_height: u32 = 0,
         jobs: []const type = &.{},
         shaders: []const type = &.{},
+        /// Menu-bar menus after the app menu, which the framework adds (macOS only).
+        menus: []const menu_mod.Item(State) = &.{.edit},
         on_init: ?*const fn (state: *State, init: Init, effects: *Effects) void = null,
         on_deinit: ?*const fn (state: *State) void = null,
     };
@@ -251,6 +254,8 @@ pub fn App(
         const Self = @This();
 
         comptime {
+            // Every platform checks the menus against the budget, not only macOS.
+            _ = menu_table;
             if (builtin.cpu.arch.isWasm()) {
                 shader_mod.requireSources(config.shaders, .webgpu);
                 _ = web_host.Exports(Self);
@@ -269,6 +274,13 @@ pub fn App(
         pub const font_limits = config.limits.text.fonts;
         pub const keymap = keymap_mod.compileBoth(config.keymap);
         pub const shaders = shader_mod.specList(config.shaders);
+        pub const menu_table = menu_mod.table(
+            State,
+            config.title,
+            config.menus,
+            keymap.mac,
+            &config.limits.menu,
+        );
 
         pub fn render(cx: *Cx) void {
             render_fn(cx);
@@ -434,6 +446,16 @@ pub fn App(
             assert(self.store.root_state == @as(*anyopaque, &self.state));
             assert(self.guard.lifecycle == .running);
             tick_mod.tick(self, &self.window, now_ns);
+        }
+
+        /// Whether menu entry `index`'s `checked` reads true; false when it has none.
+        pub fn menuCheckedErased(context: *const anyopaque, index: u16) bool {
+            const self: *const Self = @ptrCast(@alignCast(context));
+            assert(self.guard.lifecycle == .running);
+            assert(index < menu_table.entries.len);
+            const checked = menu_table.checked[index] orelse return false;
+            assert(menu_table.entries[index].checkable);
+            return checked(&self.state);
         }
 
         pub fn tickMainErased(context: *anyopaque, now_ns: u64) void {

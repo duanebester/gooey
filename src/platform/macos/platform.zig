@@ -2,6 +2,10 @@ const std = @import("std");
 const assert = std.debug.assert;
 const objc = @import("objc");
 const appkit = @import("appkit.zig");
+const menu_bar_mod = @import("menu_bar.zig");
+
+pub const MenuBar = menu_bar_mod.MenuBar;
+pub const MenuBarOptions = MenuBar.Options;
 
 extern "c" fn pthread_main_np() c_int;
 
@@ -27,6 +31,9 @@ pub const MacPlatform = struct {
 
     loop_turn_callback: ?LoopTurnCallback = null,
 
+    menu_bar: ?*MenuBar,
+    menu_bar_storage: MenuBar,
+
     const Self = @This();
 
     pub const LoopTurnCallback = *const fn (*Self) void;
@@ -39,6 +46,7 @@ pub const MacPlatform = struct {
         if (app.value == null) return error.ApplicationUnavailable;
 
         _ = app.msgSend(bool, "setActivationPolicy:", .{@as(i64, 0)});
+        try disableInjectedMenuItems();
 
         const handler_class = try registerQuitHandlerClass();
         const handler = handler_class.msgSend(objc.Object, "alloc", .{})
@@ -53,6 +61,7 @@ pub const MacPlatform = struct {
         self.quit_handler = handler;
         self.quit_window = null;
         self.quit_suspension = null;
+        self.menu_bar = null;
 
         assert(self.app.value != null);
         assert(!self.running);
@@ -60,6 +69,7 @@ pub const MacPlatform = struct {
 
     pub fn deinit(self: *Self) void {
         assert(self.app.value != null);
+        assert(self.menu_bar == null);
         self.running = false;
         const manager = appleEventManager();
         if (self.quit_suspension) |suspension| {
@@ -155,39 +165,28 @@ pub const MacPlatform = struct {
         self.app.msgSend(void, "postEvent:atStart:", .{ event.value, true });
     }
 
-    pub fn installMainMenu(self: *Self, ns_window: objc.Object, quit_title: [:0]const u8) !void {
+    /// Builds every native menu from the app's comptime menu table (`MenuBar`); runs once,
+    /// during initialization, after the main window exists.
+    pub fn installMainMenu(
+        self: *Self,
+        gpa: std.mem.Allocator,
+        options: *const MenuBarOptions,
+    ) !void {
         assert(self.app.value != null);
-        assert(ns_window.value != null);
-        const NSMenu = objc.getClass("NSMenu") orelse return error.ClassNotFound;
-        const NSMenuItem = objc.getClass("NSMenuItem") orelse return error.ClassNotFound;
-        const NSString = objc.getClass("NSString") orelse return error.ClassNotFound;
-        const pool = objc.AutoreleasePool.init();
-        defer pool.deinit();
+        assert(self.menu_bar == null);
+        assert(options.app.value == self.app.value);
+        try self.menu_bar_storage.initInPlace(gpa, options);
+        self.menu_bar = &self.menu_bar_storage;
+        self.quit_window = options.quit_window;
+        assert(self.menu_bar.?.entries.len == options.entries.len);
+    }
 
-        const main_menu = NSMenu.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
-        defer main_menu.release();
-        const app_item = NSMenuItem.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
-        defer app_item.release();
-        const app_menu = NSMenu.msgSend(objc.Object, "alloc", .{}).msgSend(objc.Object, "init", .{});
-        defer app_menu.release();
-        const quit_item = NSMenuItem.msgSend(objc.Object, "alloc", .{}).msgSend(
-            objc.Object,
-            "initWithTitle:action:keyEquivalent:",
-            .{
-                NSString.msgSend(objc.Object, "stringWithUTF8String:", .{quit_title.ptr}),
-                objc.sel("performClose:"),
-                NSString.msgSend(objc.Object, "stringWithUTF8String:", .{"q"}),
-            },
-        );
-        defer quit_item.release();
-
-        quit_item.msgSend(void, "setTarget:", .{ns_window});
-        self.quit_window = ns_window;
-        app_menu.msgSend(void, "addItem:", .{quit_item});
-        app_item.msgSend(void, "setSubmenu:", .{app_menu});
-        main_menu.msgSend(void, "addItem:", .{app_item});
-        self.app.msgSend(void, "setMainMenu:", .{main_menu});
-        assert(self.app.msgSend(objc.c.id, "mainMenu", .{}) == main_menu.value);
+    pub fn deinitMainMenu(self: *Self, gpa: std.mem.Allocator) void {
+        const menu_bar = self.menu_bar orelse return;
+        menu_bar.deinit(gpa);
+        self.menu_bar = null;
+        self.quit_window = null;
+        assert(self.menu_bar == null);
     }
 
     fn handleQuitEvent(
@@ -220,6 +219,35 @@ pub const MacPlatform = struct {
     pub fn isRunning(self: *const Self) bool {
         assert(self.app.value != null);
         return self.running;
+    }
+
+    /// AppKit adds items the app never declared: "Show Tab Bar" and "Show All Tabs" for
+    /// window tabbing, which Gooey does not support and which would merge its windows, and
+    /// "Enter Full Screen" at the end of any menu titled "View". That last item carries an
+    /// icon, so AppKit indents every title in its section to match, misaligning the app's
+    /// own items. The menu bar shows exactly what `Config.menus` declares.
+    fn disableInjectedMenuItems() !void {
+        const NSWindow = objc.getClass("NSWindow") orelse return error.ClassNotFound;
+        NSWindow.msgSend(void, "setAllowsAutomaticWindowTabbing:", .{false});
+        assert(!NSWindow.msgSend(bool, "allowsAutomaticWindowTabbing", .{}));
+        const NSUserDefaults = objc.getClass("NSUserDefaults") orelse return error.ClassNotFound;
+        const NSDictionary = objc.getClass("NSDictionary") orelse return error.ClassNotFound;
+        const NSNumber = objc.getClass("NSNumber") orelse return error.ClassNotFound;
+        const NSString = objc.getClass("NSString") orelse return error.ClassNotFound;
+        const pool = objc.AutoreleasePool.init();
+        defer pool.deinit();
+        const key = NSString.msgSend(objc.c.id, "stringWithUTF8String:", .{
+            @as([*:0]const u8, "NSFullScreenMenuItemEverywhere"),
+        });
+        const no = NSNumber.msgSend(objc.c.id, "numberWithBool:", .{false});
+        assert(key != null);
+        assert(no != null);
+        const defaults = NSDictionary.msgSend(objc.c.id, "dictionaryWithObject:forKey:", .{
+            no,
+            key,
+        });
+        const standard = NSUserDefaults.msgSend(objc.Object, "standardUserDefaults", .{});
+        standard.msgSend(void, "registerDefaults:", .{defaults});
     }
 
     fn appleEventManager() objc.Object {

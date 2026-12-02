@@ -64,7 +64,13 @@ pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io
         .shaders = App.shaders,
     });
     defer window.deinit();
-    try platform.installMainMenu(window.ns_window, std.fmt.comptimePrint("Quit {s}", .{App.title}));
+    try platform.installMainMenu(gpa, &.{
+        .budget = &App.limits.menu,
+        .entries = App.menu_table.entries,
+        .app = platform.app,
+        .quit_window = window.ns_window,
+    });
+    defer platform.deinitMainMenu(gpa);
 
     try app.initCore(io, @floatCast(window.scale_factor));
     defer app.deinit();
@@ -77,6 +83,7 @@ pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io
         .core = &app.window,
         .app = app,
         .tick_main = App.tickMainErased,
+        .menu_checked = App.menuCheckedErased,
         .io = io,
     });
     defer host.deinit();
@@ -94,6 +101,7 @@ pub const Host = struct {
     core: *core_window.Window,
     app: *anyopaque,
     tick_main: *const fn (app: *anyopaque, now_ns: u64) void,
+    menu_checked: *const fn (app: *const anyopaque, index: u16) bool,
     io: std.Io,
     start: std.Io.Timestamp,
     query: core_router.Query,
@@ -118,6 +126,7 @@ pub const Host = struct {
         core: *core_window.Window,
         app: *anyopaque,
         tick_main: *const fn (app: *anyopaque, now_ns: u64) void,
+        menu_checked: *const fn (app: *const anyopaque, index: u16) bool,
         io: std.Io,
     };
 
@@ -129,6 +138,7 @@ pub const Host = struct {
         self.core = options.core;
         self.app = options.app;
         self.tick_main = options.tick_main;
+        self.menu_checked = options.menu_checked;
         self.io = options.io;
         self.start = std.Io.Timestamp.now(options.io, .awake);
         self.query = .{ .window = options.core };
@@ -170,6 +180,12 @@ pub const Host = struct {
         });
         self.window.setCloseCallback(onClose);
         self.platform.setLoopTurnCallback(onLoopTurn);
+        if (self.platform.menu_bar) |menu_bar| menu_bar.bind(.{
+            .context = self,
+            .perform = menuPerform,
+            .claims = menuClaims,
+            .checked = menuChecked,
+        });
         self.core.presenter = .{ .context = self, .draw = draw };
         self.core.file_dialog = .{ .context = self, .open = openDialog };
         self.core.bindWake(.{ .context = self, .wake = scheduleTickErased });
@@ -197,6 +213,7 @@ pub const Host = struct {
         assert(self.thread == null);
         assert(self.core.atlas_consumer_key == @intFromPtr(self.window));
         self.core.resources.unregisterAtlasConsumer(self.core.atlas_consumer_key);
+        if (self.platform.menu_bar) |menu_bar| menu_bar.bind(null);
         self.core.presenter = null;
         self.core.file_dialog = null;
         self.core.bindWake(null);
@@ -484,6 +501,29 @@ fn openDialog(
     };
     const joined = paths catch return .{ .failed = file_dialog.scratchFull() };
     return .{ .file_selected = joined };
+}
+
+/// A chosen menu item: its action waits in the queue for the next drain, as a keystroke
+/// does, and runs from the router with the shortcut's handler.
+fn menuPerform(context: *anyopaque, command: core_events.ActionCommand) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(command.action != 0);
+    if (host.stopping.load(.acquire)) return;
+    host.core.queue.push(.{ .action = command });
+    host.scheduleTick();
+}
+
+fn menuClaims(context: *anyopaque, action: u64) bool {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(host.core.phase == .idle);
+    if (host.stopping.load(.acquire)) return false;
+    return host.query.actionClaims(action);
+}
+
+fn menuChecked(context: *anyopaque, index: u16) bool {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(host.core.phase == .idle);
+    return host.menu_checked(host.app, index);
 }
 
 fn clipboardRead(_: *anyopaque, out: []u8) u32 {

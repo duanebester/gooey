@@ -25,6 +25,7 @@ pub const actions = @import("actions.zig");
 pub const keymaps = @import("keymaps.zig");
 pub const keymap = @import("keymap.zig");
 pub const shader = @import("shader.zig");
+pub const menu = @import("menu.zig");
 
 pub const App = app.App;
 pub const Shader = shader.Shader;
@@ -39,6 +40,7 @@ pub const PathPromptOptions = handler.PathPromptOptions;
 pub const SavePromptOptions = handler.SavePromptOptions;
 pub const Paths = events.Paths;
 pub const TitleBar = events.TitleBar;
+pub const MenuItem = menu.Item;
 pub const Entity = handler.Entity;
 pub const ElementId = id.ElementId;
 pub const Key = id.Key;
@@ -125,6 +127,7 @@ test {
     _ = @import("keymap.zig");
     _ = @import("keymaps.zig");
     _ = @import("actions.zig");
+    _ = menu;
     _ = @import("clipboard.zig");
     _ = @import("text_history.zig");
     _ = @import("images.zig");

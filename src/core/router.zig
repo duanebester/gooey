@@ -50,6 +50,13 @@ pub const Query = struct {
         return .{ .offset = ime.selected_start, .len = ime.selected_end - ime.selected_start };
     }
 
+    /// Whether an `Event.action` for `action` would find a handler on the focus path.
+    pub fn actionClaims(self: *const Query, action: u64) bool {
+        assert(self.window.phase != .build);
+        assert(action != 0);
+        return findActionHandler(self.window, action, 0) != null;
+    }
+
     pub fn keymapClaims(self: *const Query, key: input.KeyEvent) bool {
         assert(self.window.phase != .build);
         if (debugger.isToggle(&key)) return true;
@@ -125,7 +132,23 @@ pub fn route(window: *Window, event: *const events.Event) void {
             },
             .close_requested => window.quit_requested = true,
         },
+        .action => |command| routeAction(window, command),
     }
+}
+
+/// Runs an action chosen outside the content, such as a menu item, with the handler that
+/// the same action matched from a keystroke would run. With no handler on the focus path
+/// it does nothing: the platform shows such an item disabled, so this is a stale choice.
+fn routeAction(window: *Window, command: events.ActionCommand) void {
+    window.assertPhase(.drain);
+    assert(command.action != 0);
+    const found = findActionHandler(window, command.action, command.arg) orelse return;
+    assert(found.action == command.action);
+    var effects = handler_mod.Effects.init(null, found.id);
+    effects.action = found.action;
+    effects.action_arg = found.arg;
+    call(window, found.handler, &effects);
+    if (effects.click_request) |id| clickRequested(window, id, null);
 }
 
 fn routeInput(window: *Window, event: *const input.InputEvent) void {
@@ -877,10 +900,15 @@ fn findAction(window: *const Window, key: *const input.KeyEvent) ?FoundAction {
     const start = FocusPath.init(window);
     const found = keymap.match(window.keymap, key, start) orelse return null;
     assert(found.action != 0);
-    var path = start;
+    return findActionHandler(window, found.action, found.arg);
+}
+
+fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction {
+    assert(action != 0);
+    var path = FocusPath.init(window);
     while (path.next()) |record| {
-        const handler = path.frame.actionHandler(record, found.action) orelse continue;
-        return .{ .id = record.id, .handler = handler, .action = found.action, .arg = found.arg };
+        const handler = path.frame.actionHandler(record, action) orelse continue;
+        return .{ .id = record.id, .handler = handler, .action = action, .arg = arg };
     }
     return null;
 }
