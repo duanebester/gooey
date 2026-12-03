@@ -201,7 +201,7 @@ fn drive(state: *State, window: anytype) void {
 }
 
 const renderer_name: []const u8 = switch (builtin.os.tag) {
-    .macos => "metal",
+    .macos, .ios => "metal",
     .linux => @tagName(build_options.linux_backend),
     .windows => @tagName(build_options.windows_renderer),
     .freestanding => "webgpu",

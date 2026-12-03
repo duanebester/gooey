@@ -2,7 +2,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("../platform/mod.zig");
 const is_wasm = platform.is_wasm;
-const is_macos = builtin.os.tag == .macos;
+/// CoreText owns the font references in shaped runs on every Apple platform.
+const is_apple = builtin.os.tag.isDarwin();
 
 pub const SUBPIXEL_VARIANTS_X: u8 = 4;
 pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
@@ -200,7 +201,7 @@ pub const ShapedRun = struct {
     width: f32,
     owned: bool = true,
 
-    const CFRelease = if (is_macos)
+    const CFRelease = if (is_apple)
         struct {
             extern "c" fn CFRelease(cf: *anyopaque) void;
         }.CFRelease
@@ -216,7 +217,7 @@ pub const ShapedRun = struct {
         }
 
         if (self.glyphs.len > 0) {
-            if (is_macos) {
+            if (is_apple) {
                 var released: [MAX_FALLBACK_FONTS_PER_RUN]usize = @splat(0);
                 var released_count: usize = 0;
 

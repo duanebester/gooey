@@ -27,12 +27,15 @@ pub const is_linux = builtin.os.tag == .linux;
 
 pub const is_macos = builtin.os.tag == .macos;
 
+pub const is_ios = builtin.os.tag == .ios;
+
 pub const is_windows = builtin.os.tag == .windows;
 
 pub const backend = if (is_wasm)
     @import("web/mod.zig")
 else switch (builtin.os.tag) {
     .macos => @import("macos/mod.zig"),
+    .ios => @import("ios/mod.zig"),
     .linux => switch (@import("linux_backend.zig").selected) {
         .wayland_vulkan, .wayland_cpu => @import("linux/mod.zig"),
         .fbdev => @import("fbdev/mod.zig"),
