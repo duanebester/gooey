@@ -147,7 +147,7 @@ pub fn build(b: *std.Build) void {
     const is_native_windows = target.result.os.tag == .windows;
 
     if (is_native_windows) addWindowsBuilds(b, target, optimize, frame_trace);
-    if (is_native_macos) addIosSim(b, optimize);
+    if (is_native_macos) addIosSteps(b, optimize);
 
     if (is_native_macos) {
         const objc_mod = b.addModule("objc", .{
@@ -772,41 +772,111 @@ pub fn build(b: *std.Build) void {
     addMacosTypecheck(b);
 }
 
-/// `zig build ios-sim -Dexample=<name>`: build an example for aarch64-ios-simulator, bundle
-/// it as an .app, ad-hoc sign it, install it on the booted simulator, and launch it. The
+/// Where an iOS build runs: the booted Simulator, or a connected iPhone or iPad.
+const IosDestination = enum {
+    simulator,
+    device,
+
+    fn sdkName(self: IosDestination) []const u8 {
+        return switch (self) {
+            .simulator => "iphonesimulator",
+            .device => "iphoneos",
+        };
+    }
+
+    fn abi(self: IosDestination) std.Target.Abi {
+        return switch (self) {
+            .simulator => .simulator,
+            .device => .none,
+        };
+    }
+
+    fn plistPlatform(self: IosDestination) []const u8 {
+        return switch (self) {
+            .simulator => "iPhoneSimulator",
+            .device => "iPhoneOS",
+        };
+    }
+};
+
+/// `zig build ios-sim -Dexample=<name>` builds an example for the Simulator, bundles it,
+/// ad-hoc signs it, and installs and launches it on the booted simulator.
+/// `zig build ios-device -Dexample=<name> -Dios-profile=<path>` does the same for a
+/// connected device, signed with an Apple Development identity and its profile. The
 /// example's code is the same as on macOS. Zig 0.17.1's std builds for iOS as shipped.
-fn addIosSim(b: *std.Build, optimize: std.lang.Optimize) void {
-    const step = b.step("ios-sim", "Build, install, and launch -Dexample=<name> in the " ++
+fn addIosSteps(b: *std.Build, optimize: std.lang.Optimize) void {
+    const sim_step = b.step("ios-sim", "Build, install, and launch -Dexample=<name> in the " ++
         "booted iOS Simulator");
+    const device_step = b.step("ios-device", "Build, sign, install, and launch " ++
+        "-Dexample=<name> on a connected iPhone (-Dios-profile=<path>)");
     const example_name = b.option(
         []const u8,
         "example",
-        "The example `ios-sim` builds, by its `run-<name>` name, such as lucide-demo",
-    ) orelse {
-        step.dependOn(&b.addFail("ios-sim: pass -Dexample=<name>, such as " ++
-            "-Dexample=lucide-demo; any run-<name> example on macOS works").step);
-        return;
+        "The example `ios-sim` or `ios-device` builds, by its `run-<name>` name",
+    );
+    const signing: IosSigning = .{
+        .identity = b.option([]const u8, "ios-identity", "Signing identity for " ++
+            "ios-device (default \"Apple Development\")") orelse "Apple Development",
+        .profile = b.option([]const u8, "ios-profile", "The .mobileprovision ios-device " ++
+            "embeds; it must cover dev.gooey.<example> and the device"),
+        .device = b.option([]const u8, "ios-device-id", "The device ios-device installs " ++
+            "on, as `xcrun devicectl list devices` names it (default: the only one)"),
     };
-    const example = for (apple_examples) |candidate| {
-        if (std.mem.eql(u8, candidate.name, example_name)) break candidate;
-    } else {
-        step.dependOn(&b.addFail(b.fmt("ios-sim: no example named '{s}'; use a " ++
-            "run-<name> example name, such as lucide-demo", .{example_name})).step);
-        return;
+    const example = switch (iosExample(b, example_name)) {
+        .found => |found| found,
+        .missing => |message| {
+            sim_step.dependOn(&b.addFail(message).step);
+            device_step.dependOn(&b.addFail(message).step);
+            return;
+        },
     };
-    // A Mac without the iOS SDK fails only this step; every other step keeps working.
+    addIosSim(b, sim_step, optimize, example);
+    addIosDevice(b, device_step, optimize, example, &signing);
+}
+
+const IosSigning = struct {
+    identity: []const u8,
+    profile: ?[]const u8,
+    device: ?[]const u8,
+};
+
+/// The example `-Dexample` names, or the message an iOS step fails with.
+const IosExample = union(enum) { found: ExampleDefinition, missing: []const u8 };
+
+fn iosExample(b: *std.Build, name: ?[]const u8) IosExample {
+    const wanted = name orelse return .{ .missing = "ios: pass -Dexample=<name>, such as " ++
+        "-Dexample=lucide-demo; any run-<name> example on macOS works" };
+    for (apple_examples) |candidate| {
+        if (std.mem.eql(u8, candidate.name, wanted)) return .{ .found = candidate };
+    }
+    return .{ .missing = b.fmt("ios: no example named '{s}'; use a run-<name> example " ++
+        "name, such as lucide-demo", .{wanted}) };
+}
+
+/// The SDK path for `destination`; null on a Mac without it, which fails only iOS steps.
+fn iosSdk(b: *std.Build, destination: IosDestination) ?[]const u8 {
     var code: u8 = 0;
-    const sdk_output = b.runAllowFail(
-        &.{ "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path" },
+    const output = b.runAllowFail(
+        &.{ "xcrun", "--sdk", destination.sdkName(), "--show-sdk-path" },
         &code,
         .ignore,
-    ) catch {
+    ) catch return null;
+    return std.mem.trim(u8, output, " \n");
+}
+
+fn addIosSim(
+    b: *std.Build,
+    step: *std.Build.Step,
+    optimize: std.lang.Optimize,
+    example: ExampleDefinition,
+) void {
+    const sdk = iosSdk(b, .simulator) orelse {
         step.dependOn(&b.addFail("ios-sim: no iPhoneSimulator SDK (xcrun failed)").step);
         return;
     };
-    const sdk = std.mem.trim(u8, sdk_output, " \n");
-    const exe = addIosExample(b, optimize, sdk, example);
-    const app = addIosBundle(b, exe, example.name);
+    const exe = addIosExecutable(b, optimize, sdk, .simulator, example);
+    const bundle = addIosBundleFiles(b, exe, .simulator, example.name);
+    const app = addIosSignedCopy(b, bundle, example.name, &.{ "--sign", "-" }, null);
 
     const install_app = b.addSystemCommand(&.{ "xcrun", "simctl", "install", "booted" });
     install_app.addDirectoryArg(app);
@@ -818,16 +888,77 @@ fn addIosSim(b: *std.Build, optimize: std.lang.Optimize) void {
     step.dependOn(&launch.step);
 }
 
-fn addIosExample(
+/// Signs with the profile's own entitlements, which carry the team's application
+/// identifier; a device refuses an app whose signature and profile disagree.
+fn addIosDevice(
+    b: *std.Build,
+    step: *std.Build.Step,
+    optimize: std.lang.Optimize,
+    example: ExampleDefinition,
+    signing: *const IosSigning,
+) void {
+    const profile = signing.profile orelse {
+        step.dependOn(&b.addFail("ios-device: pass -Dios-profile=<path to a " ++
+            ".mobileprovision> for dev.gooey.<example> that lists this device").step);
+        return;
+    };
+    const sdk = iosSdk(b, .device) orelse {
+        step.dependOn(&b.addFail("ios-device: no iPhoneOS SDK (xcrun failed)").step);
+        return;
+    };
+    const exe = addIosExecutable(b, optimize, sdk, .device, example);
+    const bundle = addIosBundleFiles(b, exe, .device, example.name);
+    _ = bundle.addCopyFile(.{ .cwd_relative = profile }, "embedded.mobileprovision");
+
+    const decode = b.addSystemCommand(&.{ "security", "cms", "-D", "-i", profile, "-o" });
+    const profile_plist = decode.addOutputFileArg("profile.plist");
+    const extract = b.addSystemCommand(&.{ "plutil", "-extract", "Entitlements", "xml1" });
+    extract.addArg("-o");
+    const entitlements = extract.addOutputFileArg("entitlements.plist");
+    extract.addFileArg(profile_plist);
+    const sign_args = [_][]const u8{ "--sign", signing.identity };
+    const app = addIosSignedCopy(b, bundle, example.name, &sign_args, entitlements);
+
+    const install_app = b.addSystemCommand(&.{ "xcrun", "devicectl", "device", "install", "app" });
+    addDeviceArg(install_app, signing.device);
+    install_app.addDirectoryArg(app);
+    const launch = b.addSystemCommand(&.{
+        "xcrun", "devicectl", "device", "process", "launch", "--terminate-existing",
+    });
+    addDeviceArg(launch, signing.device);
+    launch.addArg(iosBundleId(b, example.name));
+    launch.step.dependOn(&install_app.step);
+    step.dependOn(&launch.step);
+}
+
+fn addDeviceArg(run: *std.Build.Step.Run, device: ?[]const u8) void {
+    const name = device orelse {
+        // devicectl requires --device; any connected device is the common case.
+        run.addArgs(&.{ "--device", "any" });
+        return;
+    };
+    run.addArgs(&.{ "--device", name });
+}
+
+/// AppKit's place is taken by UIKit; ImageIO is linked directly because UIKit does not
+/// re-export it the way AppKit does on macOS.
+const ios_frameworks = [_][]const u8{
+    "UIKit",    "Foundation", "Metal",        "QuartzCore",
+    "CoreText", "ImageIO",    "CoreGraphics", "CoreFoundation",
+};
+
+/// The example's root module and its gooey, components, and charts imports, for iOS.
+fn addIosExampleModule(
     b: *std.Build,
     optimize: std.lang.Optimize,
     sdk: []const u8,
+    destination: IosDestination,
     example: ExampleDefinition,
-) *std.Build.Step.Compile {
+) *std.Build.Module {
     const target = b.resolveTargetQuery(.{
         .cpu_arch = .aarch64,
         .os_tag = .ios,
-        .abi = .simulator,
+        .abi = destination.abi(),
     });
     std.debug.assert(target.result.os.tag == .ios);
     const objc_mod = b.createModule(.{
@@ -847,12 +978,7 @@ fn addIosExample(
     gooey_mod.addSystemFrameworkPath(.{ .cwd_relative = frameworks });
     gooey_mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
     gooey_mod.linkSystemLibrary("objc", .{});
-    // AppKit's place is taken by UIKit; ImageIO is linked directly because UIKit does not
-    // re-export it the way AppKit does on macOS.
-    for ([_][]const u8{
-        "UIKit",    "Foundation", "Metal",        "QuartzCore",
-        "CoreText", "ImageIO",    "CoreGraphics", "CoreFoundation",
-    }) |framework| gooey_mod.linkFramework(framework, .{});
+    for (ios_frameworks) |framework| gooey_mod.linkFramework(framework, .{});
 
     const components_mod = b.createModule(.{
         .root_source_file = b.path("components/src/root.zig"),
@@ -866,40 +992,92 @@ fn addIosExample(
         .optimize = optimize,
     });
     charts_mod.addImport("gooey", gooey_mod);
-    return b.addExecutable(.{
-        .name = example.name,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(example.source),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "gooey", .module = gooey_mod },
-                .{ .name = "gooey-components", .module = components_mod },
-                .{ .name = "gooey-charts", .module = charts_mod },
-                .{ .name = "objc", .module = objc_mod },
-            },
-        }),
+    return b.createModule(.{
+        .root_source_file = b.path(example.source),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "gooey", .module = gooey_mod },
+            .{ .name = "gooey-components", .module = components_mod },
+            .{ .name = "gooey-charts", .module = charts_mod },
+            .{ .name = "objc", .module = objc_mod },
+        },
     });
 }
 
-/// Bundles `exe` as `<name>.app` with a generated Info.plist and ad-hoc signs it.
-fn addIosBundle(
+/// The example's executable for `destination`, as a LazyPath to the binary.
+///
+/// The Simulator SDK's stubs list `arm64-ios-simulator`, so Zig links it. The iPhoneOS
+/// SDK's stubs (26.4) list only `arm64e-ios`, which Zig's linker does not match for an
+/// `arm64` binary, though Apple's linker does. So the device build compiles to an object,
+/// whose root still exports C `main` (std.start does for any root declaring `main`), and
+/// Apple's linker links it against the SDK.
+fn addIosExecutable(
     b: *std.Build,
-    exe: *std.Build.Step.Compile,
-    name: []const u8,
+    optimize: std.lang.Optimize,
+    sdk: []const u8,
+    destination: IosDestination,
+    example: ExampleDefinition,
 ) std.Build.LazyPath {
-    // WriteFiles output is shared cache content, so copy it into a directory owned by this
-    // step before codesign rewrites the bundle in place.
+    const module = addIosExampleModule(b, optimize, sdk, destination, example);
+    switch (destination) {
+        .simulator => {
+            const exe = b.addExecutable(.{ .name = example.name, .root_module = module });
+            return exe.getEmittedBin();
+        },
+        .device => {
+            const object = b.addObject(.{ .name = example.name, .root_module = module });
+            object.bundle_compiler_rt = true;
+            const link = b.addSystemCommand(&.{
+                "xcrun",                       "--sdk",  "iphoneos", "clang", "-arch", "arm64",
+                "-miphoneos-version-min=18.0", "-lobjc",
+            });
+            for (ios_frameworks) |framework| link.addArgs(&.{ "-framework", framework });
+            link.addFileArg(object.getEmittedBin());
+            link.addArg("-o");
+            return link.addOutputFileArg(example.name);
+        },
+    }
+}
+
+/// The bundle's files: the executable and a generated Info.plist.
+fn addIosBundleFiles(
+    b: *std.Build,
+    exe: std.Build.LazyPath,
+    destination: IosDestination,
+    name: []const u8,
+) *std.Build.Step.WriteFile {
     const bundle = b.addWriteFiles();
-    _ = bundle.addCopyFile(exe.getEmittedBin(), name);
+    _ = bundle.addCopyFile(exe, name);
     _ = bundle.add("Info.plist", b.fmt(ios_info_plist, .{
         .bundle_id = iosBundleId(b, name),
         .name = name,
+        .platform = destination.plistPlatform(),
     }));
+    return bundle;
+}
+
+/// Copies `bundle` to `<name>.app` and signs it with `sign_args`, plus `entitlements`
+/// when given. WriteFiles output is shared cache content, so codesign rewrites a copy
+/// owned by this step, never the cache.
+fn addIosSignedCopy(
+    b: *std.Build,
+    bundle: *std.Build.Step.WriteFile,
+    name: []const u8,
+    sign_args: []const []const u8,
+    entitlements: ?std.Build.LazyPath,
+) std.Build.LazyPath {
+    std.debug.assert(sign_args.len > 0);
     const copy = b.addSystemCommand(&.{"ditto"});
     copy.addDirectoryArg(bundle.getDirectory());
     const app = copy.addOutputDirectoryArg(b.fmt("{s}.app", .{name}));
-    const sign = b.addSystemCommand(&.{ "codesign", "--force", "--sign", "-" });
+    const sign = b.addSystemCommand(&.{ "codesign", "--force" });
+    sign.addArgs(sign_args);
+    if (entitlements) |path| {
+        sign.addArg("--entitlements");
+        sign.addFileArg(path);
+    }
     sign.addDirectoryArg(app);
     // Later steps take the signed bundle: depend on the signature, not only the copy.
     const signed = b.addWriteFiles();
@@ -925,9 +1103,9 @@ const ios_info_plist =
     \\    <key>CFBundlePackageType</key><string>APPL</string>
     \\    <key>CFBundleVersion</key><string>1</string>
     \\    <key>CFBundleShortVersionString</key><string>0.1</string>
-    \\    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+    \\    <key>CFBundleSupportedPlatforms</key><array><string>{[platform]s}</string></array>
     \\    <key>LSRequiresIPhoneOS</key><true/>
-    \\    <key>MinimumOSVersion</key><string>16.0</string>
+    \\    <key>MinimumOSVersion</key><string>18.0</string>
     \\    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
     \\    <key>UILaunchScreen</key><dict/>
     \\    <key>UISupportedInterfaceOrientations</key>
