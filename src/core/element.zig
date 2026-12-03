@@ -46,6 +46,22 @@ pub const Edges = struct {
         assert(vertical >= 0);
         return .{ .top = vertical, .right = horizontal, .bottom = vertical, .left = horizontal };
     }
+
+    /// Edge by edge sum, such as `cx.safeArea().plus(.all(24))` for a root's padding.
+    pub fn plus(self: Edges, other: Edges) Edges {
+        const sum: Edges = .{
+            .top = self.top + other.top,
+            .right = self.right + other.right,
+            .bottom = self.bottom + other.bottom,
+            .left = self.left + other.left,
+        };
+        // Padding never shrinks: both operands are non-negative edges.
+        assert(sum.top >= self.top);
+        assert(sum.right >= self.right);
+        assert(sum.bottom >= self.bottom);
+        assert(sum.left >= self.left);
+        return sum;
+    }
 };
 
 pub const Alignment = struct {

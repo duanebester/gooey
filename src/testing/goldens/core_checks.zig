@@ -3394,6 +3394,68 @@ test "titleBarInset reaches the next build when the host reports a new one" {
     try testing.expectEqual(@as(f32, 0), corner.y);
 }
 
+const SafeAreaApp = gooey.App(InsetState, safeAreaRender, .{
+    .title = "Safe area",
+    .width = 300,
+    .height = 200,
+    .limits = .nano,
+});
+
+fn safeAreaRender(cx: *Cx) void {
+    cx.render(ui.box(.{ .style = .{
+        .width = .{ .grow = 1 },
+        .height = .{ .grow = 1 },
+        .padding = cx.safeArea().plus(.all(4)),
+        .background = .{ .rgba = .rgb(0.1, 0.1, 0.1) },
+    }, .a11y = .{ .role = .group, .label = "Root" } }, .{
+        ui.box(.{
+            .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } },
+            .a11y = .{ .role = .button, .label = "Content" },
+        }, .{}),
+    }));
+}
+
+// Goal: a safe-area event insets content padded with `cx.safeArea()` on each edge
+// independently, while the root box keeps filling the window under the bars. Asymmetric
+// insets catch a swapped edge; a zero event checks the inset clears again.
+test "safeArea insets padded content and leaves the root under the bars" {
+    const app = try testing.allocator.create(SafeAreaApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const plain = nodeNamed(&app.window, .button, "Content").?.bounds;
+    try testing.expectEqual(@as(f32, 4), plain.x);
+    try testing.expectEqual(@as(f32, 4), plain.y);
+    try testing.expectEqual(@as(f32, 292), plain.width);
+
+    app.window.queue.push(.{ .window = .{ .safe_area = .{
+        .top = 47,
+        .right = 10,
+        .bottom = 34,
+        .left = 59,
+    } } });
+    now += 1;
+    app.tick(now);
+    const root = nodeNamed(&app.window, .group, "Root").?.bounds;
+    try testing.expectEqual(@as(f32, 0), root.y);
+    try testing.expectEqual(@as(f32, 300), root.width);
+    try testing.expectEqual(@as(f32, 200), root.height);
+    const inset = nodeNamed(&app.window, .button, "Content").?.bounds;
+    try testing.expectEqual(@as(f32, 63), inset.x);
+    try testing.expectEqual(@as(f32, 51), inset.y);
+    try testing.expectEqual(@as(f32, 300 - 63 - 14), inset.width);
+    try testing.expectEqual(@as(f32, 200 - 51 - 38), inset.height);
+
+    app.window.queue.push(.{ .window = .{ .safe_area = .zero } });
+    now += 1;
+    app.tick(now);
+    const cleared = nodeNamed(&app.window, .button, "Content").?.bounds;
+    try testing.expectEqual(plain.x, cleared.x);
+    try testing.expectEqual(plain.y, cleared.y);
+}
+
 fn chord(key: gooey.input.KeyCode, modifiers: gooey.input.Modifiers) gooey.input.KeyEvent {
     return .{
         .key = key,

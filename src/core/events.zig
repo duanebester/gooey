@@ -3,6 +3,7 @@ const input = @import("../input/mod.zig");
 const clipboard = @import("clipboard.zig");
 const a11y_types = @import("../accessibility/types.zig");
 const FixedArray = @import("fixed_array.zig").FixedArray;
+const Edges = @import("element.zig").Edges;
 
 const assert = std.debug.assert;
 
@@ -11,6 +12,9 @@ pub const InputEvent = input.InputEvent;
 pub const WindowEvent = union(enum) {
     resized: struct { width: f32, height: f32, scale_factor: f32 },
     title_bar: TitleBar.Inset,
+    /// The window's edges that system UI covers, in points: the status bar, Dynamic Island,
+    /// home indicator, and landscape camera sides on iOS. Zero where nothing covers it.
+    safe_area: Edges,
     close_requested,
 };
 

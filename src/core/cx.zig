@@ -81,6 +81,16 @@ pub const Cx = opaque {
         return inset;
     }
 
+    /// The window edges system UI covers, such as iOS's status bar and home indicator.
+    /// Zero on desktop. Add it to the root box's padding to keep content clear while the
+    /// root's background still fills the window under the bars.
+    pub fn safeArea(self: *const Cx) element.Edges {
+        const inset = windowOf(self).safe_area;
+        assert(inset.top >= 0);
+        assert(inset.bottom >= 0);
+        return inset;
+    }
+
     pub fn fontMetrics(self: *const Cx) text_mod.Metrics {
         return windowOf(self).resources.text_system.getMetrics() orelse
             std.debug.panic("cx.fontMetrics: no font is loaded", .{});

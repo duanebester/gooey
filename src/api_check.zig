@@ -268,6 +268,10 @@ fn pinCx() void {
         _ = @as(Cx.ScrollPosition.Target, .end);
         const inset: fn (*const Cx) gooey.TitleBar.Inset = Cx.titleBarInset;
         _ = inset;
+        const safe_area: fn (*const Cx) gooey.ui.Edges = Cx.safeArea;
+        _ = safe_area;
+        const plus: fn (gooey.ui.Edges, gooey.ui.Edges) gooey.ui.Edges = gooey.ui.Edges.plus;
+        _ = plus;
         _ = @as(gooey.TitleBar.Inset, .{ .top = 0, .left = 0, .right = 0 });
         _ = @as(@FieldType(gooey.Config(struct {}), "title_bar"), .transparent);
         _ = @as(@FieldType(gooey.Config(struct {}), "min_width"), 0);
@@ -321,7 +325,7 @@ fn pinExact() void {
             "hovered",        "focused",       "requestRenderAfter", "now",         "limits",
             "bounds",         "scroll",        "drag",               "on",          "retain",
             "get",            "release",       "render",             "measureText", "TextSize",
-            "measureRich",    "titleBarInset", "focusVisibleWithin",
+            "measureRich",    "titleBarInset", "focusVisibleWithin", "safeArea",
         });
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",

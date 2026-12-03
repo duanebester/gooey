@@ -1885,6 +1885,22 @@ wrappers for list iteration.
       `touch_count_gesture_min` 2. A finger past it panics naming the pool, capacity,
       fingers in use, the touch id, and the frame.
 
+33. **Safe-area insets (2026-12-03, pending approval by Duane).** New
+    `WindowEvent.safe_area: Edges` carries the window edges system UI covers, in points:
+    on iOS the status bar, Dynamic Island, home indicator, and landscape camera sides,
+    sent at the first layout and again on every rotation or size change. New
+    `Cx.safeArea() Edges` reads it (zero on desktop and the web), and `Edges.plus` adds
+    edges, so a root writes `.padding = cx.safeArea().plus(.all(24))`.
+    - **Apps pad themselves; core never insets layout.** The root box still fills the
+      whole window, so its background draws under the bars and only its content moves
+      clear. Chosen over insetting the root automatically because: it matches
+      `titleBarInset`, the precedent for the same problem on macOS; an app picks edges
+      (a list may scroll under the home indicator, a map or canvas may draw edge to edge,
+      a toolbar may hug the bottom inset); automatic insetting would either paint the
+      window's clear colour under the bars, which mismatches any root background, or need
+      core to tell the root box from the rest; and padding that reads zero off iOS keeps
+      one layout for every platform with no configuration.
+
 ## Open questions
 
 None.
