@@ -169,6 +169,9 @@ fn checkWorkingSet(device: objc.Object, reservation_bytes: u64, frame_count: u32
     assert(reservation_bytes > 0);
     assert(frame_count > 0);
     const working_set_bytes_max: u64 = device.msgSend(u64, "recommendedMaxWorkingSetSize", .{});
+    // Zero means the device publishes no working-set limit, as the iOS Simulator's does;
+    // macOS and iOS 16+ hardware report one, and the reservation is checked against it.
+    if (working_set_bytes_max == 0) return;
     if (reservation_bytes <= working_set_bytes_max) return;
     std.log.err(
         "Metal frame reservation of {d} B per window ({d} frames in flight, " ++
