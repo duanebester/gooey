@@ -175,6 +175,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lucide-demo", .source = "src/examples/lucide_demo.zig" },
             .{ .name = "code-editor", .source = "src/examples/code_editor.zig" },
             .{ .name = "dashboard", .source = "src/examples/dashboard.zig" },
+            .{ .name = "canvas-zoom", .source = "src/examples/canvas_zoom.zig" },
             .{ .name = "splitter", .source = "src/examples/splitter.zig" },
             .{ .name = "text-area", .source = "src/examples/text_area.zig" },
             .{ .name = "context-menu", .source = "src/examples/context_menu.zig" },
