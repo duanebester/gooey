@@ -1108,6 +1108,7 @@ const ios_info_plist =
     \\    <key>MinimumOSVersion</key><string>18.0</string>
     \\    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
     \\    <key>UILaunchScreen</key><dict/>
+    \\    <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     \\    <key>UISupportedInterfaceOrientations</key>
     \\    <array>
     \\        <string>UIInterfaceOrientationPortrait</string>
