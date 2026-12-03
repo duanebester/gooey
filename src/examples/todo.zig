@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const gooey = @import("gooey");
 const components = @import("gooey-components");
 
@@ -119,7 +120,7 @@ pub const App = gooey.App(State, render, .{
     .title = "Todos",
     .width = 480,
     .height = 560,
-    .limits = .small,
+    .limits = if (builtin.os.tag == .ios) .iphone_standard else .small,
     .keymap = gooey.keymaps.text_default,
 });
 
@@ -132,7 +133,7 @@ pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
         .width = .{ .grow = 1 },
         .height = .{ .grow = 1 },
-        .padding = .all(24),
+        .padding = cx.safeArea().plus(.all(24)),
         .gap = 16,
         .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
     } }, .{
