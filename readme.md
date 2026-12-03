@@ -200,15 +200,19 @@ Unknown fields are compile errors. Pick the smallest profile that fits. Each pro
 `.embedded` sits beside the ladder rather than on it: `.nano`'s element budgets with a smaller
 window, two faces, a 384² image atlas, and paint counts whose fullest frame fits an EVE display
 list (128 quads, 8 images, 64 polyline and 64 cloud points), sized for board panels.
+`.iphone_standard` is `.standard` with a 2868² framebuffer, so every iPhone (and iPad) draws at
+its native scale upright and on its side; choose it on iOS with
+`if (builtin.os.tag == .ios) .iphone_standard else .standard`.
 
-| Profile     | For                                                 | Font faces |
-| ----------- | --------------------------------------------------- | ---------: |
-| `.nano`     | Counter-class apps                                  |          1 |
-| `.small`    | Single-screen forms and lists                       |          4 |
-| `.standard` | Multi-panel apps, tables, dashboards                |          6 |
-| `.large`    | Dense content, hundreds of icons, large images      |          6 |
-| `.ceiling`  | Framework maxima for tests; `gooey.App` rejects it  |         14 |
-| `.embedded` | Board panels (fbdev, eve) up to 1280x800 at scale 1 |          2 |
+| Profile            | For                                                  | Font faces |
+| ------------------ | ---------------------------------------------------- | ---------: |
+| `.nano`            | Counter-class apps                                   |          1 |
+| `.small`           | Single-screen forms and lists                        |          4 |
+| `.standard`        | Multi-panel apps, tables, dashboards                 |          6 |
+| `.large`           | Dense content, hundreds of icons, large images       |          6 |
+| `.ceiling`         | Framework maxima for tests; `gooey.App` rejects it   |         14 |
+| `.embedded`        | Board panels (fbdev, eve) up to 1280x800 at scale 1  |          2 |
+| `.iphone_standard` | iPhone and iPad at native scale in both orientations |          6 |
 
 To raise one budget without moving the whole app up a rung, start from a profile and change
 fields. `code_editor.zig` reserves one code editor slot on top of `.small`, and keeps more

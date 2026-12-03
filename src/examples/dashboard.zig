@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const gooey = @import("gooey");
 const charts = @import("gooey-charts");
 
@@ -72,7 +73,8 @@ pub const App = gooey.App(State, render, .{
     .title = "Analytics Dashboard",
     .width = 1200,
     .height = 800,
-    .limits = .standard,
+    // A phone needs a framebuffer for its 3x screen in both orientations.
+    .limits = if (builtin.os.tag == .ios) .iphone_standard else .standard,
     .theme = &gooey.Theme.dark,
     .keymap = &.{.{ .keys = "t", .action = ui.action(ToggleTheme) }},
     .on_init = fillData,

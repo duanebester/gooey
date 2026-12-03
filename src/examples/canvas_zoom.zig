@@ -6,6 +6,7 @@
 //! canvas and one finger flings the list.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const gooey = @import("gooey");
 
 const assert = std.debug.assert;
@@ -52,7 +53,8 @@ pub const App = gooey.App(State, render, .{
     .title = "Canvas Zoom",
     .width = 900,
     .height = 600,
-    .limits = .small,
+    // A phone needs a framebuffer for its 3x screen in both orientations.
+    .limits = if (builtin.os.tag == .ios) .iphone_standard else .small,
 });
 
 pub const main = App.main;
