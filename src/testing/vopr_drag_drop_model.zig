@@ -47,6 +47,10 @@ pub const DragDropModel = struct {
     counts: Stats,
     step_last: u64,
 
+    /// The left button may be a finger: a touch press, drag, and release must drag and
+    /// drop exactly as the mouse does. The app has no scroll box, so no finger scrolls.
+    pub const touch_as_pointer = true;
+
     pub const action_kinds: []const vopr.ActionKind = &.{
         .pointer, .key, .text, .compose, .scroll, .wait_ns, .tick_main, .present, .drag,
         .resize,

@@ -10,6 +10,7 @@ const keymap = @import("keymap.zig");
 const text_engine = @import("text_engine.zig");
 const debugger = @import("debugger.zig");
 const a11y_types = @import("../accessibility/types.zig");
+const touch_mod = @import("touch.zig");
 
 const assert = std.debug.assert;
 
@@ -163,26 +164,12 @@ fn routeInput(window: *Window, event: *const input.InputEvent) void {
         .mouse_up => |mouse| {
             const point = pointOf(mouse.position);
             window.pointer = .{ .x = point.x, .y = point.y };
-            if (window.scroll_drag != .root and mouse.button == .left) endScrollDrag(window);
-            if (window.capture.id != .root and window.capture.button == mouse.button) {
-                finishCapture(window, event, .end, point);
-            }
-            const pointer_drag = window.drag.phase != .idle and !window.drag.keyboard;
-            if (pointer_drag and window.drag.button == mouse.button) {
-                if (window.drag.phase == .active) {
-                    drop(window, event, point);
-                    return;
-                }
-                window.drag = Drag.idle;
-            }
-            if (mouse.button == .left) release(window, event, point);
+            releasePointer(window, event, point);
         },
         .mouse_moved, .mouse_dragged, .mouse_entered => |mouse| {
             const point = pointOf(mouse.position);
             window.pointer = .{ .x = point.x, .y = point.y };
-            if (window.scroll_drag != .root) dragScrollbar(window, point);
-            if (window.capture.id != .root) moveCapture(window, event, point);
-            if (window.drag.phase != .idle and !window.drag.keyboard) moveDrag(window, point);
+            movePointer(window, event, point);
             updateHover(window);
             debugger.pointerMoved(window);
         },
@@ -195,11 +182,50 @@ fn routeInput(window: *Window, event: *const input.InputEvent) void {
         .key_up, .text_input, .composition => {
             if (!window.drag.keyboard) keyToFocus(window, event);
         },
-        .scroll => |scroll| wheel(window, event, pointOf(scroll.position)),
+        .scroll => |scroll| {
+            // A wheel or trackpad scroll takes over from a touch fling. The OS's own
+            // momentum phases arrive as scroll events, so they never start one.
+            stopFling(window);
+            wheel(window, event, pointOf(scroll.position));
+        },
+        .touch_down => touchDown(window, event),
+        .touch_moved => touchMoved(window, event),
+        .touch_up => touchUp(window, event),
+        .touch_cancelled => touchCancelled(window, event),
+        .gesture => |*gesture| trackpadGesture(window, event, gesture),
         .pointer_cancelled => cancelPointer(window, event),
         .focus_lost => |*lost| focusLost(window, lost),
-        else => {},
+        .modifiers_changed => {},
     }
+}
+
+/// Ends a press of `event.mouse_up.button`: the scrollbar drag, capture, or drag it
+/// started, and a click on the left button.
+fn releasePointer(window: *Window, event: *const input.InputEvent, point: Point) void {
+    const mouse = &event.mouse_up;
+    if (window.scroll_drag != .root and mouse.button == .left) endScrollDrag(window);
+    if (window.capture.id != .root and window.capture.button == mouse.button) {
+        finishCapture(window, event, .end, point);
+    }
+    const pointer_drag = window.drag.phase != .idle and !window.drag.keyboard;
+    if (pointer_drag and window.drag.button == mouse.button) {
+        if (window.drag.phase == .active) {
+            drop(window, event, point);
+            return;
+        }
+        window.drag = Drag.idle;
+    }
+    if (mouse.button == .left) release(window, event, point);
+    assert(window.capture.id == .root or window.capture.button != mouse.button);
+}
+
+/// Moves the scrollbar drag, capture, or drag a held button started.
+fn movePointer(window: *Window, event: *const input.InputEvent, point: Point) void {
+    assert(std.math.isFinite(point.x));
+    assert(std.math.isFinite(point.y));
+    if (window.scroll_drag != .root) dragScrollbar(window, point);
+    if (window.capture.id != .root) moveCapture(window, event, point);
+    if (window.drag.phase != .idle and !window.drag.keyboard) moveDrag(window, point);
 }
 
 fn cancelPointer(window: *Window, event: *const input.InputEvent) void {
@@ -217,10 +243,404 @@ fn cancelPointer(window: *Window, event: *const input.InputEvent) void {
     assert(window.capture.id == .root);
 }
 
+fn touchOf(event: *const input.TouchEvent) touch_mod.Touch {
+    const point = pointOf(event.position);
+    return .{ .id = event.id, .x = point.x, .y = point.y, .time_ns = event.time_ns };
+}
+
+/// The left-button mouse event a primary finger stands in for. Handlers read the press
+/// as a mouse press, so text fields, buttons, captures, and drags work under a finger.
+fn touchMouse(touch: *const touch_mod.Touch) input.MouseEvent {
+    assert(std.math.isFinite(touch.x));
+    assert(std.math.isFinite(touch.y));
+    return .{
+        .position = .{ .x = touch.x, .y = touch.y },
+        .button = .left,
+        .click_count = 1,
+        .modifiers = .{},
+    };
+}
+
+/// A finger goes down. The first acts as the pointer, or catches a fling it lands on; a
+/// second turns the touch into a pinch; later fingers are tracked and ignored. Fingers
+/// never set `Window.pointer`, so hover never applies under a finger.
+fn touchDown(window: *Window, event: *const input.InputEvent) void {
+    const tracker = &window.touch;
+    const touch = touchOf(&event.touch_down);
+    const caught = tracker.fling.id;
+    stopFling(window);
+    tracker.add(touch, window.frame_number);
+    switch (tracker.mode) {
+        .idle => {
+            assert(tracker.count == 1);
+            tracker.primary = touch.id;
+            tracker.start_x = touch.x;
+            tracker.start_y = touch.y;
+            if (caught != .root) {
+                tracker.mode = .scroll;
+                tracker.scroll = .{ .id = caught, .velocity_x = 0, .velocity_y = 0 };
+                return;
+            }
+            tracker.mode = .pointer;
+            const mouse: input.InputEvent = .{ .mouse_down = touchMouse(&touch) };
+            if (window.drag.keyboard) cancelDrag(window);
+            press(window, &mouse, .{ .x = touch.x, .y = touch.y });
+        },
+        .pointer, .scroll => beginPinch(window, event),
+        .gesture, .spent => {},
+    }
+    assert(tracker.mode != .idle);
+}
+
+fn touchMoved(window: *Window, event: *const input.InputEvent) void {
+    const tracker = &window.touch;
+    const touch = touchOf(&event.touch_moved);
+    // A finger that went down before this window tracked it has nothing to move.
+    const index = tracker.find(touch.id) orelse return;
+    const previous = tracker.touches[index];
+    tracker.touches[index] = touch;
+    const primary = touch.id == tracker.primary;
+    switch (tracker.mode) {
+        .idle => unreachable,
+        .pointer => if (primary) touchPointerMoved(window, &touch),
+        .scroll => if (primary) touchScrollMoved(window, &previous, &touch),
+        .gesture => {
+            const pinch = &tracker.pinch;
+            if (touch.id == pinch.ids[0] or touch.id == pinch.ids[1]) movePinch(window, event);
+        },
+        .spent => {},
+    }
+}
+
+fn touchPointerMoved(window: *Window, touch: *const touch_mod.Touch) void {
+    const tracker = &window.touch;
+    assert(tracker.mode == .pointer);
+    assert(touch.id == tracker.primary);
+    const point: Point = .{ .x = touch.x, .y = touch.y };
+    const idle = window.capture.id == .root and window.drag.phase == .idle;
+    if (idle and window.scroll_drag == .root) {
+        const dx = touch.x - tracker.start_x;
+        const dy = touch.y - tracker.start_y;
+        const slop = touch_mod.scroll_slop_px;
+        if (dx * dx + dy * dy > slop * slop) {
+            if (startTouchScroll(window, touch)) return;
+        }
+    }
+    const mouse: input.InputEvent = .{ .mouse_dragged = touchMouse(touch) };
+    movePointer(window, &mouse, point);
+}
+
+/// Turns a finger past the scroll slop into a scroll of the nearest scroll box under
+/// where it went down that has room to scroll. The press then clicks nothing.
+fn startTouchScroll(window: *Window, touch: *const touch_mod.Touch) bool {
+    const tracker = &window.touch;
+    assert(tracker.mode == .pointer);
+    const frame = window.rendered();
+    var index = hitIndex(frame, .{ .x = tracker.start_x, .y = tracker.start_y });
+    var depth: u32 = 0;
+    while (index != index_none) : (depth += 1) {
+        assert(depth <= window_mod.box_depth_ceiling);
+        const record = &frame.hits[index];
+        if (record.scroll) {
+            if (window.retained.find(window_mod.ScrollState, record.id)) |state| {
+                if (state.maxX() > 0 or state.maxY() > 0) {
+                    tracker.mode = .scroll;
+                    tracker.scroll = .{ .id = record.id, .velocity_x = 0, .velocity_y = 0 };
+                    window.press_len = 0;
+                    const dx = tracker.start_x - touch.x;
+                    const dy = tracker.start_y - touch.y;
+                    if (state.scrollBy(dx, dy)) window.render_requested = true;
+                    return true;
+                }
+            }
+        }
+        index = record.parent;
+    }
+    return false;
+}
+
+/// Drags the content with the finger and tracks its velocity for the fling at lift-off.
+fn touchScrollMoved(
+    window: *Window,
+    previous: *const touch_mod.Touch,
+    touch: *const touch_mod.Touch,
+) void {
+    const tracker = &window.touch;
+    assert(tracker.mode == .scroll);
+    assert(previous.id == touch.id);
+    const scroll = &tracker.scroll;
+    const state = window.retained.find(window_mod.ScrollState, scroll.id) orelse {
+        tracker.mode = .spent;
+        tracker.scroll = touch_mod.Scroll.none;
+        return;
+    };
+    const dx = previous.x - touch.x;
+    const dy = previous.y - touch.y;
+    if (state.scrollBy(dx, dy)) window.render_requested = true;
+    const elapsed_ns = touch.time_ns -| previous.time_ns;
+    scroll.velocity_x = touch_mod.blendVelocity(scroll.velocity_x, dx, elapsed_ns);
+    scroll.velocity_y = touch_mod.blendVelocity(scroll.velocity_y, dy, elapsed_ns);
+}
+
+/// A finger lifts. Its last tracked point stands for where it lifted, since some
+/// platforms (Wayland) report no position with the lift.
+fn touchUp(window: *Window, event: *const input.InputEvent) void {
+    const tracker = &window.touch;
+    const lifted = &event.touch_up;
+    const index = tracker.find(lifted.id) orelse return;
+    const touch = tracker.touches[index];
+    const mode = tracker.mode;
+    tracker.remove(index);
+    var ended = false;
+    switch (mode) {
+        .idle => unreachable,
+        .pointer => if (touch.id == tracker.primary) {
+            const mouse: input.InputEvent = .{ .mouse_up = touchMouse(&touch) };
+            releasePointer(window, &mouse, .{ .x = touch.x, .y = touch.y });
+            ended = true;
+        },
+        .scroll => if (touch.id == tracker.primary) {
+            startFling(window, lifted.time_ns -| touch.time_ns);
+            ended = true;
+        },
+        .gesture => {
+            const pinch = &tracker.pinch;
+            if (touch.id == pinch.ids[0] or touch.id == pinch.ids[1]) {
+                endPinch(window, event, .end);
+                ended = true;
+            }
+        },
+        .spent => {},
+    }
+    if (ended) tracker.mode = .spent;
+    if (tracker.count == 0) tracker.clearFingers();
+    assert((tracker.count == 0) == (tracker.mode == .idle));
+}
+
+/// The platform took the touches away, such as for a system gesture: the press, scroll,
+/// or pinch they made ends as cancelled, and no fling starts.
+fn touchCancelled(window: *Window, event: *const input.InputEvent) void {
+    const tracker = &window.touch;
+    assert(event.* == .touch_cancelled);
+    switch (tracker.mode) {
+        .pointer => {
+            const cancelled: input.InputEvent = .pointer_cancelled;
+            cancelPointer(window, &cancelled);
+        },
+        .gesture => endPinch(window, event, .cancel),
+        .idle, .scroll, .spent => {},
+    }
+    tracker.clearFingers();
+    assert(tracker.mode == .idle);
+    assert(window.capture.id == .root);
+}
+
+/// Starts the fling a touch scroll leaves behind, unless the finger rested before
+/// lifting or moved too slowly to coast.
+fn startFling(window: *Window, rested_ns: u64) void {
+    const tracker = &window.touch;
+    assert(tracker.mode == .scroll);
+    assert(!tracker.fling.active());
+    const scroll = tracker.scroll;
+    tracker.scroll = touch_mod.Scroll.none;
+    if (rested_ns > touch_mod.fling_hold_ns_max) return;
+    const rest = touch_mod.fling_rest_px_s;
+    if (@abs(scroll.velocity_x) < rest and @abs(scroll.velocity_y) < rest) return;
+    if (window.retained.find(window_mod.ScrollState, scroll.id) == null) return;
+    tracker.fling = .{
+        .id = scroll.id,
+        .velocity_x = scroll.velocity_x,
+        .velocity_y = scroll.velocity_y,
+        .last_ns = window.now_ns,
+    };
+    window.render_requested = true;
+    assert(tracker.fling.active());
+}
+
+fn stopFling(window: *Window) void {
+    window.touch.fling = touch_mod.Fling.none;
+    assert(!window.touch.fling.active());
+}
+
+/// Advances a fling to `now_ns`. The tick calls it after draining input; the build
+/// sets the next fling frame's deadline while it runs. It stops at rest, at the content's
+/// edge, or when its scroll box leaves the frame.
+pub fn stepFling(window: *Window, now_ns: u64) void {
+    window.assertPhase(.idle);
+    const fling = &window.touch.fling;
+    if (!fling.active()) return;
+    assert(now_ns >= fling.last_ns);
+    const elapsed_ns = now_ns - fling.last_ns;
+    if (elapsed_ns == 0) return;
+    fling.last_ns = now_ns;
+    const state = window.retained.find(window_mod.ScrollState, fling.id) orelse {
+        return stopFling(window);
+    };
+    const x = touch_mod.flingStep(fling.velocity_x, elapsed_ns);
+    const y = touch_mod.flingStep(fling.velocity_y, elapsed_ns);
+    const moved = state.scrollBy(x.distance, y.distance);
+    if (moved) window.render_requested = true;
+    fling.velocity_x = x.velocity;
+    fling.velocity_y = y.velocity;
+    if (!moved) return stopFling(window);
+    if (x.velocity == 0 and y.velocity == 0) stopFling(window);
+}
+
+/// A second finger lands: the pointer press or scroll the first made is cancelled, and
+/// the two fingers pinch about their midpoint for the box with `on_gesture` under it.
+fn beginPinch(window: *Window, event: *const input.InputEvent) void {
+    const tracker = &window.touch;
+    assert(tracker.count == touch_mod.Tracker.pinch_touch_count);
+    if (tracker.mode == .pointer) {
+        const cancelled: input.InputEvent = .pointer_cancelled;
+        cancelPointer(window, &cancelled);
+    }
+    tracker.scroll = touch_mod.Scroll.none;
+    tracker.mode = .gesture;
+    const a = tracker.touches[0];
+    const b = tracker.touches[1];
+    tracker.pinch = .{
+        .ids = .{ a.id, b.id },
+        .focal_x = (a.x + b.x) / 2,
+        .focal_y = (a.y + b.y) / 2,
+        .distance = std.math.hypot(b.x - a.x, b.y - a.y),
+        .target = .root,
+    };
+    const pinch = &tracker.pinch;
+    pinch.target = gestureTargetAt(window, .{ .x = pinch.focal_x, .y = pinch.focal_y });
+    _ = deliverGesture(window, pinch.target, event, .{
+        .kind = .zoom_pan,
+        .phase = .begin,
+        .source = .touch,
+        .focal_x = pinch.focal_x,
+        .focal_y = pinch.focal_y,
+        .scale = 1,
+        .pan_x = 0,
+        .pan_y = 0,
+        .modifiers = .{},
+    });
+}
+
+fn movePinch(window: *Window, event: *const input.InputEvent) void {
+    const tracker = &window.touch;
+    assert(tracker.mode == .gesture);
+    const points = tracker.pinchPoints();
+    const step = touch_mod.pinchStep(&tracker.pinch, points[0], points[1]);
+    tracker.pinch.focal_x = step.focal_x;
+    tracker.pinch.focal_y = step.focal_y;
+    tracker.pinch.distance = step.distance;
+    _ = deliverGesture(window, tracker.pinch.target, event, .{
+        .kind = .zoom_pan,
+        .phase = .move,
+        .source = .touch,
+        .focal_x = step.focal_x,
+        .focal_y = step.focal_y,
+        .scale = step.scale,
+        .pan_x = step.pan_x,
+        .pan_y = step.pan_y,
+        .modifiers = .{},
+    });
+}
+
+fn endPinch(window: *Window, event: *const input.InputEvent, phase: input.GesturePhase) void {
+    const tracker = &window.touch;
+    assert(tracker.mode == .gesture);
+    assert(phase == .end or phase == .cancel);
+    const pinch = tracker.pinch;
+    tracker.pinch = touch_mod.Pinch.none;
+    _ = deliverGesture(window, pinch.target, event, .{
+        .kind = .zoom_pan,
+        .phase = phase,
+        .source = .touch,
+        .focal_x = pinch.focal_x,
+        .focal_y = pinch.focal_y,
+        .scale = 1,
+        .pan_x = 0,
+        .pan_y = 0,
+        .modifiers = .{},
+    });
+}
+
+/// A gesture the trackpad recognised. A zoom and pan goes to the box it began over until
+/// it ends; a smart zoom goes to the box under it.
+fn trackpadGesture(
+    window: *Window,
+    event: *const input.InputEvent,
+    gesture: *const input.GestureEvent,
+) void {
+    const point = pointOf(gesture.position);
+    assert(gesture.scale > 0);
+    var target = window.touch.trackpad_target;
+    if (gesture.kind == .smart_zoom) {
+        assert(gesture.phase == .end);
+        target = gestureTargetAt(window, point);
+    } else {
+        if (gesture.phase == .begin) {
+            target = gestureTargetAt(window, point);
+            window.touch.trackpad_target = target;
+        }
+        const ends = gesture.phase == .end or gesture.phase == .cancel;
+        if (ends) window.touch.trackpad_target = .root;
+    }
+    _ = deliverGesture(window, target, event, .{
+        .kind = gesture.kind,
+        .phase = gesture.phase,
+        .source = .trackpad,
+        .focal_x = point.x,
+        .focal_y = point.y,
+        .scale = @floatCast(gesture.scale),
+        .pan_x = @floatCast(gesture.pan.x),
+        .pan_y = @floatCast(gesture.pan.y),
+        .modifiers = gesture.modifiers,
+    });
+}
+
+/// The nearest box with `on_gesture` at or above the topmost hit under `point`.
+fn gestureTargetAt(window: *const Window, point: Point) ElementId {
+    const frame = window.rendered();
+    var index = hitIndex(frame, point);
+    var depth: u32 = 0;
+    while (index != index_none) : (depth += 1) {
+        assert(depth <= window_mod.box_depth_ceiling);
+        const record = &frame.hits[index];
+        if (record.on_gesture != index_none) return record.id;
+        index = record.parent;
+    }
+    return .root;
+}
+
+/// Runs `target`'s `on_gesture` with one step. A gesture over no such box, or whose box
+/// left the frame since it began, runs nothing.
+fn deliverGesture(
+    window: *Window,
+    target: ElementId,
+    event: *const input.InputEvent,
+    step: handler_mod.Effects.Gesture,
+) bool {
+    assert(std.math.isFinite(step.focal_x));
+    assert(step.scale > 0);
+    if (target == .root) return false;
+    const frame = window.rendered();
+    const index = findRecord(frame, target);
+    if (index == index_none) return false;
+    const handler = frame.handlerAt(frame.hits[index].on_gesture) orelse return false;
+    var effects = handler_mod.Effects.init(event, target);
+    effects.gesture = step;
+    call(window, handler, &effects);
+    if (effects.click_request) |id| clickRequested(window, id, event);
+    return true;
+}
+
 fn focusLost(window: *Window, lost: *const input.FocusLostEvent) void {
     if (lost.pointer_cancelled) {
         const cancelled: input.InputEvent = .pointer_cancelled;
         cancelPointer(window, &cancelled);
+        // The platform lost the input: fingers down are as gone as the mouse button.
+        if (window.touch.count > 0) {
+            const touch_cancelled: input.InputEvent = .touch_cancelled;
+            touchCancelled(window, &touch_cancelled);
+        }
+        assert(window.touch.count == 0);
     }
     var keys = lost.keys_held.iterator(.{});
     var released: u32 = 0;
@@ -627,6 +1047,7 @@ fn modifiersOf(event: *const input.InputEvent) input.Modifiers {
     return switch (event.*) {
         .mouse_down, .mouse_up, .mouse_moved, .mouse_dragged => |mouse| mouse.modifiers,
         .key_down, .key_up => |key| key.modifiers,
+        .gesture => |gesture| gesture.modifiers,
         else => .{},
     };
 }

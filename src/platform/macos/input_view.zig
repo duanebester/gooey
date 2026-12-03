@@ -60,6 +60,10 @@ pub fn registerClass() !void {
     if (!cls.addMethod("rightMouseUp:", rightMouseUp)) return error.MethodAddFailed;
     if (!cls.addMethod("rightMouseDragged:", rightMouseDragged)) return error.MethodAddFailed;
     if (!cls.addMethod("scrollWheel:", scrollWheel)) return error.MethodAddFailed;
+    if (!cls.addMethod("magnifyWithEvent:", magnifyWithEvent)) return error.MethodAddFailed;
+    if (!cls.addMethod("smartMagnifyWithEvent:", smartMagnifyWithEvent)) {
+        return error.MethodAddFailed;
+    }
 
     if (!cls.addMethod("hasMarkedText", hasMarkedText)) return error.MethodAddFailed;
     if (!cls.addMethod("markedRange", markedRange)) return error.MethodAddFailed;
@@ -256,7 +260,86 @@ fn scrollWheel(self: objc.c.id, _: objc.c.SEL, event_id: objc.c.id) callconv(.c)
         .position = geometry.Point(f64).init(view_loc.x, view_loc.y),
         .delta = delta,
         .modifiers = parseModifiers(modifier_flags),
+        .precise = event.msgSend(bool, "hasPreciseScrollingDeltas", .{}),
+        .phase = scrollPhase(
+            event.msgSend(c_ulong, "phase", .{}),
+            event.msgSend(c_ulong, "momentumPhase", .{}),
+        ),
     } });
+}
+
+// NSEventPhase bits.
+const ns_phase_began: c_ulong = 1 << 0;
+const ns_phase_changed: c_ulong = 1 << 2;
+const ns_phase_ended: c_ulong = 1 << 3;
+const ns_phase_cancelled: c_ulong = 1 << 4;
+
+/// Maps AppKit's finger phase and momentum phase to one `ScrollPhase`. Momentum events
+/// carry no finger phase; their deltas are the OS's inertia and core applies them as is.
+fn scrollPhase(phase: c_ulong, momentum: c_ulong) input.ScrollPhase {
+    if (momentum != 0) {
+        if (momentum & (ns_phase_ended | ns_phase_cancelled) != 0) return .momentum_ended;
+        return .momentum;
+    }
+    if (phase & ns_phase_began != 0) return .began;
+    if (phase & ns_phase_changed != 0) return .changed;
+    if (phase & ns_phase_ended != 0) return .ended;
+    if (phase & ns_phase_cancelled != 0) return .cancelled;
+    return .none;
+}
+
+fn gesturePhase(phase: c_ulong) ?input.GesturePhase {
+    if (phase & ns_phase_began != 0) return .begin;
+    if (phase & ns_phase_changed != 0) return .move;
+    if (phase & ns_phase_ended != 0) return .end;
+    if (phase & ns_phase_cancelled != 0) return .cancel;
+    return null;
+}
+
+fn eventPoint(view: objc.Object, event: objc.Object) geometry.Point(f64) {
+    const window_loc: NSPoint = event.msgSend(NSPoint, "locationInWindow", .{});
+    const nil: objc.c.id = @ptrFromInt(0);
+    const view_loc: NSPoint = view.msgSend(NSPoint, "convertPoint:fromView:", .{ window_loc, nil });
+    return geometry.Point(f64).init(view_loc.x, view_loc.y);
+}
+
+/// A trackpad pinch: `magnification` is the zoom since the last event, additive, so the
+/// step's multiplicative scale is 1 + magnification, clamped above zero.
+fn magnifyWithEvent(self: objc.c.id, _: objc.c.SEL, event_id: objc.c.id) callconv(.c) void {
+    const window = getWindow(self) orelse return;
+    const event = objc.Object.fromId(event_id);
+    const phase = gesturePhase(event.msgSend(c_ulong, "phase", .{})) orelse return;
+    const magnification = event.msgSend(f64, "magnification", .{});
+    const scale = @max(0.01, 1 + magnification);
+    assert(scale > 0);
+    _ = window.handleInput(.{ .gesture = .{
+        .kind = .zoom_pan,
+        .phase = phase,
+        .position = eventPoint(objc.Object.fromId(self), event),
+        .scale = if (phase == .begin) 1 else scale,
+        .pan = .{ .x = 0, .y = 0 },
+        .modifiers = parseModifiers(event.msgSend(c_ulong, "modifierFlags", .{})),
+    } });
+}
+
+fn smartMagnifyWithEvent(self: objc.c.id, _: objc.c.SEL, event_id: objc.c.id) callconv(.c) void {
+    const window = getWindow(self) orelse return;
+    const event = objc.Object.fromId(event_id);
+    _ = window.handleInput(.{ .gesture = .{
+        .kind = .smart_zoom,
+        .phase = .end,
+        .position = eventPoint(objc.Object.fromId(self), event),
+        .scale = 1,
+        .pan = .{ .x = 0, .y = 0 },
+        .modifiers = parseModifiers(event.msgSend(c_ulong, "modifierFlags", .{})),
+    } });
+}
+
+test "scrollPhase reads momentum before the finger phase" {
+    try std.testing.expectEqual(input.ScrollPhase.began, scrollPhase(ns_phase_began, 0));
+    try std.testing.expectEqual(input.ScrollPhase.momentum, scrollPhase(0, ns_phase_changed));
+    try std.testing.expectEqual(input.ScrollPhase.momentum_ended, scrollPhase(0, ns_phase_ended));
+    try std.testing.expectEqual(input.ScrollPhase.none, scrollPhase(0, 0));
 }
 
 const wheel_line_points: f64 = 10;

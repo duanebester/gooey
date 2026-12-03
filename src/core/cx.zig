@@ -5,6 +5,7 @@ const handler_mod = @import("handler.zig");
 const element = @import("element.zig");
 const retained = @import("retained.zig");
 const text_engine = @import("text_engine.zig");
+const touch_mod = @import("touch.zig");
 const window_mod = @import("window.zig");
 const events = @import("events.zig");
 const a11y_value = @import("a11y_value.zig");
@@ -343,6 +344,7 @@ pub const Cx = opaque {
         node.on_context_menu = handlerIndex(frame, box.on_context_menu);
         node.on_key = handlerIndex(frame, box.on_key);
         node.on_pointer_drag = handlerIndex(frame, box.on_pointer_drag);
+        node.on_gesture = handlerIndex(frame, box.on_gesture);
         if (box.draggable) |source| {
             assert(source.type_id != 0);
             node.drag_type = source.type_id;
@@ -775,6 +777,11 @@ pub fn endBuild(window: *Window) void {
     assert(window.open_depth == 1);
     popOpen(window, 0);
     assert(window.component_depth == 0);
+    if (window.touch.fling.active()) {
+        // A fling advances once per frame; the tick that meets this deadline steps it.
+        const fling_deadline = window.now_ns + touch_mod.fling_frame_ns;
+        window.build_deadline_ns = @min(window.build_deadline_ns, fling_deadline);
+    }
     window.render_deadline_ns = window.build_deadline_ns;
 }
 
@@ -846,6 +853,7 @@ fn gestureMisuse(box: *const element.Box) ?[]const u8 {
     }
     if (box.key != null) return null;
     if (box.on_pointer_drag != null) return "Box.on_pointer_drag needs a key (contract §5)";
+    if (box.on_gesture != null) return "Box.on_gesture needs a key (contract §5)";
     if (box.draggable != null) return "Box.draggable needs a key (contract §5)";
     if (box.drop_target != null) return "Box.drop_target needs a key (contract §5)";
     return null;
@@ -909,6 +917,7 @@ fn addNode(window: *Window, kind: window_mod.NodeKind, node_id: ElementId) u32 {
         .on_context_menu = index_none,
         .on_key = index_none,
         .on_pointer_drag = index_none,
+        .on_gesture = index_none,
         .drag_type = 0,
         .drag_payload = 0,
         .drop_type = 0,

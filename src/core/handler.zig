@@ -201,6 +201,7 @@ pub const Effects = struct {
     store: ?*Store,
     current: ElementId,
     pointer_drag: ?PointerDrag,
+    gesture: ?Gesture,
     rendered: ?*const records.Frame,
     focused_id: ElementId,
     drop: ?Drop,
@@ -255,6 +256,31 @@ pub const Effects = struct {
         pub const Phase = enum { begin, move, end, cancel };
     };
 
+    /// One step of a zoom and pan gesture, delivered to `Box.on_gesture`. Deltas are
+    /// relative to the previous step. `focal` is where the fingers are now and
+    /// `focal - pan` where they were, so a canvas drawing content point `c` at
+    /// `c * zoom + origin` keeps the content under the fingers with:
+    ///
+    ///     zoom *= scale;
+    ///     origin = focal - (focal - pan - origin) * scale;
+    pub const Gesture = struct {
+        kind: input.GestureKind,
+        phase: input.GesturePhase,
+        source: Source,
+        /// The focal point in window points: the fingers' midpoint on a touch screen,
+        /// the pointer on a trackpad.
+        focal_x: f32,
+        focal_y: f32,
+        /// The zoom since the previous step, multiplicative: 1 is none.
+        scale: f32,
+        /// The focal point's motion since the previous step, in points.
+        pan_x: f32,
+        pan_y: f32,
+        modifiers: input.Modifiers,
+
+        pub const Source = enum { touch, trackpad };
+    };
+
     pub const FocusRequest = union(enum) { none, focus: ElementId, blur };
 
     pub const FontRequest = struct { name: []const u8, size: f32 };
@@ -278,6 +304,7 @@ pub const Effects = struct {
             .store = null,
             .current = current,
             .pointer_drag = null,
+            .gesture = null,
             .rendered = null,
             .focused_id = .root,
             .drop = null,
@@ -316,6 +343,13 @@ pub const Effects = struct {
         assert(std.math.isFinite(drag.x));
         assert(std.math.isFinite(drag.start_x));
         return drag;
+    }
+
+    pub fn gestureStep(self: *const Effects) ?Gesture {
+        const step = self.gesture orelse return null;
+        assert(std.math.isFinite(step.focal_x));
+        assert(step.scale > 0);
+        return step;
     }
 
     pub fn bounds(self: *const Effects, id: ElementId) ?records.Rect {

@@ -504,16 +504,36 @@ pub fn compositionEvent(text: []const u8) input.InputEvent {
     };
 }
 
-pub fn touchDownEvent(id: i32, x: f64, y: f64) input.InputEvent {
-    return .{ .touch_down = .{ .id = id, .position = .{ .x = x, .y = y } } };
+pub fn touchDownEvent(id: i32, x: f64, y: f64, time_ms: u32) input.InputEvent {
+    return .{ .touch_down = .{
+        .id = id,
+        .position = .{ .x = x, .y = y },
+        .time_ns = touchTimeNs(time_ms),
+    } };
 }
 
-pub fn touchUpEvent(id: i32, x: f64, y: f64) input.InputEvent {
-    return .{ .touch_up = .{ .id = id, .position = .{ .x = x, .y = y } } };
+pub fn touchUpEvent(id: i32, x: f64, y: f64, time_ms: u32) input.InputEvent {
+    return .{ .touch_up = .{
+        .id = id,
+        .position = .{ .x = x, .y = y },
+        .time_ns = touchTimeNs(time_ms),
+    } };
 }
 
-pub fn touchMovedEvent(id: i32, x: f64, y: f64) input.InputEvent {
-    return .{ .touch_moved = .{ .id = id, .position = .{ .x = x, .y = y } } };
+pub fn touchMovedEvent(id: i32, x: f64, y: f64, time_ms: u32) input.InputEvent {
+    return .{ .touch_moved = .{
+        .id = id,
+        .position = .{ .x = x, .y = y },
+        .time_ns = touchTimeNs(time_ms),
+    } };
+}
+
+/// Wayland and evdev stamp input in milliseconds on a clock whose origin is arbitrary.
+/// The router reads only differences between one touch's stamps.
+fn touchTimeNs(time_ms: u32) u64 {
+    const time_ns = @as(u64, time_ms) * std.time.ns_per_ms;
+    assert(time_ns / std.time.ns_per_ms == time_ms);
+    return time_ns;
 }
 
 pub fn touchCancelledEvent() input.InputEvent {

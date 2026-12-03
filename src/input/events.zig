@@ -151,11 +151,57 @@ pub const MouseEvent = struct {
     modifiers: Modifiers,
 };
 
+/// A wheel or trackpad scroll. `delta` is in points on every platform: a platform that
+/// reads wheel lines scales them to points before it queues the event.
 pub const ScrollEvent = struct {
     position: geometry.Point(f64),
     delta: geometry.Point(f64),
     modifiers: Modifiers,
+    /// Whether `delta` is the device's own pixel-accurate motion, such as a trackpad's,
+    /// rather than wheel lines scaled to points. The reviewed default is a wheel.
+    precise: bool = false,
+    /// Where the event falls in a trackpad scroll. The reviewed default is `.none`, a
+    /// wheel detent outside any gesture.
+    phase: ScrollPhase = .none,
 };
+
+/// The phase of a trackpad scroll. `.momentum` events are the operating system's own
+/// inertia after the fingers lift: core applies them as they come and never adds a fling
+/// of its own to a scroll, so the motion is never applied twice.
+pub const ScrollPhase = enum(u8) {
+    none,
+    began,
+    changed,
+    ended,
+    cancelled,
+    momentum,
+    momentum_ended,
+};
+
+/// A trackpad gesture the platform recognised itself, such as macOS `magnifyWithEvent:`.
+/// Touch screens send `touch_*` events instead, and core recognises pinch and pan from
+/// them; both reach an app as the same `Effects.Gesture`.
+pub const GestureEvent = struct {
+    kind: GestureKind,
+    phase: GesturePhase,
+    /// The focal point, in window points.
+    position: geometry.Point(f64),
+    /// The zoom since the previous event of this gesture, multiplicative: 1 is none.
+    scale: f64,
+    /// The focal point's motion since the previous event of this gesture, in points.
+    pan: geometry.Point(f64),
+    modifiers: Modifiers,
+};
+
+pub const GestureKind = enum(u8) {
+    /// A continuous zoom and pan, phased `.begin`, `.move`, then `.end` or `.cancel`.
+    zoom_pan,
+    /// A discrete "zoom to fit or back" request, such as a two-finger double tap. It
+    /// arrives alone, phased `.end`, with `scale` 1 and no pan.
+    smart_zoom,
+};
+
+pub const GesturePhase = enum(u8) { begin, move, end, cancel };
 
 pub const KeyEvent = struct {
     key: KeyCode,
@@ -173,9 +219,15 @@ pub const CompositionEvent = struct {
     text: []const u8,
 };
 
+/// One finger on a touch screen. `id` stays the same from `touch_down` to `touch_up`.
 pub const TouchEvent = struct {
     position: geometry.Point(f64),
     id: i32,
+    /// When the platform saw the touch, on a monotonic clock in nanoseconds. Only
+    /// differences between one touch's events are read, to estimate fling velocity, so
+    /// the clock's origin does not matter. A platform without timestamps passes 0 for
+    /// every event, and its touch scrolls then stop where the finger lifts.
+    time_ns: u64,
 };
 
 pub const held_key_count_max: u32 = 128;
@@ -211,6 +263,7 @@ pub const InputEvent = union(enum) {
     touch_up: TouchEvent,
     touch_moved: TouchEvent,
     touch_cancelled,
+    gesture: GestureEvent,
     pointer_cancelled,
     focus_lost: FocusLostEvent,
 };

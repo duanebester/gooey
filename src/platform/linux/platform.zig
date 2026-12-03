@@ -1012,7 +1012,6 @@ pub const LinuxPlatform = struct {
     ) callconv(.c) void {
         _ = touch;
         _ = serial;
-        _ = time;
         const self: *Self = @ptrCast(@alignCast(data));
         const px = wayland.fixedToDouble(x);
         const py = wayland.fixedToDouble(y);
@@ -1032,7 +1031,7 @@ pub const LinuxPlatform = struct {
         }
 
         if (self.touch_window) |window| {
-            const event = linux_input.touchDownEvent(id, px, py);
+            const event = linux_input.touchDownEvent(id, px, py, time);
             _ = window.handleInput(event);
         } else {
             std.debug.print("touch: no window to dispatch to\n", .{});
@@ -1048,11 +1047,10 @@ pub const LinuxPlatform = struct {
     ) callconv(.c) void {
         _ = touch;
         _ = serial;
-        _ = time;
         const self: *Self = @ptrCast(@alignCast(data));
 
         if (self.touch_window) |window| {
-            const event = linux_input.touchUpEvent(id, 0, 0);
+            const event = linux_input.touchUpEvent(id, 0, 0, time);
             _ = window.handleInput(event);
         }
     }
@@ -1066,11 +1064,15 @@ pub const LinuxPlatform = struct {
         y: wayland.Fixed,
     ) callconv(.c) void {
         _ = touch;
-        _ = time;
         const self: *Self = @ptrCast(@alignCast(data));
 
         if (self.touch_window) |window| {
-            const event = linux_input.touchMovedEvent(id, wayland.fixedToDouble(x), wayland.fixedToDouble(y));
+            const event = linux_input.touchMovedEvent(
+                id,
+                wayland.fixedToDouble(x),
+                wayland.fixedToDouble(y),
+                time,
+            );
             _ = window.handleInput(event);
         }
     }

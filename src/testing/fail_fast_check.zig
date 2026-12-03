@@ -45,6 +45,7 @@ const Mode = enum {
     @"core-pointer-drag-unkeyed",
     @"core-drag-unkeyed",
     @"core-drag-both",
+    @"core-touch-count",
     @"core-start-drag-target",
     @"core-dialog-target",
     @"core-dialog-paths",
@@ -115,6 +116,7 @@ pub fn main(init: std.process.Init) !void {
         .@"core-pointer-drag-unkeyed" => coreTick(init.gpa, init.io, CoreApp.unkeyedDrag),
         .@"core-drag-unkeyed" => coreTick(init.gpa, init.io, CoreApp.unkeyedDraggable),
         .@"core-drag-both" => coreTick(init.gpa, init.io, CoreApp.dragBoth),
+        .@"core-touch-count" => coreTouchCount(init.gpa, init.io),
         .@"core-start-drag-target" => coreStartDragTarget(init.gpa, init.io),
         .@"core-dialog-target" => coreDialogTarget(init.gpa, init.io),
         .@"core-dialog-paths" => coreDialogPaths(init.gpa, init.io),
@@ -878,6 +880,31 @@ fn coreAnnounce(gpa: std.mem.Allocator, io: std.Io) void {
     app.window.queue.push(.{ .input = .{ .mouse_down = point } });
     app.window.queue.push(.{ .input = .{ .mouse_up = point } });
     app.tick(2);
+}
+
+/// Fills nano's touch budget exactly, checks the last finger is tracked, then lands one
+/// finger more, which must stop the app naming the pool and its capacity.
+fn coreTouchCount(gpa: std.mem.Allocator, io: std.Io) void {
+    const app = initCoreApp(gooey.App(CoreState, CoreApp.empty, core_config), gpa, io);
+    app.tick(1);
+    const count_max = gooey.ResourceLimits.nano.events.touch_count_max;
+    for (0..count_max) |index| {
+        const id: i32 = @intCast(index);
+        app.window.queue.push(.{ .input = .{ .touch_down = .{
+            .position = .{ .x = 10 + 10 * @as(f64, @floatFromInt(index)), .y = 50 },
+            .id = id,
+            .time_ns = 0,
+        } } });
+    }
+    app.tick(2);
+    std.debug.assert(app.window.touch.count == count_max);
+    std.debug.assert(app.window.touch.find(@intCast(count_max - 1)) != null);
+    app.window.queue.push(.{ .input = .{ .touch_down = .{
+        .position = .{ .x = 90, .y = 50 },
+        .id = @intCast(count_max),
+        .time_ns = 0,
+    } } });
+    app.tick(3);
 }
 
 fn coreDeinitRunning(gpa: std.mem.Allocator, io: std.Io) void {

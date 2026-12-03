@@ -35,6 +35,7 @@ pub fn tickMain(app: anytype, window: *Window, now_ns: u64) bool {
         assert(window.render_requested);
         return false;
     }
+    router.stepFling(window, now_ns);
     fireDeadline(window, now_ns);
     if (!in_flight) applyFont(window);
     if (!window.render_requested) return false;

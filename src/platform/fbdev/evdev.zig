@@ -260,7 +260,7 @@ pub const Translator = struct {
 
         if (self.applyMotion(device, &packet)) {
             if (self.touch_active and packet.touch != .down) {
-                out.push(linux_input.touchMovedEvent(0, self.pointer_x, self.pointer_y));
+                out.push(linux_input.touchMovedEvent(0, self.pointer_x, self.pointer_y, time_ms));
             } else if (device.capabilities.moves_pointer()) {
                 out.push(self.motionEvent(modifiers));
             }
@@ -292,7 +292,7 @@ pub const Translator = struct {
                 ));
             }
         }
-        self.applyTouch(packet.touch, out);
+        self.applyTouch(packet.touch, time_ms, out);
         if (packet.wheel_x != 0 or packet.wheel_y != 0) {
             const delta_x = @as(f64, @floatFromInt(packet.wheel_x)) * scroll_per_detent;
             const delta_y = -@as(f64, @floatFromInt(packet.wheel_y)) * scroll_per_detent;
@@ -327,19 +327,24 @@ pub const Translator = struct {
         return self.pointer_x != previous_x or self.pointer_y != previous_y;
     }
 
-    fn applyTouch(self: *Translator, change: @FieldType(Packet, "touch"), out: *Batch) void {
+    fn applyTouch(
+        self: *Translator,
+        change: @FieldType(Packet, "touch"),
+        time_ms: u32,
+        out: *Batch,
+    ) void {
         assert(out.count < Batch.capacity);
         assert(self.screen_width > 0);
         switch (change) {
             .unchanged => {},
             .down => {
                 self.touch_active = true;
-                out.push(linux_input.touchDownEvent(0, self.pointer_x, self.pointer_y));
+                out.push(linux_input.touchDownEvent(0, self.pointer_x, self.pointer_y, time_ms));
             },
             .up => {
                 if (!self.touch_active) return;
                 self.touch_active = false;
-                out.push(linux_input.touchUpEvent(0, self.pointer_x, self.pointer_y));
+                out.push(linux_input.touchUpEvent(0, self.pointer_x, self.pointer_y, time_ms));
             },
         }
     }

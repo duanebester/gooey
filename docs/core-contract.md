@@ -72,7 +72,7 @@ tick(window): drain ─▶ build ─▶ layout ─▶ emit records ─▶ pack �
 
 1. **One main thread, one render thread per window, one owner each.** Build, layout, emit,
    and every handler of every window run on the main thread. Pack, draw, and present run on
-   one render thread per window, paced by that window's display (decision 31, pending; it
+   one render thread per window, paced by that window's display (decision 31, approved 2026-12-03; it
    was one render thread per app while an app had one window). A window's two threads meet
    only at its two record buffers: the main thread fills `built`, the render thread draws
    `presented`, and a completed frame swaps them. Render threads share nothing with each
@@ -403,7 +403,7 @@ Contract:
   "Background jobs" below), and moving a scroll box (`scrollTo`, 0.6, §5). It has no
   access to `Window` internals. It opens a window of a declared kind
   (`openWindow(Kind)`) and closes the handler's own window (`closeWindow`) within
-  `ResourceLimits.window.count_max` (decision 31, pending; replaces decision 14's
+  `ResourceLimits.window.count_max` (decision 31, approved 2026-12-03; replaces decision 14's
   one-window cut). Timed renders are requested from `render`
   (`cx.requestRenderAfter`); the clipboard belongs to the text engines (decision 10).
 - Every handler is invoked by the router from the drain phase, on the main thread. The number
@@ -482,7 +482,7 @@ pub const Event = union(enum) {
     input: InputEvent,
     completion: Completion,
     window: WindowEvent,
-    action: ActionCommand,          // a menu item's action (decision 30, pending)
+    action: ActionCommand,          // a menu item's action (decision 30, approved 2026-12-03)
 };
 
 pub const ActionCommand = struct { action: u64, arg: u64 };
@@ -497,7 +497,7 @@ pub const Query = struct {
     pub fn imeOwner(self: *const Query) ?ElementId; // a change ends the IME composition
     pub fn imeSelectedRange(self: *const Query) ?TextRange;
     pub fn keymapClaims(self: *const Query, key: KeyEvent) bool;
-    pub fn actionClaims(self: *const Query, action: u64) bool;  // decision 30, pending
+    pub fn actionClaims(self: *const Query, action: u64) bool;  // decision 30, approved 2026-12-03
 };
 
 pub fn tick(app: *App, window: *Window, now_ns: u64) void;
@@ -716,7 +716,7 @@ pub fn Config(comptime State: type) type {  // generic for `on_init` (decision 7
         min_width: u32 = 0,            // smallest content size; 0 sets no minimum
         min_height: u32 = 0,
         jobs: []const type = &.{},     // background job types (0.6)
-        menus: []const MenuItem(State) = &.{.edit},  // macOS menu bar (decision 30, pending)
+        menus: []const MenuItem(State) = &.{.edit},  // macOS menu bar (decision 30, approved 2026-12-03)
         windows: []const type = &.{},  // window kinds effects.openWindow opens (decision 31)
         on_init: ?*const fn (state: *State, init: Init, effects: *Effects) void = null,
         on_deinit: ?*const fn (state: *State) void = null,  // after every job returned
@@ -860,7 +860,7 @@ Contract:
   frames for goldens.
 - `PlatformWindow` loses its `on_input` and `on_render` callbacks. It receives an
   `*EventQueue` and a `*const Query`, and signals ticks. Each window binds its own
-  platform window (decision 31, pending); there is no liquid glass (decision 14).
+  platform window (decision 31, approved 2026-12-03); there is no liquid glass (decision 14).
 - Services, each one comptime choice per target: `TextBackend` (shape, rasterize, metrics),
   `ImageDecoder` (decode into reserved staging), `SvgRasterizer`.
 
@@ -1046,7 +1046,7 @@ PR #77's `ResourceLimits` keeps its shape and profiles and gains fields next to 
 pub const ResourceLimits = struct {
     paint: PaintLimits,         // per-kind instance and geometry counts per frame
     window: WindowLimits,       // framebuffer_width_max, framebuffer_height_max,
-                                // count_max (decision 31, pending)
+                                // count_max (decision 31, approved 2026-12-03)
     frame: FrameLimits,         // in_flight_count
     atlas: AtlasLimits,         // upload_bytes_frame_max, text/svg/image sizes, SVG bounds,
                                 // image requests and decode bytes, svg_entry_count_max,
@@ -1073,12 +1073,12 @@ pub const ResourceLimits = struct {
     a11y: A11yLimits,           // element_count_max, announcement_polite_pending_max,
                                 // announcement_message_bytes_max, value_bytes_max
     menu: MenuLimits,           // item_count_max, title_bytes_max, depth_max
-                                // (decision 30, pending)
+                                // (decision 30, approved 2026-12-03)
 };
 ```
 
 `window.count_max` is how many windows the app can have open at once, the main window
-included (decision 31, pending). Every named profile sets 1; an app that opens more
+included (decision 31, approved 2026-12-03). Every named profile sets 1; an app that opens more
 windows raises it, up to `window_count_ceiling` (8). The atlas upload journal registers one
 consumer per window, and the SVG and image caches hold `count_max` open frames. The
 Linux, Windows, framebuffer, EVE, and web hosts show one window: their window registry
@@ -1482,7 +1482,7 @@ wrappers for list iteration.
 14. **Cuts: multi-window, glass, custom shaders (2026-11-09).** These carry no 0.3.1
     behaviour onto the core; they leave 0.4.0 to lower the floor (plan "Open decisions").
     - **Multi-window:** one window per app. Native file dialogs cover the dialog case.
-      (Reversed on macOS by decision 31, pending approval.)
+      (Reversed on macOS by decision 31, approved 2026-12-03 approval.)
       `multi_window_app` and the `multi_window` example are deleted. Multi-window is
       deferred, not abandoned. `platform/window_registry.zig` stays as is: every platform
       registers its one window there, and it allocates only at init. A later release
@@ -1778,7 +1778,7 @@ wrappers for list iteration.
     existing benchmark is within +0.032 %; a layout of 100 cards clamped to three lines runs
     48 % fewer instructions than the same cards unclamped.
 
-30. **Native menu bar (2026-12-02, pending approval by Duane).** macOS apps get a real menu
+30. **Native menu bar (2026-12-02, approved by Duane 2026-12-03).** macOS apps get a real menu
     bar in place of the lone Quit item that targeted the window's `performClose:`.
     - **Declared at comptime.** `Config.menus: []const MenuItem(State)` lists the menu-bar
       menus after the app menu, which the framework always adds: About, Hide (⌘H), Hide
@@ -1810,7 +1810,7 @@ wrappers for list iteration.
       `NSMenuItem` and one `NSMenu` handle per budgeted item and creates every native menu
       object during initialization; at run time the bar only validates and dispatches.
 
-31. **Multiple windows (2026-12-02, pending approval by Duane).** Reverses decision 14's
+31. **Multiple windows (2026-12-02, approved by Duane 2026-12-03).** Reverses decision 14's
     one-window cut on macOS, the first step toward multi-document video and CAD apps.
     - **Budget.** `ResourceLimits.window.count_max` counts every window open at once, the
       main window included. Its ceiling is `window_count_ceiling = 8`; every named profile
@@ -1851,6 +1851,39 @@ wrappers for list iteration.
       scratch before it drains. Windows on displays with different scale factors switch
       the text system's scale when they build, as one window moving between displays
       already does.
+
+32. **Touch, gestures, and scroll momentum (2026-12-03, approved by Duane 2026-12-03).**
+    - **Events.** `TouchEvent` gains `time_ns` (monotonic, only differences read).
+      `ScrollEvent` gains `precise: bool = false` and `phase: ScrollPhase = .none`
+      (`none, began, changed, ended, cancelled, momentum, momentum_ended`). New
+      `InputEvent.gesture: GestureEvent` carries a platform-recognised zoom and pan or
+      smart zoom: kind, phase, focal point, multiplicative `scale` since the last step,
+      `pan` since the last step, modifiers. The queue folds consecutive same-finger touch
+      moves, same-phase scrolls, and `.move` gesture steps (scales multiply, pans add).
+    - **Touch as pointer.** The first finger is the left button: press, `on_pointer_drag`,
+      drag sources and drop targets, click on release. It never sets the pointer, so hover
+      does not apply. Past `scroll_slop_px` (8) over a scroll box with room, the finger
+      scrolls instead and clicks nothing. `touch_cancelled`, and `focus_lost` with
+      `pointer_cancelled`, end the press, capture, drag, or pinch as cancelled.
+    - **Gestures.** New `Box.on_gesture: ?Handler` (needs a key), read with
+      `Effects.gestureStep() ?Effects.Gesture` (kind, phase, source `touch|trackpad`,
+      focal, scale, pan, modifiers). A second finger cancels the first finger's press and
+      starts a pinch about the fingers' midpoint, delivered to the nearest `on_gesture`
+      box under it until either pinch finger lifts. Trackpad `magnifyWithEvent:` and
+      `smartMagnifyWithEvent:` arrive as the same steps. Deltas, not totals, so a canvas
+      zooms at the focal point with `zoom *= scale; origin = focal - (focal - pan -
+      origin) * scale`. Chosen over readable zoom fields because the canvas owns its
+      transform and per-step deltas compose with any app state.
+    - **Fling.** A touch scroll lifted within 50 ms of its last move coasts with
+      exponential decay (keeps 0.135 of its velocity per second, capped 8000 pt/s, stops
+      under 10 pt/s, at an edge, or when its box leaves), stepped each tick under the
+      build deadline every 8 ms; it ends within `fling_frame_count_max` frames. A new
+      finger catches it; any wheel or trackpad scroll stops it. OS momentum phases are
+      applied as sent and never start a fling, so momentum is never doubled.
+    - **Budget.** `ResourceLimits.events.touch_count_max` (nano 2, small 5, standard and
+      large 10, ceiling `touch_count_ceiling` 16), checked at comptime against
+      `touch_count_gesture_min` 2. A finger past it panics naming the pool, capacity,
+      fingers in use, the touch id, and the frame.
 
 ## Open questions
 

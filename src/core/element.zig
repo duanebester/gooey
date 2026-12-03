@@ -251,6 +251,10 @@ pub const Box = struct {
     on_context_menu: ?Handler = null,
     on_key: ?Handler = null,
     on_pointer_drag: ?Handler = null,
+    /// Runs for a zoom and pan gesture whose focal point starts over this box: a
+    /// two-finger pinch or pan on a touch screen, or a trackpad pinch or smart zoom.
+    /// `Effects.gesture` reads it. Needs a key, as `on_pointer_drag` does.
+    on_gesture: ?Handler = null,
     draggable: ?DragSource = null,
     drop_target: ?DropTarget = null,
     actions: []const ActionBinding = &.{},

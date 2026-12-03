@@ -23,6 +23,7 @@ const debugger_mod = @import("debugger.zig");
 const frame_trace = @import("frame_trace.zig");
 const shader_mod = @import("shader.zig");
 const input_mod = @import("../input/mod.zig");
+const touch_mod = @import("touch.zig");
 
 const assert = std.debug.assert;
 
@@ -86,6 +87,7 @@ pub const Node = struct {
     on_context_menu: u32,
     on_key: u32,
     on_pointer_drag: u32,
+    on_gesture: u32,
     drag_type: usize,
     drag_payload: u64,
     drop_type: usize,
@@ -252,13 +254,19 @@ pub const ScrollState = struct {
     }
 
     pub fn wheel(self: *ScrollState, delta_x: f32, delta_y: f32) bool {
+        return self.scrollBy(wheelOffset(delta_x), wheelOffset(delta_y));
+    }
+
+    /// Moves the content offset by a raw amount, as a finger dragging it does: no wheel
+    /// direction applies. Returns whether the offset changed after clamping.
+    pub fn scrollBy(self: *ScrollState, delta_x: f32, delta_y: f32) bool {
         assert(std.math.isFinite(delta_x));
         assert(std.math.isFinite(delta_y));
         const before_x = self.offset_x;
         const before_y = self.offset_y;
         self.target = null;
-        if (self.maxX() > 0) self.offset_x += wheelOffset(delta_x);
-        if (self.maxY() > 0) self.offset_y += wheelOffset(delta_y);
+        if (self.maxX() > 0) self.offset_x += delta_x;
+        if (self.maxY() > 0) self.offset_y += delta_y;
         _ = self.clamp();
         return self.offset_x != before_x or self.offset_y != before_y;
     }
@@ -604,6 +612,8 @@ pub const Window = struct {
     scroll_drag: ElementId,
     capture: Capture,
     drag: Drag,
+    /// Fingers on a touch screen, the gesture they make, and a scroll box's fling.
+    touch: touch_mod.Tracker,
     pointer: ?struct { x: f32, y: f32 },
     phase: Phase,
     frame_in_flight: std.atomic.Value(bool),
@@ -837,6 +847,7 @@ pub fn reopen(self: *Window, kind: u8) void {
     self.scroll_drag = .root;
     self.capture = Capture.none;
     self.drag = Drag.idle;
+    self.touch.reset();
     self.pointer = null;
     self.quit_requested = false;
     self.close_window_requested = false;
@@ -1048,6 +1059,9 @@ fn initRuntimeStorage(self: *Window, gpa: std.mem.Allocator, options: *const Opt
     };
     errdefer gpa.free(self.job_inbox.entries);
     self.a11y_actions = .{};
+    try self.touch.initInPlace(gpa, limits.events.touch_count_max);
+    errdefer self.touch.deinit(gpa);
+
     self.dialog_handlers = try gpa.alloc(?handler_mod.Handler, limits.events.dialog_count_max);
     errdefer gpa.free(self.dialog_handlers);
     @memset(self.dialog_handlers, null);
@@ -1168,6 +1182,7 @@ fn deinitRuntimeStorage(self: *Window, gpa: std.mem.Allocator) void {
     self.retained.deinit(gpa);
     deinitWorkers(self, gpa);
     gpa.free(self.dialog_handlers);
+    self.touch.deinit(gpa);
     gpa.free(self.job_inbox.entries);
     self.completions.deinit(gpa);
     self.queue.deinit(gpa);

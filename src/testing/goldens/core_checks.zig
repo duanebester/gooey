@@ -8410,3 +8410,344 @@ test "a link span's accessibility press runs its on_click" {
     try postAction(app, &now, .press, a11yNodeId(&app.window, "bbbb bbbb"));
     try testing.expectEqual(@as(u32, 1), app.state.opened);
 }
+
+fn touchAt(app: anytype, now: *u64, comptime kind: std.meta.Tag(gooey.input.InputEvent), id: i32, x: f32, y: f32) void {
+    const touch: gooey.input.TouchEvent = .{
+        .position = .{ .x = x, .y = y },
+        .id = id,
+        .time_ns = now.* + 1,
+    };
+    app.window.queue.push(.{ .input = @unionInit(gooey.input.InputEvent, @tagName(kind), touch) });
+    now.* += 1;
+    app.tick(now.*);
+}
+
+test "a finger taps, drags, and cancels a capture as the left button would, without hover" {
+    // A tap clicks; a drag past the slop moves the capture and clicks nothing; a platform
+    // cancel mid-drag ends the capture as cancelled. Hover never applies under a finger.
+    const app = try testing.allocator.create(CaptureApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+
+    touchAt(app, &now, .touch_down, 7, 20, 20);
+    touchAt(app, &now, .touch_up, 7, 20, 20);
+    try app.state.expectPhases(&.{ .begin, .end });
+    try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
+    try testing.expectEqual(@as(u32, 0), app.window.hover_len);
+    try testing.expectEqual(@as(?@TypeOf(app.window.pointer.?), null), app.window.pointer);
+
+    touchAt(app, &now, .touch_down, 8, 20, 20);
+    touchAt(app, &now, .touch_moved, 8, 120, 20);
+    touchAt(app, &now, .touch_up, 8, 0, 0);
+    try app.state.expectPhases(&.{ .begin, .move, .end });
+    try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
+    try testing.expectEqual(@as(u32, 0), app.state.button_clicks);
+
+    touchAt(app, &now, .touch_down, 9, 20, 20);
+    touchAt(app, &now, .touch_moved, 9, 40, 20);
+    scrollMouse(app, &now, .touch_cancelled);
+    try app.state.expectPhases(&.{ .begin, .move, .cancel });
+    try testing.expectEqual(gooey.ElementId.root, app.window.capture.id);
+    try testing.expectEqual(internals.touch.Mode.idle, app.window.touch.mode);
+    touchAt(app, &now, .touch_up, 9, 40, 20);
+    try app.state.expectPhases(&.{});
+    try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
+    try testing.expectEqual(@as(u32, 0), app.window.hover_len);
+}
+
+test "a finger drags a drag source onto its drop target, and a cancel drops nothing" {
+    const app = try testing.allocator.create(DropProbeApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    touchAt(app, &now, .touch_down, 1, 20, 20);
+    touchAt(app, &now, .touch_moved, 1, 130, 20);
+    try testing.expect(app.window.drag.phase == .active);
+    touchAt(app, &now, .touch_up, 1, 130, 20);
+    try testing.expectEqual(@as(u32, 1), app.state.near_drops);
+    try testing.expectEqual(@as(?u32, 7), app.state.dropped);
+
+    touchAt(app, &now, .touch_down, 2, 20, 20);
+    touchAt(app, &now, .touch_moved, 2, 130, 20);
+    scrollMouse(app, &now, .touch_cancelled);
+    try testing.expect(app.window.drag.phase == .idle);
+    touchAt(app, &now, .touch_up, 2, 130, 20);
+    try testing.expectEqual(@as(u32, 1), app.state.near_drops);
+    try testing.expectEqual(@as(u32, 0), app.window.hover_len);
+}
+
+const GestureState = struct {
+    steps: [8]gooey.Effects.Gesture = undefined,
+    step_count: u32 = 0,
+    clicks: u32 = 0,
+    zoom: f32 = 1,
+    origin_x: f32 = 0,
+    origin_y: f32 = 0,
+
+    pub fn gesture(self: *GestureState, effects: *Effects) void {
+        const step = effects.gestureStep().?;
+        assert(self.step_count < self.steps.len);
+        self.steps[self.step_count] = step;
+        self.step_count += 1;
+        // Zoom about the focal point, as a canvas does, so the tests can check that the
+        // content under the fingers stays under them.
+        self.zoom *= step.scale;
+        const anchor_x = step.focal_x - step.pan_x;
+        const anchor_y = step.focal_y - step.pan_y;
+        self.origin_x = step.focal_x - (anchor_x - self.origin_x) * step.scale;
+        self.origin_y = step.focal_y - (anchor_y - self.origin_y) * step.scale;
+    }
+
+    pub fn click(self: *GestureState) void {
+        self.clicks += 1;
+    }
+};
+
+const GestureApp = gooey.App(GestureState, gestureRender, .{
+    .title = "Gesture",
+    .width = 400,
+    .height = 400,
+    .limits = .nano,
+});
+
+fn gestureRender(cx: *Cx) void {
+    cx.render(ui.box(.{ .style = .{ .direction = .row } }, .{
+        ui.box(.{
+            .key = .{ .name = "canvas" },
+            .style = .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 400 } },
+            .on_gesture = cx.on(GestureState.gesture, .{}),
+            .on_click = cx.on(GestureState.click, .{}),
+        }, .{}),
+        ui.box(.{
+            .key = .{ .name = "plain" },
+            .style = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 400 } },
+            .on_click = cx.on(GestureState.click, .{}),
+        }, .{}),
+    }));
+}
+
+test "two fingers pinch about their midpoint and keep the content under them" {
+    // Asymmetric fingers: a midpoint read from one finger, or a spread read from one
+    // axis, gives a different focal point or scale than the expected (70, 100) then
+    // (100, 140) and 2.
+    const app = try testing.allocator.create(GestureApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    touchAt(app, &now, .touch_down, 3, 40, 60);
+    touchAt(app, &now, .touch_down, 4, 100, 140);
+    // The point of content under the first focal point, in content coordinates.
+    const content_x = (70 - app.state.origin_x) / app.state.zoom;
+    const content_y = (100 - app.state.origin_y) / app.state.zoom;
+    touchAt(app, &now, .touch_moved, 4, 160, 220);
+    touchAt(app, &now, .touch_up, 4, 160, 220);
+    touchAt(app, &now, .touch_moved, 3, 10, 10);
+    touchAt(app, &now, .touch_up, 3, 10, 10);
+
+    const steps = app.state.steps[0..app.state.step_count];
+    try testing.expectEqual(@as(usize, 3), steps.len);
+    try testing.expectEqual(gooey.input.GesturePhase.begin, steps[0].phase);
+    try testing.expectEqual(@as(f32, 70), steps[0].focal_x);
+    try testing.expectEqual(@as(f32, 100), steps[0].focal_y);
+    try testing.expectEqual(@as(f32, 1), steps[0].scale);
+    try testing.expectEqual(gooey.input.GesturePhase.move, steps[1].phase);
+    try testing.expectEqual(@as(f32, 100), steps[1].focal_x);
+    try testing.expectEqual(@as(f32, 140), steps[1].focal_y);
+    try testing.expectApproxEqAbs(@as(f32, 2), steps[1].scale, 0.0001);
+    try testing.expectEqual(@as(f32, 30), steps[1].pan_x);
+    try testing.expectEqual(@as(f32, 40), steps[1].pan_y);
+    try testing.expectEqual(gooey.input.GesturePhase.end, steps[2].phase);
+    try testing.expectEqual(gooey.Effects.Gesture.Source.touch, steps[2].source);
+    // The content point under the old focal point is now under the new one.
+    try testing.expectApproxEqAbs(@as(f32, 100), content_x * app.state.zoom + app.state.origin_x, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 140), content_y * app.state.zoom + app.state.origin_y, 0.001);
+    // The first finger's press was cancelled by the second: nothing clicked.
+    try testing.expectEqual(@as(u32, 0), app.state.clicks);
+    try testing.expectEqual(internals.touch.Mode.idle, app.window.touch.mode);
+}
+
+test "a trackpad pinch goes to the box it began over until it ends; a smart zoom stands alone" {
+    const app = try testing.allocator.create(GestureApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const Phase = gooey.input.GesturePhase;
+    const pinch = struct {
+        fn at(phase: Phase, x: f64, scale: f64) gooey.input.InputEvent {
+            return .{ .gesture = .{
+                .kind = .zoom_pan,
+                .phase = phase,
+                .position = .{ .x = x, .y = 50 },
+                .scale = scale,
+                .pan = .{ .x = 0, .y = 0 },
+                .modifiers = .{},
+            } };
+        }
+    };
+    scrollMouse(app, &now, pinch.at(.begin, 50, 1));
+    // The pointer leaving the canvas mid-pinch keeps the pinch on the canvas.
+    scrollMouse(app, &now, pinch.at(.move, 350, 1.5));
+    scrollMouse(app, &now, pinch.at(.end, 350, 1));
+    try testing.expectEqual(@as(u32, 3), app.state.step_count);
+    try testing.expectEqual(@as(f32, 1.5), app.state.steps[1].scale);
+    try testing.expectEqual(@as(f32, 350), app.state.steps[1].focal_x);
+    try testing.expectEqual(gooey.Effects.Gesture.Source.trackpad, app.state.steps[1].source);
+    try testing.expectApproxEqAbs(@as(f32, 1.5), app.state.zoom, 0.0001);
+
+    // A pinch that begins over a box without `on_gesture` reaches nothing.
+    scrollMouse(app, &now, pinch.at(.begin, 350, 1));
+    scrollMouse(app, &now, pinch.at(.move, 50, 2));
+    scrollMouse(app, &now, pinch.at(.end, 50, 1));
+    try testing.expectEqual(@as(u32, 3), app.state.step_count);
+
+    var smart = pinch.at(.end, 50, 1);
+    smart.gesture.kind = .smart_zoom;
+    scrollMouse(app, &now, smart);
+    try testing.expectEqual(@as(u32, 4), app.state.step_count);
+    try testing.expectEqual(gooey.input.GestureKind.smart_zoom, app.state.steps[3].kind);
+}
+
+const FlingApp = gooey.App(struct {}, flingRender, .{
+    .title = "Fling",
+    .width = 300,
+    .height = 300,
+    .limits = gooey.ResourceLimits.small,
+});
+
+const fling_row_count: u32 = 100;
+
+fn flingRender(cx: *Cx) void {
+    var list: ui.Style = .{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 150 } };
+    list.scroll = .{};
+    cx.render(ui.box(.{ .key = .{ .name = "list" }, .style = list }, .{FlingRows{}}));
+}
+
+const FlingRows = struct {
+    pub fn render(_: FlingRows, cx: *Cx) void {
+        for (0..fling_row_count) |index| {
+            cx.render(ui.box(.{
+                .key = .{ .index = index },
+                .style = .{
+                    .width = .{ .fixed = 200 },
+                    .height = .{ .fixed = scroll_row_height },
+                },
+            }, .{}));
+        }
+    }
+};
+
+fn flingOffset(app: *FlingApp) f32 {
+    const id = gooey.ElementId.root.child(.{ .name = "list" });
+    return app.window.retained.find(internals.window.ScrollState, id).?.offset_y;
+}
+
+/// Drags the list up 20 points every 8 ms, 2500 points per second, from y 140.
+fn flingDrag(app: *FlingApp, now: *u64, id: i32, moves: u32) void {
+    touchAt(app, now, .touch_down, id, 100, 140);
+    for (0..moves) |index| {
+        now.* += 8 * std.time.ns_per_ms;
+        const y = 140 - 20 * @as(f32, @floatFromInt(index + 1));
+        touchAt(app, now, .touch_moved, id, 100, y);
+    }
+}
+
+test "a touch fling coasts on the frame deadline and reaches rest within its bound" {
+    const app = try testing.allocator.create(FlingApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    flingDrag(app, &now, 1, 5);
+    // The first move passes the slop and catches the content up to the finger.
+    try testing.expectEqual(@as(f32, 100), flingOffset(app));
+    touchAt(app, &now, .touch_up, 1, 100, 40);
+    const fling = &app.window.touch.fling;
+    try testing.expect(fling.active());
+    try testing.expectApproxEqRel(@as(f32, 2500), fling.velocity_y, 0.05);
+    const deadline = app.window.renderDeadlineNs().?;
+    try testing.expectEqual(now + internals.touch.fling_frame_ns, deadline);
+
+    var frames: u32 = 0;
+    var previous = flingOffset(app);
+    while (fling.active()) : (frames += 1) {
+        try testing.expect(frames < internals.touch.fling_frame_count_max);
+        now = app.window.renderDeadlineNs().?;
+        app.tick(now);
+        const offset = flingOffset(app);
+        try testing.expect(offset > previous);
+        previous = offset;
+    }
+    try testing.expect(app.window.renderDeadlineNs() == null);
+    // It coasts about v / k = 2500 / ln(1 / 0.135) ≈ 1248 points past the lift.
+    try testing.expectApproxEqRel(@as(f32, 100 + 1248), flingOffset(app), 0.06);
+}
+
+test "a touch fling is caught by the next finger, and a finger held still flings nothing" {
+    const app = try testing.allocator.create(FlingApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    flingDrag(app, &now, 1, 3);
+    touchAt(app, &now, .touch_up, 1, 100, 80);
+    try testing.expect(app.window.touch.fling.active());
+    now = app.window.renderDeadlineNs().?;
+    app.tick(now);
+    const caught = flingOffset(app);
+    touchAt(app, &now, .touch_down, 2, 100, 100);
+    try testing.expect(!app.window.touch.fling.active());
+    try testing.expectEqual(internals.touch.Mode.scroll, app.window.touch.mode);
+    touchAt(app, &now, .touch_up, 2, 100, 100);
+    try testing.expect(!app.window.touch.fling.active());
+    try testing.expectEqual(caught, flingOffset(app));
+
+    flingDrag(app, &now, 3, 3);
+    now += 200 * std.time.ns_per_ms;
+    touchAt(app, &now, .touch_up, 3, 100, 80);
+    try testing.expect(!app.window.touch.fling.active());
+}
+
+test "trackpad momentum scrolls as the OS sends it and never starts a fling of its own" {
+    const app = try testing.allocator.create(FlingApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const direction: f32 = if (internals.window.wheel_delta_inverted) -1 else 1;
+    const phases = [_]gooey.input.ScrollPhase{ .began, .changed, .ended, .momentum, .momentum, .momentum_ended };
+    for (phases) |phase| {
+        scrollMouse(app, &now, .{ .scroll = .{
+            .position = .{ .x = 100, .y = 75 },
+            .delta = .{ .x = 0, .y = 30 * direction },
+            .modifiers = .{},
+            .precise = true,
+            .phase = phase,
+        } });
+        try testing.expect(!app.window.touch.fling.active());
+    }
+    try testing.expectEqual(@as(f32, 30 * phases.len), flingOffset(app));
+    try testing.expect(app.window.renderDeadlineNs() == null);
+
+    // A wheel during a touch fling stops the fling where the wheel leaves it.
+    flingDrag(app, &now, 1, 3);
+    touchAt(app, &now, .touch_up, 1, 100, 80);
+    try testing.expect(app.window.touch.fling.active());
+    scrollMouse(app, &now, .{ .scroll = .{
+        .position = .{ .x = 100, .y = 75 },
+        .delta = .{ .x = 0, .y = 0 },
+        .modifiers = .{},
+    } });
+    try testing.expect(!app.window.touch.fling.active());
+}

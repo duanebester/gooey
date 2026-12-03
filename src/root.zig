@@ -129,6 +129,7 @@ pub const internals = struct {
     pub const actions = core.actions;
     pub const shader = core.shader;
     pub const menu = core.menu;
+    pub const touch = core.touch;
     pub const text_history = @import("core/text_history.zig");
     pub const debugger = core.debugger;
     pub const limits = @import("core/limits.zig");
