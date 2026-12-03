@@ -20,29 +20,40 @@
 //! Input. Touches reach core as `touch_*` events in points with ids from `TouchTable`;
 //! layout passes (rotation, size, scale, safe area) reach it as window events. iOS has one
 //! window: no window service is bound, so `effects.openWindow` fails fast in the core.
+//!
+//! Keyboard. The view stays first responder, so hardware keys always reach it as presses:
+//! each becomes `key_down` or `key_up`, and a key-down the keymap claims stops there, as
+//! on macOS. Other presses continue to UIKit's text system, which types them through
+//! `UIKeyInput.insertText:` as `text_input`, the same path as the software keyboard. After
+//! every tick the host shows the software keyboard while a text field owns the IME and
+//! hides it otherwise; the keyboard's overlap joins the safe area's bottom edge.
 
 const std = @import("std");
 const objc = @import("objc");
 const platform_mod = @import("platform.zig");
 const window_mod = @import("window.zig");
 const touch_mod = @import("touch.zig");
+const keyboard = @import("keyboard.zig");
 const uikit = @import("uikit.zig");
 const play = @import("play.zig");
 const metal_host = @import("../macos/metal_host.zig");
 const core_window = @import("../../core/window.zig");
 const core_tick = @import("../../core/tick.zig");
+const core_router = @import("../../core/router.zig");
 const element = @import("../../core/element.zig");
 const records = @import("../../core/records.zig");
 const input = @import("../../input/events.zig");
+const Keystroke = @import("../../input/keystroke.zig").Keystroke;
 
 const assert = std.debug.assert;
 
 const IosPlatform = platform_mod.IosPlatform;
 const PlatformWindow = window_mod.Window;
 
-/// UIKit reports at most a handful of touches per call; this bounds one enumeration.
-const touch_enumeration_count_max: u32 = 64;
-const touch_batch_count: u32 = 16;
+/// UIKit reports at most a handful of touches or presses per call; this bounds one
+/// enumeration of either set.
+const set_enumeration_count_max: u32 = 64;
+const set_batch_count: u32 = 16;
 
 pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io) !void {
     app.beginInit(backing);
@@ -142,6 +153,13 @@ pub const Host = struct {
     presented_count: std.atomic.Value(u64),
     touches: touch_mod.TouchTable,
     safe_area: element.Edges,
+    query: core_router.Query,
+    /// Modifier keys held, as last reported to core.
+    modifiers: input.Modifiers,
+    /// Hardware keys down, so text UIKit types for a key core already saw is not repeated.
+    held_keys: input.HeldKeys,
+    /// A text field owns the IME in the rendered frame, so the software keyboard shows.
+    keyboard_wanted: bool,
     quit_ignored_logged: bool,
     player: if (play.enabled) play.Player else void,
 
@@ -171,12 +189,21 @@ pub const Host = struct {
         self.presented_count = .init(0);
         self.touches = .init(options.touch_count_max);
         self.safe_area = .zero;
+        self.query = .{ .window = options.core };
+        self.modifiers = .{};
+        self.held_keys = .empty;
+        self.keyboard_wanted = false;
         self.quit_ignored_logged = false;
         if (play.enabled) self.player.initInPlace(playSink(self));
         self.bindCore();
         errdefer self.unbindCore();
         const CADisplayLink = objc.getClass("CADisplayLink") orelse return error.ClassNotFound;
         try self.render.start(CADisplayLink, "GooeyIOSTickTarget", self, displayLinkTick);
+        // First responder receives hardware keys from launch; with no text field focused
+        // its input view is the empty one, so no keyboard shows.
+        if (!self.window.view.msgSend(bool, "becomeFirstResponder", .{})) {
+            std.log.warn("iOS host: the view refused first responder; keys will not arrive", .{});
+        }
         assert(self.render.running());
     }
 
@@ -193,7 +220,16 @@ pub const Host = struct {
             .height = @floatCast(self.window.size.height),
             .scale_factor = @floatCast(self.window.scale_factor),
         });
-        IosPlatform.bindView(.{ .context = self, .touches = onTouches, .layout = onLayout });
+        IosPlatform.bindView(.{
+            .context = self,
+            .touches = onTouches,
+            .presses = onPresses,
+            .insert_text = onInsertText,
+            .delete_backward = onDeleteBackward,
+            .input_view = onInputView,
+            .keyboard_frame = onKeyboardFrame,
+            .layout = onLayout,
+        });
         assert(self.core.presenter != null);
     }
 
@@ -314,6 +350,70 @@ pub const Host = struct {
         assert(self.touches.count == 0);
     }
 
+    /// A key goes down or up. Returns whether core's keymap claims a key-down; a claimed
+    /// key stops at Gooey and an unclaimed one continues to UIKit's text system.
+    pub fn pressKey(self: *Host, down: bool, event: input.KeyEvent) bool {
+        if (event.key != .unknown) {
+            self.held_keys.setValue(@backingInt(event.key), down);
+        }
+        self.core.queue.push(.{ .input = if (down)
+            .{ .key_down = event }
+        else
+            .{ .key_up = event } });
+        self.scheduleTick();
+        if (!down) return false;
+        assert(self.core.phase == .idle);
+        return self.query.keymapClaims(event);
+    }
+
+    /// A modifier key changed the held modifiers; core hears of the new set only.
+    fn setModifiers(self: *Host, modifiers: input.Modifiers) void {
+        assert(modifiers._pad == 0);
+        if (std.meta.eql(modifiers, self.modifiers)) return;
+        self.modifiers = modifiers;
+        self.core.queue.push(.{ .input = .{ .modifiers_changed = modifiers } });
+        self.scheduleTick();
+    }
+
+    /// Committed text from `UIKeyInput`, typed on the software keyboard or by a hardware
+    /// key the keymap left unclaimed. Return and tab arrive as keys instead.
+    pub fn insertText(self: *Host, text: []const u8) void {
+        assert(text.len > 0);
+        if (keyboard.controlKey(text)) |code| {
+            self.tapKey(code);
+            return;
+        }
+        self.core.queue.push(.{ .input = .{ .text_input = .{ .text = text } } });
+        self.scheduleTick();
+    }
+
+    /// A key the software keyboard reports as text or `deleteBackward`. When the hardware
+    /// key is down, its press already reached core, so the echo is dropped.
+    pub fn tapKey(self: *Host, code: input.KeyCode) void {
+        assert(code != .unknown);
+        if (self.held_keys.isSet(@backingInt(code))) return;
+        const event: input.KeyEvent = .{
+            .key = code,
+            .modifiers = self.modifiers,
+            .characters = null,
+            .characters_ignoring_modifiers = null,
+            .is_repeat = false,
+        };
+        _ = self.pressKey(true, event);
+        _ = self.pressKey(false, event);
+        assert(!self.held_keys.isSet(@backingInt(code)));
+    }
+
+    /// Shows the software keyboard while a text field owns the IME in the rendered frame,
+    /// and hides it otherwise, by swapping the view's input view; it stays first responder.
+    fn syncKeyboard(self: *Host) void {
+        const wanted = self.query.imeOwner() != null;
+        if (wanted == self.keyboard_wanted) return;
+        self.keyboard_wanted = wanted;
+        assert(self.window.view.value != null);
+        self.window.view.msgSend(void, "reloadInputViews", .{});
+    }
+
     /// iOS apps do not end themselves: the system terminates them. A quit request is
     /// reported once and otherwise has no effect.
     fn ignoreQuit(self: *Host) void {
@@ -333,6 +433,29 @@ fn onLayout(context: *anyopaque) void {
     host.applyLayout(host.window.readLayout());
 }
 
+/// Calls `visitor.visit(item)` for each object of `set`, an NSSet, without allocating.
+/// Returns how many objects it visited.
+fn forEachInSet(set: objc.Object, visitor: anytype) u32 {
+    assert(set.value != null);
+    var state = std.mem.zeroes(uikit.NSFastEnumerationState);
+    var batch: [set_batch_count]objc.c.id = @splat(null);
+    var seen: u32 = 0;
+    while (seen < set_enumeration_count_max) {
+        const count = set.msgSend(c_ulong, "countByEnumeratingWithState:objects:count:", .{
+            &state,
+            &batch,
+            @as(c_ulong, set_batch_count),
+        });
+        if (count == 0) return seen;
+        assert(count <= set_batch_count);
+        for (state.items_ptr.?[0..count]) |item| visitor.visit(item);
+        seen += @intCast(count);
+    }
+    std.debug.panic("iOS host: a UIKit set held more than {d} objects", .{
+        set_enumeration_count_max,
+    });
+}
+
 fn onTouches(context: *anyopaque, phase: platform_mod.TouchPhase, touches: objc.Object) void {
     const host: *Host = @ptrCast(@alignCast(context));
     assert(touches.value != null);
@@ -340,23 +463,18 @@ fn onTouches(context: *anyopaque, phase: platform_mod.TouchPhase, touches: objc.
         host.cancelTouches();
         return;
     }
-    var state = std.mem.zeroes(uikit.NSFastEnumerationState);
-    var batch: [touch_batch_count]objc.c.id = @splat(null);
-    var seen: u32 = 0;
-    while (seen < touch_enumeration_count_max) {
-        const count = touches.msgSend(c_ulong, "countByEnumeratingWithState:objects:count:", .{
-            &state,
-            &batch,
-            @as(c_ulong, touch_batch_count),
-        });
-        if (count == 0) break;
-        assert(count <= touch_batch_count);
-        for (state.items_ptr.?[0..count]) |item| forwardTouch(host, phase, item);
-        seen += @intCast(count);
-    } else std.debug.panic("iOS host: a touch set held more than {d} touches", .{
-        touch_enumeration_count_max,
-    });
+    var visitor: TouchVisitor = .{ .host = host, .phase = phase };
+    _ = forEachInSet(touches, &visitor);
 }
+
+const TouchVisitor = struct {
+    host: *Host,
+    phase: platform_mod.TouchPhase,
+
+    fn visit(self: *const TouchVisitor, item: objc.c.id) void {
+        forwardTouch(self.host, self.phase, item);
+    }
+};
 
 fn forwardTouch(host: *Host, phase: platform_mod.TouchPhase, item: objc.c.id) void {
     assert(item != null);
@@ -372,6 +490,77 @@ fn forwardTouch(host: *Host, phase: platform_mod.TouchPhase, item: objc.c.id) vo
     });
 }
 
+/// Gooey consumes a press set only when every press in it is a key the keymap claimed;
+/// anything else goes on to UIKit, whose text system types it through `insertText:`.
+fn onPresses(context: *anyopaque, phase: platform_mod.PressPhase, presses: objc.Object) bool {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(presses.value != null);
+    var visitor: PressVisitor = .{ .host = host, .phase = phase, .consumed = true };
+    const count = forEachInSet(presses, &visitor);
+    return count > 0 and visitor.consumed;
+}
+
+const PressVisitor = struct {
+    host: *Host,
+    phase: platform_mod.PressPhase,
+    consumed: bool,
+
+    fn visit(self: *PressVisitor, item: objc.c.id) void {
+        if (!forwardPress(self.host, self.phase, item)) self.consumed = false;
+    }
+};
+
+/// Delivers one `UIPress`. Returns whether core's keymap claimed it.
+fn forwardPress(host: *Host, phase: platform_mod.PressPhase, item: objc.c.id) bool {
+    assert(item != null);
+    // Presses without a key come from remotes and game controllers.
+    const ui_key = objc.Object.fromId(item).msgSend(objc.Object, "key", .{});
+    if (ui_key.value == null) return false;
+    const usage = std.math.cast(u16, ui_key.msgSend(c_long, "keyCode", .{})) orelse
+        std.math.maxInt(u16);
+    const flags: u64 = @bitCast(@as(i64, ui_key.msgSend(c_long, "modifierFlags", .{})));
+    const down = phase == .began;
+    if (keyboard.usageKind(usage) == .modifier) {
+        host.setModifiers(keyboard.applyModifierKey(keyboard.modifiers(flags), usage, down));
+        return false;
+    }
+    return host.pressKey(down, .{
+        .key = keyboard.keyCode(usage),
+        .modifiers = keyboard.modifiers(flags),
+        .characters = uikit.utf8(ui_key.msgSend(objc.c.id, "characters", .{})),
+        .characters_ignoring_modifiers = uikit.utf8(
+            ui_key.msgSend(objc.c.id, "charactersIgnoringModifiers", .{}),
+        ),
+        // UIKit repeats a held key as text, not as presses.
+        .is_repeat = false,
+    });
+}
+
+fn onInsertText(context: *anyopaque, text: []const u8) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    host.insertText(text);
+}
+
+fn onDeleteBackward(context: *anyopaque) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    host.tapKey(.delete);
+}
+
+/// Null shows the software keyboard; the empty view keeps it hidden.
+fn onInputView(context: *anyopaque) objc.c.id {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(host.window.no_keyboard_view.value != null);
+    return if (host.keyboard_wanted) null else host.window.no_keyboard_view.value;
+}
+
+/// The keyboard is moving: its overlap joins the safe area's bottom edge on this layout.
+fn onKeyboardFrame(context: *anyopaque, frame: uikit.CGRect) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(frame.size.width >= 0);
+    host.window.keyboard_frame = frame;
+    host.applyLayout(host.window.readLayout());
+}
+
 fn mainTick(context: ?*anyopaque) callconv(.c) void {
     const host: *Host = @ptrCast(@alignCast(context.?));
     host.tick_scheduled.store(false, .release);
@@ -380,6 +569,7 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
     assert(host.core.phase == .idle);
     host.render_deadline_ns.store(host.core.render_deadline_ns, .release);
     if (host.core.quit_requested) host.ignoreQuit();
+    host.syncKeyboard();
     const in_flight = host.core.frame_in_flight.load(.acquire);
     const pending = host.core.render_requested or host.core.queue.count > 0;
     if (pending and !in_flight) host.scheduleTick();
@@ -418,7 +608,34 @@ fn draw(
 }
 
 fn playSink(host: *Host) play.Sink {
-    return .{ .context = host, .touch = playTouch, .rotate = playRotate };
+    return .{
+        .context = host,
+        .touch = playTouch,
+        .rotate = playRotate,
+        .text = playText,
+        .key = playKey,
+    };
+}
+
+fn playText(context: *anyopaque, text: []const u8) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    host.insertText(text);
+}
+
+/// A replayed key reaches core as a UIPress's would. Unlike a real press, an unclaimed
+/// replayed key types nothing: scripts type text with `type`.
+fn playKey(context: *anyopaque, down: bool, keystroke: Keystroke) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(keystroke.key != .unknown);
+    host.setModifiers(keystroke.modifiers);
+    _ = host.pressKey(down, .{
+        .key = keystroke.key,
+        .modifiers = keystroke.modifiers,
+        .characters = null,
+        .characters_ignoring_modifiers = null,
+        .is_repeat = false,
+    });
+    if (!down) host.setModifiers(.{});
 }
 
 fn playTouch(

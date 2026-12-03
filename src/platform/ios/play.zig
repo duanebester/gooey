@@ -10,6 +10,9 @@
 //!     drag X0 Y0 X1 Y1 MS         one finger moves in a line, then lifts
 //!     pinch CX CY D0 D1 MS        two fingers spread from distance D0 to D1 about CX,CY
 //!     rotate portrait|landscape   ask the scene to rotate
+//!     type TEXT                   commit TEXT, up to five words, as the software keyboard
+//!     key KEYSTROKE               press and release a hardware key, such as `cmd-a` or
+//!                                 `backspace`, through the same path as a UIPress
 //!
 //! Resource sketch: the script expands once, during initialization, into at most
 //! `event_count_max` timed events held in the host; playback claims nothing and runs one
@@ -18,6 +21,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_mod = @import("platform.zig");
+const Keystroke = @import("../../input/keystroke.zig").Keystroke;
 const metal_host = @import("../macos/metal_host.zig");
 
 const assert = std.debug.assert;
@@ -42,9 +46,12 @@ pub const Sink = struct {
         y: f64,
     ) void,
     rotate: *const fn (context: *anyopaque, landscape: bool) void,
+    /// `text` lives in the process environment, so it outlives playback.
+    text: *const fn (context: *anyopaque, text: []const u8) void,
+    key: *const fn (context: *anyopaque, down: bool, keystroke: Keystroke) void,
 };
 
-const Kind = enum { down, move, up, rotate_portrait, rotate_landscape };
+const Kind = enum { down, move, up, rotate_portrait, rotate_landscape, text, key_down, key_up };
 
 const Event = struct {
     /// Wait before this event, after the previous one.
@@ -54,6 +61,10 @@ const Event = struct {
     key: usize,
     x: f64,
     y: f64,
+    /// The committed text of a `.text` event; empty otherwise.
+    text: []const u8 = "",
+    /// The key of a `.key_down` or `.key_up` event.
+    keystroke: Keystroke = .{ .key = .unknown, .modifiers = .{} },
 };
 
 pub const Player = struct {
@@ -105,6 +116,9 @@ pub const Player = struct {
             .up => sink.touch(sink.context, .ended, event.key, event.x, event.y),
             .rotate_portrait => sink.rotate(sink.context, false),
             .rotate_landscape => sink.rotate(sink.context, true),
+            .text => sink.text(sink.context, event.text),
+            .key_down => sink.key(sink.context, true, event.keystroke),
+            .key_up => sink.key(sink.context, false, event.keystroke),
         }
         if (self.next < self.count) {
             self.scheduleNext();
@@ -152,6 +166,17 @@ pub const Player = struct {
             const landscape = std.mem.eql(u8, args[0], "landscape");
             if (!landscape and !std.mem.eql(u8, args[0], "portrait")) return error.Orientation;
             try self.push(if (landscape) .rotate_landscape else .rotate_portrait, 0, 0, 0, 0);
+        } else if (std.mem.eql(u8, name, "type")) {
+            if (args.len == 0) return error.ArgumentCount;
+            try self.push(.text, 0, 0, 0, 0);
+            self.events[self.count - 1].text = joined(args);
+        } else if (std.mem.eql(u8, name, "key")) {
+            if (args.len != 1) return error.ArgumentCount;
+            const keystroke = Keystroke.parse(args[0]) orelse return error.UnknownKey;
+            try self.push(.key_down, 0, 0, 0, 0);
+            self.events[self.count - 1].keystroke = keystroke;
+            try self.push(.key_up, 0, 0, 0, tap_hold_ms);
+            self.events[self.count - 1].keystroke = keystroke;
         } else {
             return error.UnknownCommand;
         }
@@ -199,6 +224,17 @@ pub const Player = struct {
         self.count += 1;
     }
 };
+
+/// The script text from the first word through the last, spaces included. The words are
+/// slices of one script, so the span between them is the original text.
+fn joined(words: []const []const u8) []const u8 {
+    assert(words.len > 0);
+    const first = words[0];
+    const last = words[words.len - 1];
+    assert(@intFromPtr(last.ptr) >= @intFromPtr(first.ptr));
+    const len = @intFromPtr(last.ptr) + last.len - @intFromPtr(first.ptr);
+    return first.ptr[0..len];
+}
 
 fn motionSteps(duration_ms: f64) u32 {
     const steps: u32 = @intFromFloat(@max(duration_ms, 0) / motion_step_ms);

@@ -81,9 +81,10 @@ pub const Cx = opaque {
         return inset;
     }
 
-    /// The window edges system UI covers, such as iOS's status bar and home indicator.
-    /// Zero on desktop. Add it to the root box's padding to keep content clear while the
-    /// root's background still fills the window under the bars.
+    /// The window edges system UI covers, such as iOS's status bar, home indicator, and
+    /// software keyboard while it shows. Zero on desktop. Add it to the root box's padding
+    /// to keep content clear while the root's background still fills the window under the
+    /// bars.
     pub fn safeArea(self: *const Cx) element.Edges {
         const inset = windowOf(self).safe_area;
         assert(inset.top >= 0);

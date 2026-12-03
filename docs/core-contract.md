@@ -1901,6 +1901,24 @@ wrappers for list iteration.
       core to tell the root box from the rest; and padding that reads zero off iOS keeps
       one layout for every platform with no configuration.
 
+34. **Keyboard insets and Apple shortcuts on iOS (2026-12-03, pending approval by Duane).**
+    No event or signature changes; two meanings widen.
+    - **The software keyboard is part of the safe area.** While the docked keyboard
+      shows, `WindowEvent.safe_area.bottom` and `cx.safeArea().bottom` are the larger of
+      the home-indicator inset and the keyboard's overlap with the window, in points; when
+      it hides they return to the home indicator alone. A floating or undocked iPad
+      keyboard covers no strip of the bottom edge and adds nothing. Chosen over a separate
+      `Cx.keyboardInset()` because: every app that already pads with `cx.safeArea()`
+      keeps its focused field and bottom bar clear of the keyboard with no change; the
+      keyboard covers the home indicator, so adding the two would double the gap and apps
+      would have to take the maximum themselves; and UIKit's own `keyboardLayoutGuide`
+      makes the same merge. The cost: an app cannot tell the keyboard from the home
+      indicator. If one needs that (say, to hide a tab bar while typing), a separate
+      reading can be added beside `safeArea()` without changing it.
+    - **iOS uses the Mac keymap convention.** `keymap.native` is `.mac` on every Apple
+      platform, so hardware keyboards on iPhone and iPad get Command shortcuts (Cmd-A,
+      Cmd-Z), as UIKit apps do, instead of the PC set's Control.
+
 ## Open questions
 
 None.

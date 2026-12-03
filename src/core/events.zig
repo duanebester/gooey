@@ -13,7 +13,9 @@ pub const WindowEvent = union(enum) {
     resized: struct { width: f32, height: f32, scale_factor: f32 },
     title_bar: TitleBar.Inset,
     /// The window's edges that system UI covers, in points: the status bar, Dynamic Island,
-    /// home indicator, and landscape camera sides on iOS. Zero where nothing covers it.
+    /// home indicator, landscape camera sides, and docked software keyboard on iOS (the
+    /// bottom edge is the larger of the keyboard and home indicator). Zero where nothing
+    /// covers it.
     safe_area: Edges,
     close_requested,
 };

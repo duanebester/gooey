@@ -31,6 +31,11 @@ pub const Window = struct {
     size: geometry.Size(f64),
     /// Pixels per point of the scene's screen.
     scale_factor: f64,
+    /// Where the software keyboard is going, in screen coordinates; empty while hidden.
+    keyboard_frame: uikit.CGRect,
+    /// A zero-size view the metal view offers as its input view while no text field has
+    /// focus, so it stays first responder for hardware keys without showing the keyboard.
+    no_keyboard_view: objc.Object,
 
     pub const Options = struct {
         limits: limits_mod.ResourceLimits,
@@ -98,6 +103,14 @@ pub const Window = struct {
         window.msgSend(void, "setRootViewController:", .{controller.value});
         controller.release();
 
+        const UIView = objc.getClass("UIView") orelse return error.ClassNotFound;
+        const no_keyboard_view = UIView.msgSend(objc.Object, "alloc", .{})
+            .msgSend(objc.Object, "initWithFrame:", .{std.mem.zeroes(uikit.CGRect)});
+        if (no_keyboard_view.value == null) return error.ViewCreationFailed;
+        platform.observeKeyboard(view);
+
+        self.no_keyboard_view = no_keyboard_view;
+        self.keyboard_frame = std.mem.zeroes(uikit.CGRect);
         self.ui_window = window;
         self.view = view;
         self.metal_layer = view.msgSend(objc.Object, "layer", .{});
@@ -127,7 +140,8 @@ pub const Window = struct {
         return view;
     }
 
-    /// The view's size in points, its screen's scale, and the edges system UI covers.
+    /// The view's size in points, its screen's scale, and the edges system UI covers. The
+    /// bottom edge includes the software keyboard while it shows (contract decision 33).
     pub const Layout = struct {
         size: geometry.Size(f64),
         scale_factor: f64,
@@ -142,6 +156,8 @@ pub const Window = struct {
         const insets = self.view.msgSend(uikit.UIEdgeInsets, "safeAreaInsets", .{});
         assert(insets.top >= 0);
         assert(insets.bottom >= 0);
+        // The keyboard covers the home indicator, so the larger of the two is the inset.
+        const bottom = @max(insets.bottom, self.keyboardOverlap(bounds));
         return .{
             .size = geometry.Size(f64).init(bounds.size.width, bounds.size.height),
             // A view not yet in a window reports scale 0; keep the screen's until it is.
@@ -149,10 +165,35 @@ pub const Window = struct {
             .safe_area = .{
                 .top = @floatCast(insets.top),
                 .right = @floatCast(insets.right),
-                .bottom = @floatCast(insets.bottom),
+                .bottom = @floatCast(bottom),
                 .left = @floatCast(insets.left),
             },
         };
+    }
+
+    /// How far the keyboard reaches up from the view's bottom edge, in points. The frame is
+    /// kept in screen coordinates and converted here, so a rotation that moves the view
+    /// under a keyboard already shown reads the right overlap.
+    fn keyboardOverlap(self: *const Window, bounds: uikit.CGRect) f64 {
+        assert(bounds.size.height >= 0);
+        const frame = self.keyboard_frame;
+        if (frame.size.width < 1 or frame.size.height < 1) return 0;
+        const scene = self.ui_window.msgSend(objc.Object, "windowScene", .{});
+        if (scene.value == null) return 0;
+        const screen = scene.msgSend(objc.Object, "screen", .{});
+        const space = screen.msgSend(objc.Object, "coordinateSpace", .{});
+        assert(space.value != null);
+        const local = self.view.msgSend(uikit.CGRect, "convertRect:fromCoordinateSpace:", .{
+            frame,
+            space.value,
+        });
+        const bounds_bottom = bounds.origin.y + bounds.size.height;
+        const overlap = std.math.clamp(bounds_bottom - local.origin.y, 0, bounds.size.height);
+        // A floating or undocked iPad keyboard ends above the bottom edge and covers no
+        // strip of it; it overlays content instead of insetting it.
+        const docked = local.origin.y + local.size.height >= bounds_bottom - 1;
+        assert(overlap >= 0);
+        return if (docked) overlap else 0;
     }
 
     /// Adopts a new size and scale from `readLayout`; the drawable follows on the next
@@ -195,6 +236,9 @@ pub const Window = struct {
 
     fn releaseViews(self: *Window) void {
         assert(self.ui_window.value != null);
+        platform.unobserveKeyboard(self.view);
+        self.no_keyboard_view.release();
+        self.no_keyboard_view = .{ .value = null };
         self.ui_window.msgSend(void, "setHidden:", .{true});
         self.view.release();
         self.ui_window.release();

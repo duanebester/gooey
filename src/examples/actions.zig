@@ -57,7 +57,7 @@ pub const State = struct {
 
 pub const Modifier = enum { cmd, ctrl };
 
-pub const modifier_native: Modifier = if (builtin.os.tag == .macos) .cmd else .ctrl;
+pub const modifier_native: Modifier = if (builtin.os.tag.isDarwin()) .cmd else .ctrl;
 
 pub const App = AppWith(modifier_native);
 
