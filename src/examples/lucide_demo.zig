@@ -68,7 +68,7 @@ pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
         .width = .{ .grow = 1 },
         .height = .{ .grow = 1 },
-        .padding = .all(24),
+        .padding = cx.safeArea().plus(.all(24)),
         .gap = 12,
         .background = .{ .rgba = background },
     } }, .{

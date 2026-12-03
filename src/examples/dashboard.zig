@@ -146,7 +146,8 @@ pub fn render(cx: *Cx) void {
         .style = .{
             .width = .{ .grow = 1 },
             .height = .{ .grow = 1 },
-            .padding = .all(24),
+            // The background fills the window; content keeps clear of system bars.
+            .padding = cx.safeArea().plus(.all(24)),
             .gap = 20,
             .background = .{ .rgba = state.background() },
         },
@@ -174,11 +175,16 @@ const Header = struct {
                     .color = .{ .rgba = state.mutedText() },
                 }),
             }),
-            ui.box(.{ .style = .{
-                .padding = .symmetric(12, 6),
-                .corner_radius = .all(6),
-                .background = .{ .rgba = state.card() },
-            } }, .{
+            // Clickable too, so a touch screen without a keyboard can toggle the theme.
+            ui.box(.{
+                .key = .{ .name = "theme-toggle" },
+                .on_click = cx.on(State.toggleTheme, .{}),
+                .style = .{
+                    .padding = .symmetric(12, 6),
+                    .corner_radius = .all(6),
+                    .background = .{ .rgba = state.card() },
+                },
+            }, .{
                 ui.text("[T] Toggle theme", .{
                     .size = 11,
                     .color = .{ .rgba = state.mutedText() },

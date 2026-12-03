@@ -73,6 +73,7 @@ pub fn render(cx: *Cx) void {
         .direction = .row,
         .width = .{ .grow = 1 },
         .height = .{ .grow = 1 },
+        .padding = cx.safeArea(),
     } }, .{
         ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 }, .gap = 4 } }, .{
             ui.text(readout, .{ .size = 15, .color = .text }),
