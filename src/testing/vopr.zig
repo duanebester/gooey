@@ -558,8 +558,16 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         dialogs: Dialogs,
         answer_bytes: [App.limits.events.dialog_path_bytes_max]u8,
         ring_answer_count: u32,
+        /// Whether this swarm presses the left button with a finger: its presses, drags,
+        /// and releases arrive as touch events, which the model must predict exactly as
+        /// it predicts the mouse. Only a model that declares `touch_as_pointer` gets it.
+        left_touch: bool,
+        /// The finger standing in for the held left button, if one is down.
+        finger: ?i32,
+        finger_count: u32,
 
         const Self = @This();
+        const touch_as_pointer = @hasDecl(Model, "touch_as_pointer") and Model.touch_as_pointer;
         const Dialogs = vopr_dialogs.Dialogs(App.limits.events);
         const lists_dialog = std.mem.indexOfScalar(ActionKind, Model.action_kinds, .dialog) != null;
         const lists_image = std.mem.indexOfScalar(ActionKind, Model.action_kinds, .image) != null;
@@ -683,6 +691,9 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             self.dump_hasher = .init(0);
             self.text_bytes = @splat(0);
             self.swarm = .generate(smith, Model.action_kinds);
+            self.left_touch = chooseLeftTouch(smith);
+            self.finger = null;
+            self.finger_count = 0;
             self.action_count = 0;
             self.gesture = .idle;
             self.held = .none;
@@ -742,7 +753,11 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                         .scale_factor = size.scale_factor,
                     } } });
                 },
-                .cancel => |cancel| self.deliver(cancelEvent(cancel)),
+                .cancel => |cancel| {
+                    // A focus loss that cancels the pointer cancels the touches too.
+                    if (cancel.kind == .focus_lost_with_pointer) self.finger = null;
+                    self.deliver(cancelEvent(cancel));
+                },
                 .image => |decode| self.performImage(&decode),
                 .dialog => |answer| self.performDialog(&answer),
                 .job => |turn| if (!lists_job) unreachable else self.performJob(&turn),
@@ -758,6 +773,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         pub fn generate(self: *Self, smith: *Smith) Action {
             if (self.action_count > 0 and self.action_count % swarm_epoch_step_count == 0) {
                 self.swarm = .generate(smith, Model.action_kinds);
+                self.left_touch = chooseLeftTouch(smith);
             }
             self.action_count += 1;
             const kind = self.swarm.chooseKind(smith);
@@ -1102,7 +1118,55 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         fn deliver(self: *Self, event: input.InputEvent) void {
             assert(self.window().phase == .idle);
             assert(self.window().queue.room() > 0);
-            self.driver.deliver(event);
+            self.driver.deliver(self.asFinger(event));
+        }
+
+        fn chooseLeftTouch(smith: *Smith) bool {
+            if (!touch_as_pointer) return false;
+            return choose(smith, 2, "left touch") == 0;
+        }
+
+        /// The touch event a finger sends in place of a left-button event, one for one.
+        /// A finger that is down keeps sending touch events after the swarm changes, until
+        /// it lifts or is cancelled, as a real finger would.
+        fn asFinger(self: *Self, event: input.InputEvent) input.InputEvent {
+            if (!touch_as_pointer) return event;
+            const time_ns = self.driver.now_ns;
+            switch (event) {
+                .mouse_down => |mouse| if (mouse.button == .left and self.left_touch) {
+                    assert(self.finger == null);
+                    self.finger_count += 1;
+                    const id: i32 = @intCast(self.finger_count % std.math.maxInt(i32));
+                    self.finger = id;
+                    return .{ .touch_down = fingerAt(id, mouse.position, time_ns) };
+                },
+                // Only the left button's drags become the finger's moves, so the queue
+                // folds them as it folds that button's drags; a hover move stays a mouse
+                // move, as a mouse beside the finger would send.
+                .mouse_dragged => |mouse| if (mouse.button == .left) {
+                    if (self.finger) |id| {
+                        return .{ .touch_moved = fingerAt(id, mouse.position, time_ns) };
+                    }
+                },
+                .mouse_up => |mouse| if (mouse.button == .left) {
+                    if (self.finger) |id| {
+                        self.finger = null;
+                        return .{ .touch_up = fingerAt(id, mouse.position, time_ns) };
+                    }
+                },
+                .pointer_cancelled => if (self.finger != null) {
+                    self.finger = null;
+                    return .touch_cancelled;
+                },
+                else => {},
+            }
+            return event;
+        }
+
+        fn fingerAt(id: i32, position: anytype, time_ns: u64) input.TouchEvent {
+            assert(std.math.isFinite(position.x));
+            assert(std.math.isFinite(position.y));
+            return .{ .position = position, .id = id, .time_ns = time_ns };
         }
 
         fn queueHasRoom(self: *Self, event_count: u32, text_bytes: u32) bool {

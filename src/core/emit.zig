@@ -867,6 +867,7 @@ fn emitHit(window: *Window, node: *const Node, bounds: Rect, place: HitPlace) u3
         node.key_context != 0 or node.actions_len > 0 or node.scroll != null or
         node.cursor != null);
     if (node.on_pointer_drag != index_none) assert(node.id.isKeyed());
+    if (node.on_gesture != index_none) assert(node.id.isKeyed());
     if (node.drag_type != 0) assert(node.id.isKeyed());
     if (node.drop_type != 0) assert(node.id.isKeyed());
     if (node.drop_type != 0) assert(node.on_drop != index_none);
@@ -885,6 +886,7 @@ fn emitHit(window: *Window, node: *const Node, bounds: Rect, place: HitPlace) u3
         .on_context_menu = node.on_context_menu,
         .on_key = node.on_key,
         .on_pointer_drag = node.on_pointer_drag,
+        .on_gesture = node.on_gesture,
         .drag_type = node.drag_type,
         .drag_payload = node.drag_payload,
         .drop_type = node.drop_type,
@@ -1245,6 +1247,7 @@ fn recordLink(
         .on_context_menu = index_none,
         .on_key = index_none,
         .on_pointer_drag = index_none,
+        .on_gesture = index_none,
         .drag_type = 0,
         .drag_payload = 0,
         .drop_type = 0,

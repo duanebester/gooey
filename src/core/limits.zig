@@ -379,6 +379,15 @@ pub const ResourceLimits = struct {
                 .bound = input_burst_count_max,
             };
         }
+        if (self.events.touch_count_max < touch_count_gesture_min) {
+            return .{
+                .budget = .events,
+                .field = "touch_count_max",
+                .rule = .below_relationship,
+                .value = self.events.touch_count_max,
+                .bound = touch_count_gesture_min,
+            };
+        }
         return null;
     }
 
@@ -1144,6 +1153,18 @@ pub const RetainedLimits = struct {
 
 pub const input_burst_count_max: u32 = 256;
 
+/// The framework ceiling on tracked touches: more than any touch screen reports (iPad
+/// reports at most 11 fingers).
+pub const touch_count_ceiling: u32 = 16;
+
+/// Pinch and two-finger pan need two tracked touches, so no budget may track fewer.
+pub const touch_count_gesture_min: u32 = 2;
+
+comptime {
+    assert(touch_count_gesture_min <= touch_count_ceiling);
+    assert(touch_count_ceiling <= std.math.maxInt(u8));
+}
+
 pub const EventLimits = struct {
     queue_count_max: u32,
     completion_count_max: u32,
@@ -1155,6 +1176,9 @@ pub const EventLimits = struct {
     job_input_bytes_max: u32,
     job_result_count_max: u32,
     job_result_bytes_max: u32,
+    /// Fingers tracked at once on a touch screen. A touch past it is a capacity
+    /// error that stops the app, as every exhausted pool does.
+    touch_count_max: u32,
 
     pub const nano: EventLimits = .{
         .queue_count_max = 256,
@@ -1167,6 +1191,7 @@ pub const EventLimits = struct {
         .job_input_bytes_max = 256,
         .job_result_count_max = 8,
         .job_result_bytes_max = 1 * 1024,
+        .touch_count_max = 2,
     };
     pub const small: EventLimits = .{
         .queue_count_max = 256,
@@ -1179,6 +1204,7 @@ pub const EventLimits = struct {
         .job_input_bytes_max = 1 * 1024,
         .job_result_count_max = 16,
         .job_result_bytes_max = 2 * 1024,
+        .touch_count_max = 5,
     };
     pub const standard: EventLimits = .{
         .queue_count_max = 256,
@@ -1191,6 +1217,7 @@ pub const EventLimits = struct {
         .job_input_bytes_max = 4 * 1024,
         .job_result_count_max = 32,
         .job_result_bytes_max = 4 * 1024,
+        .touch_count_max = 10,
     };
     pub const large: EventLimits = .{
         .queue_count_max = 512,
@@ -1203,6 +1230,7 @@ pub const EventLimits = struct {
         .job_input_bytes_max = 16 * 1024,
         .job_result_count_max = 64,
         .job_result_bytes_max = 16 * 1024,
+        .touch_count_max = 10,
     };
     pub const ceiling: EventLimits = .{
         .queue_count_max = 4_096,
@@ -1215,6 +1243,7 @@ pub const EventLimits = struct {
         .job_input_bytes_max = 256 * 1024,
         .job_result_count_max = 256,
         .job_result_bytes_max = 64 * 1024,
+        .touch_count_max = touch_count_ceiling,
     };
 };
 

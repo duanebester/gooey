@@ -1268,6 +1268,9 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "(contract §5): box at fail_fast_check.zig:" },
     .{ .mode = "core-drag-both", .stderr = "Box.draggable and Box.on_pointer_drag on one " ++
         "box; a press starts one gesture (contract §5): box at fail_fast_check.zig:" },
+    .{ .mode = "core-touch-count", .stderr = "touch pool " ++
+        "'ResourceLimits.events.touch_count_max' exhausted: capacity 2, 2 in use, 1 " ++
+        "requested (touch id 2, frame 1)" },
     .{ .mode = "core-start-drag-target", .stderr = "effects.startDrag: element " },
     .{ .mode = "core-dialog-target", .stderr = "file dialog on_complete targets " ++
         "fail_fast_check.CoreApp.Stranger; the root state is fail_fast_check.CoreState" },

@@ -80,7 +80,7 @@ fn pinFields() void {
             "key",      "style",           "layer",           "focusable",
             "tab_stop", "key_context",     "on_click",        "on_click_outside",
             "on_key",   "on_pointer_drag", "draggable",       "drop_target",
-            "actions",  "a11y",            "on_context_menu",
+            "actions",  "a11y",            "on_context_menu", "on_gesture",
         }) |name| {
             _ = @FieldType(Box, name);
         }
@@ -205,6 +205,14 @@ fn pinEffects() void {
             _ = @FieldType(Effects.PointerDrag, name);
         }
         _ = Effects.PointerDrag.Phase.cancel;
+        _ = @TypeOf(Effects.gestureStep);
+        for ([_][]const u8{
+            "kind",  "phase", "source", "focal_x",   "focal_y",
+            "scale", "pan_x", "pan_y",  "modifiers",
+        }) |name| {
+            _ = @FieldType(Effects.Gesture, name);
+        }
+        _ = Effects.Gesture.Source.trackpad;
     }
 }
 
@@ -326,7 +334,8 @@ fn pinExact() void {
             "events",             "InputEvent",       "MouseEvent",     "MouseButton",
             "ScrollEvent",        "KeyEvent",         "KeyCode",        "Modifiers",
             "TextInputEvent",     "CompositionEvent", "FocusLostEvent", "HeldKeys",
-            "held_key_count_max", "Keystroke",
+            "held_key_count_max", "Keystroke",        "TouchEvent",     "ScrollPhase",
+            "GestureEvent",       "GestureKind",      "GesturePhase",
         });
         expectDecls(gooey.animation, "gooey.animation", &.{
             "tween_duration_ms_max", "loop_period_ms_max", "Easing", "Tween",

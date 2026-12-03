@@ -247,13 +247,43 @@ pub const EventQueue = struct {
             },
             .scroll => |scroll| {
                 if (last.input != .scroll) return false;
+                // A phase change, such as the OS's momentum starting, stays its own event.
+                if (last.input.scroll.phase != scroll.phase) return false;
+                if (last.input.scroll.precise != scroll.precise) return false;
                 last.input.scroll.position = scroll.position;
                 last.input.scroll.delta.x += scroll.delta.x;
                 last.input.scroll.delta.y += scroll.delta.y;
                 return true;
             },
+            .touch_moved => |touch| {
+                // The finger's latest point and time stand for its moves since the last
+                // event; the velocity estimate spans the longer interval.
+                if (last.input != .touch_moved) return false;
+                if (last.input.touch_moved.id != touch.id) return false;
+                assert(touch.time_ns >= last.input.touch_moved.time_ns);
+                last.input.touch_moved = touch;
+                return true;
+            },
+            .gesture => |gesture| return coalesceGesture(&last.input, &gesture),
             else => return false,
         }
+    }
+
+    /// Folds a trackpad zoom and pan step into the step before it: scales multiply and
+    /// pans add, so the folded step moves the content exactly as the two would.
+    fn coalesceGesture(last: *input.InputEvent, gesture: *const input.GestureEvent) bool {
+        assert(gesture.scale > 0);
+        if (gesture.phase != .move) return false;
+        if (last.* != .gesture) return false;
+        const previous = &last.gesture;
+        if (previous.phase != .move or previous.kind != gesture.kind) return false;
+        assert(previous.scale > 0);
+        previous.position = gesture.position;
+        previous.scale *= gesture.scale;
+        previous.pan.x += gesture.pan.x;
+        previous.pan.y += gesture.pan.y;
+        previous.modifiers = gesture.modifiers;
+        return true;
     }
 
     fn copyText(self: *EventQueue, event: Event, slot: u32) Event {
