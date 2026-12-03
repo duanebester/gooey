@@ -1852,6 +1852,39 @@ wrappers for list iteration.
       the text system's scale when they build, as one window moving between displays
       already does.
 
+32. **Touch, gestures, and scroll momentum (2026-12-03, pending approval by Duane).**
+    - **Events.** `TouchEvent` gains `time_ns` (monotonic, only differences read).
+      `ScrollEvent` gains `precise: bool = false` and `phase: ScrollPhase = .none`
+      (`none, began, changed, ended, cancelled, momentum, momentum_ended`). New
+      `InputEvent.gesture: GestureEvent` carries a platform-recognised zoom and pan or
+      smart zoom: kind, phase, focal point, multiplicative `scale` since the last step,
+      `pan` since the last step, modifiers. The queue folds consecutive same-finger touch
+      moves, same-phase scrolls, and `.move` gesture steps (scales multiply, pans add).
+    - **Touch as pointer.** The first finger is the left button: press, `on_pointer_drag`,
+      drag sources and drop targets, click on release. It never sets the pointer, so hover
+      does not apply. Past `scroll_slop_px` (8) over a scroll box with room, the finger
+      scrolls instead and clicks nothing. `touch_cancelled`, and `focus_lost` with
+      `pointer_cancelled`, end the press, capture, drag, or pinch as cancelled.
+    - **Gestures.** New `Box.on_gesture: ?Handler` (needs a key), read with
+      `Effects.gestureStep() ?Effects.Gesture` (kind, phase, source `touch|trackpad`,
+      focal, scale, pan, modifiers). A second finger cancels the first finger's press and
+      starts a pinch about the fingers' midpoint, delivered to the nearest `on_gesture`
+      box under it until either pinch finger lifts. Trackpad `magnifyWithEvent:` and
+      `smartMagnifyWithEvent:` arrive as the same steps. Deltas, not totals, so a canvas
+      zooms at the focal point with `zoom *= scale; origin = focal - (focal - pan -
+      origin) * scale`. Chosen over readable zoom fields because the canvas owns its
+      transform and per-step deltas compose with any app state.
+    - **Fling.** A touch scroll lifted within 50 ms of its last move coasts with
+      exponential decay (keeps 0.135 of its velocity per second, capped 8000 pt/s, stops
+      under 10 pt/s, at an edge, or when its box leaves), stepped each tick under the
+      build deadline every 8 ms; it ends within `fling_frame_count_max` frames. A new
+      finger catches it; any wheel or trackpad scroll stops it. OS momentum phases are
+      applied as sent and never start a fling, so momentum is never doubled.
+    - **Budget.** `ResourceLimits.events.touch_count_max` (nano 2, small 5, standard and
+      large 10, ceiling `touch_count_ceiling` 16), checked at comptime against
+      `touch_count_gesture_min` 2. A finger past it panics naming the pool, capacity,
+      fingers in use, the touch id, and the frame.
+
 ## Open questions
 
 None.
