@@ -114,6 +114,7 @@ pub fn build(b: *std.Build) void {
     const is_native_windows = target.result.os.tag == .windows;
 
     if (is_native_windows) addWindowsBuilds(b, target, optimize, frame_trace);
+    if (is_native_macos) addIosSimSmoke(b, optimize);
 
     if (is_native_macos) {
         const objc_mod = b.addModule("objc", .{
@@ -767,6 +768,94 @@ pub fn build(b: *std.Build) void {
     addWindowsTypecheck(b);
     addMacosTypecheck(b);
 }
+
+/// `zig build ios-sim-smoke`: build, bundle, ad-hoc sign, install, and launch the iOS
+/// Simulator smoke app on the booted simulator. Zig 0.17.1's std builds for
+/// aarch64-ios-simulator as shipped, so no patched `--zig-lib-dir` is needed.
+fn addIosSimSmoke(b: *std.Build, optimize: std.lang.Optimize) void {
+    const bundle_id = "dev.gooey.smoke";
+    const step = b.step("ios-sim-smoke", "Build and launch the iOS Simulator smoke app");
+
+    // A Mac without the iOS SDK fails only this step; every other step keeps working.
+    var code: u8 = 0;
+    const sdk_output = b.runAllowFail(
+        &.{ "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path" },
+        &code,
+        .ignore,
+    ) catch {
+        step.dependOn(&b.addFail("ios-sim-smoke: no iPhoneSimulator SDK (xcrun failed)").step);
+        return;
+    };
+    const sdk = std.mem.trim(u8, sdk_output, " \n");
+
+    const target = b.resolveTargetQuery(.{
+        .cpu_arch = .aarch64,
+        .os_tag = .ios,
+        .abi = .simulator,
+    });
+    const objc_mod = b.createModule(.{
+        .root_source_file = b.path("src/platform/macos/objc/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const smoke_mod = b.createModule(.{
+        .root_source_file = b.path("src/platform/ios/smoke.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    smoke_mod.addImport("objc", objc_mod);
+    const frameworks = b.pathJoin(&.{ sdk, "System/Library/Frameworks" });
+    smoke_mod.addSystemFrameworkPath(.{ .cwd_relative = frameworks });
+    smoke_mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
+    smoke_mod.linkSystemLibrary("objc", .{});
+    for ([_][]const u8{ "Foundation", "UIKit", "QuartzCore", "Metal" }) |framework| {
+        smoke_mod.linkFramework(framework, .{});
+    }
+    const exe = b.addExecutable(.{ .name = "GooeySmoke", .root_module = smoke_mod });
+
+    // WriteFiles output is shared cache content, so copy it into a directory owned by this
+    // step before codesign rewrites the bundle in place.
+    const bundle = b.addWriteFiles();
+    _ = bundle.addCopyFile(exe.getEmittedBin(), "GooeySmoke");
+    _ = bundle.add("Info.plist", ios_smoke_info_plist);
+    const copy = b.addSystemCommand(&.{"ditto"});
+    copy.addDirectoryArg(bundle.getDirectory());
+    const app = copy.addOutputDirectoryArg("GooeySmoke.app");
+
+    const sign = b.addSystemCommand(&.{ "codesign", "--force", "--sign", "-" });
+    sign.addDirectoryArg(app);
+    const install_app = b.addSystemCommand(&.{ "xcrun", "simctl", "install", "booted" });
+    install_app.addDirectoryArg(app);
+    install_app.step.dependOn(&sign.step);
+    const launch = b.addSystemCommand(&.{
+        "xcrun", "simctl", "launch", "--terminate-running-process", "booted", bundle_id,
+    });
+    launch.step.dependOn(&install_app.step);
+    step.dependOn(&launch.step);
+}
+
+const ios_smoke_info_plist =
+    \\<?xml version="1.0" encoding="UTF-8"?>
+    \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    \\ "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    \\<plist version="1.0">
+    \\<dict>
+    \\    <key>CFBundleIdentifier</key><string>dev.gooey.smoke</string>
+    \\    <key>CFBundleExecutable</key><string>GooeySmoke</string>
+    \\    <key>CFBundleName</key><string>GooeySmoke</string>
+    \\    <key>CFBundlePackageType</key><string>APPL</string>
+    \\    <key>CFBundleVersion</key><string>1</string>
+    \\    <key>CFBundleShortVersionString</key><string>0.1</string>
+    \\    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+    \\    <key>LSRequiresIPhoneOS</key><true/>
+    \\    <key>MinimumOSVersion</key><string>16.0</string>
+    \\    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+    \\    <key>UILaunchScreen</key><dict/>
+    \\</dict>
+    \\</plist>
+    \\
+;
 
 fn addWindowsBuilds(
     b: *std.Build,
