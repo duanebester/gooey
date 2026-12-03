@@ -1222,10 +1222,12 @@ fn toolbar(cx: *gooey.Cx) void {
 ### iOS (in progress)
 
 The same app code runs on iPhone and iPad through UIKit, sharing macOS's Metal renderer,
-CoreText, and CoreGraphics. Working: one full-screen window at native scale, rotation,
-background pause, touch (tap, drag, fling, pinch), and safe-area insets. Pad the root with
-`cx.safeArea()` so content clears the status bar and home indicator while its background
-fills the screen, and pick `.iphone_standard` limits on iOS for a 3x framebuffer:
+CoreText, and CoreGraphics. Working: one full-screen window at native scale and up to 120 Hz,
+rotation, background pause, touch (tap, drag, fling, pinch), safe-area insets, hardware
+keys with Command shortcuts, and typing on the software keyboard, which shows while a text
+field has focus. Pad the root with `cx.safeArea()` so content clears the status bar, home
+indicator, and keyboard while its background fills the screen, and pick `.iphone_standard`
+limits on iOS for a 3x framebuffer:
 
 ```zig
 .limits = if (builtin.os.tag == .ios) .iphone_standard else .standard,
@@ -1243,11 +1245,12 @@ zig build ios-device -Dexample=dashboard \
 phone, and a development profile for `dev.gooey.<example>` that lists the device (Xcode's
 automatic signing creates one). Trust the developer once under Settings, General, VPN &
 Device Management. Debug builds replay touches from `SIMCTL_CHILD_GOOEY_PLAY`, such as
-`"tap 335 104;drag 200 700 200 250 400;pinch 100 450 60 180 500;rotate landscape"`, since
-`simctl` cannot tap.
+`"tap 335 104;drag 200 700 200 250 400;pinch 100 450 60 180 500;rotate landscape"`, plus
+`type TEXT` and `key cmd-a`, since `simctl` cannot tap or type.
 
-Not yet: text input and the software keyboard, keyboard insets, clipboard, VoiceOver, file
-dialogs, and app icons or launch screens. iOS has one window, so `effects.openWindow` fails.
+Not yet: full `UITextInput` (autocorrect, dictation, CJK composition, caret loupe),
+clipboard, VoiceOver, file dialogs, and app icons or launch screens. iOS has one window, so
+`effects.openWindow` fails.
 
 ### Linux
 
