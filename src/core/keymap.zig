@@ -19,7 +19,8 @@ pub const Binding = struct {
 
 pub const Convention = enum { mac, pc };
 
-pub const native: Convention = if (builtin.os.tag == .macos) .mac else .pc;
+/// Apple platforms, iOS and iPadOS hardware keyboards included, use Command shortcuts.
+pub const native: Convention = if (builtin.os.tag.isDarwin()) .mac else .pc;
 
 pub const Compiled = struct {
     keystroke: input.Keystroke,

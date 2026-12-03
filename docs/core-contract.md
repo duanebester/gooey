@@ -1885,6 +1885,40 @@ wrappers for list iteration.
       `touch_count_gesture_min` 2. A finger past it panics naming the pool, capacity,
       fingers in use, the touch id, and the frame.
 
+33. **Safe-area insets (2026-12-03, approved by Duane 2026-12-03).** New
+    `WindowEvent.safe_area: Edges` carries the window edges system UI covers, in points:
+    on iOS the status bar, Dynamic Island, home indicator, and landscape camera sides,
+    sent at the first layout and again on every rotation or size change. New
+    `Cx.safeArea() Edges` reads it (zero on desktop and the web), and `Edges.plus` adds
+    edges, so a root writes `.padding = cx.safeArea().plus(.all(24))`.
+    - **Apps pad themselves; core never insets layout.** The root box still fills the
+      whole window, so its background draws under the bars and only its content moves
+      clear. Chosen over insetting the root automatically because: it matches
+      `titleBarInset`, the precedent for the same problem on macOS; an app picks edges
+      (a list may scroll under the home indicator, a map or canvas may draw edge to edge,
+      a toolbar may hug the bottom inset); automatic insetting would either paint the
+      window's clear colour under the bars, which mismatches any root background, or need
+      core to tell the root box from the rest; and padding that reads zero off iOS keeps
+      one layout for every platform with no configuration.
+
+34. **Keyboard insets and Apple shortcuts on iOS (2026-12-03, approved by Duane 2026-12-03).**
+    No event or signature changes; two meanings widen.
+    - **The software keyboard is part of the safe area.** While the docked keyboard
+      shows, `WindowEvent.safe_area.bottom` and `cx.safeArea().bottom` are the larger of
+      the home-indicator inset and the keyboard's overlap with the window, in points; when
+      it hides they return to the home indicator alone. A floating or undocked iPad
+      keyboard covers no strip of the bottom edge and adds nothing. Chosen over a separate
+      `Cx.keyboardInset()` because: every app that already pads with `cx.safeArea()`
+      keeps its focused field and bottom bar clear of the keyboard with no change; the
+      keyboard covers the home indicator, so adding the two would double the gap and apps
+      would have to take the maximum themselves; and UIKit's own `keyboardLayoutGuide`
+      makes the same merge. The cost: an app cannot tell the keyboard from the home
+      indicator. If one needs that (say, to hide a tab bar while typing), a separate
+      reading can be added beside `safeArea()` without changing it.
+    - **iOS uses the Mac keymap convention.** `keymap.native` is `.mac` on every Apple
+      platform, so hardware keyboards on iPhone and iPad get Command shortcuts (Cmd-A,
+      Cmd-Z), as UIKit apps do, instead of the PC set's Control.
+
 ## Open questions
 
 None.

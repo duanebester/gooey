@@ -28,6 +28,7 @@ pub const c = struct {
     pub extern fn object_getIvar(obj: id, ivar: Ivar) id;
     pub extern fn object_setIvar(obj: id, ivar: Ivar, value: id) void;
 
+    pub extern fn object_getClass(obj: id) Class;
     pub extern fn objc_release(obj: id) void;
 
     pub extern fn objc_msgSend() callconv(.c) void;

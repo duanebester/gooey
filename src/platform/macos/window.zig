@@ -4,6 +4,7 @@ const objc = @import("objc");
 const geometry = @import("../../geometry/geometry.zig");
 const platform = @import("platform.zig");
 const metal = @import("metal/metal.zig");
+const metal_host = @import("metal_host.zig");
 const backend = @import("../../core/backend.zig");
 const limits_mod = @import("../../core/limits.zig");
 const input_view = @import("input_view.zig");
@@ -97,7 +98,7 @@ pub const Window = struct {
         try self.setupMetalLayer();
         var render_limits = backend.RenderLimits.fromResourceLimits(&options.limits);
         render_limits.shaders = options.shaders;
-        const viewport = framebufferViewport(.{
+        const viewport = metal_host.framebufferViewport(.{
             .width = self.size.width,
             .height = self.size.height,
             .scale_factor = self.scale_factor,
@@ -709,28 +710,6 @@ pub fn contentSizeMax(
     return size;
 }
 
-pub fn framebufferViewport(
-    logical: struct { width: f64, height: f64, scale_factor: f64 },
-    window_limits: *const limits_mod.WindowLimits,
-) backend.Viewport {
-    assert(logical.scale_factor > 0);
-    assert(logical.width >= 0 and logical.height >= 0);
-    const width_max: f64 = @floatFromInt(window_limits.framebuffer_width_max);
-    const height_max: f64 = @floatFromInt(window_limits.framebuffer_height_max);
-    var scale = logical.scale_factor;
-    if (logical.width * scale > width_max) scale = width_max / logical.width;
-    if (logical.height * scale > height_max) scale = height_max / logical.height;
-    var viewport = backend.Viewport.fromLogical(
-        @floatCast(logical.width),
-        @floatCast(logical.height),
-        @floatCast(scale),
-    );
-    viewport.size_px.width = @min(viewport.size_px.width, window_limits.framebuffer_width_max);
-    viewport.size_px.height = @min(viewport.size_px.height, window_limits.framebuffer_height_max);
-    assert(viewport.scale_factor <= logical.scale_factor);
-    return viewport;
-}
-
 test "a window opens with either title bar and only a transparent one has an inset" {
     const gpa = std.testing.allocator;
     const plat = try gpa.create(platform.MacPlatform);
@@ -771,7 +750,7 @@ test "contentSizeMax floors the budget's framebuffer to whole points at each sca
     const fractional = contentSizeMax(&window_limits, 1.75);
     try std.testing.expectEqual(@as(f64, 1462), fractional.width);
     try std.testing.expectEqual(@as(f64, 914), fractional.height);
-    const viewport = framebufferViewport(.{
+    const viewport = metal_host.framebufferViewport(.{
         .width = fractional.width,
         .height = fractional.height,
         .scale_factor = 1.75,
@@ -779,37 +758,4 @@ test "contentSizeMax floors the budget's framebuffer to whole points at each sca
     try std.testing.expectEqual(@as(f32, 1.75), viewport.scale_factor);
     try std.testing.expect(viewport.size_px.width <= 2560);
     try std.testing.expect(viewport.size_px.height <= 1600);
-}
-
-test "framebufferViewport keeps the scale within the limits and clamps past them" {
-    const window_limits = limits_mod.WindowLimits{
-        .framebuffer_width_max = 2560,
-        .framebuffer_height_max = 1600,
-        .count_max = 1,
-    };
-    const fits = framebufferViewport(.{
-        .width = 1280,
-        .height = 800,
-        .scale_factor = 2,
-    }, &window_limits);
-    try std.testing.expectEqual(@as(f32, 2), fits.scale_factor);
-    try std.testing.expectEqual(@as(u32, 2560), fits.size_px.width);
-    try std.testing.expectEqual(@as(u32, 1600), fits.size_px.height);
-
-    const wide = framebufferViewport(.{
-        .width = 1281,
-        .height = 400,
-        .scale_factor = 2,
-    }, &window_limits);
-    try std.testing.expect(wide.scale_factor < 2);
-    try std.testing.expectEqual(@as(u32, 2560), wide.size_px.width);
-    try std.testing.expectEqual(@as(u32, 799), wide.size_px.height);
-
-    const tall = framebufferViewport(.{
-        .width = 100,
-        .height = 1601,
-        .scale_factor = 1,
-    }, &window_limits);
-    try std.testing.expect(tall.size_px.height <= 1600);
-    try std.testing.expect(tall.scale_factor < 1);
 }

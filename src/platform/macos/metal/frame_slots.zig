@@ -111,6 +111,17 @@ pub const FrameSlots = struct {
         assert(self.command_buffers[self.index] == null);
     }
 
+    /// Blocks until every committed command buffer has been scheduled on the GPU, so no
+    /// work is still being submitted when the app must stop using it.
+    pub fn waitUntilScheduled(self: *const Self) void {
+        assert(self.count <= pipelines.frame_count_max);
+        for (self.command_buffers[0..self.count]) |slot| {
+            const command_buffer = slot orelse continue;
+            assert(command_buffer.value != null);
+            command_buffer.msgSend(void, "waitUntilScheduled", .{});
+        }
+    }
+
     pub fn retire(self: *Self, command_buffer: objc.Object) void {
         assert(self.index < self.count);
         assert(self.command_buffers[self.index] == null);
@@ -169,6 +180,9 @@ fn checkWorkingSet(device: objc.Object, reservation_bytes: u64, frame_count: u32
     assert(reservation_bytes > 0);
     assert(frame_count > 0);
     const working_set_bytes_max: u64 = device.msgSend(u64, "recommendedMaxWorkingSetSize", .{});
+    // Zero means the device publishes no working-set limit, as the iOS Simulator's does;
+    // macOS and iOS 16+ hardware report one, and the reservation is checked against it.
+    if (working_set_bytes_max == 0) return;
     if (reservation_bytes <= working_set_bytes_max) return;
     std.log.err(
         "Metal frame reservation of {d} B per window ({d} frames in flight, " ++

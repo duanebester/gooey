@@ -2,7 +2,7 @@
 
 A GPU-accelerated UI library for Zig. It targets macOS (Metal), Linux (Wayland with
 Vulkan or a CPU renderer, or the kernel framebuffer), Windows (Win32 with Vulkan or
-Direct3D 11), and the browser (WASM with WebGPU).
+Direct3D 11), and the browser (WASM with WebGPU). iOS (Metal) is in progress.
 
 Join the [Gooey discord](https://discord.gg/bmzAZnZJyw)
 
@@ -200,15 +200,19 @@ Unknown fields are compile errors. Pick the smallest profile that fits. Each pro
 `.embedded` sits beside the ladder rather than on it: `.nano`'s element budgets with a smaller
 window, two faces, a 384² image atlas, and paint counts whose fullest frame fits an EVE display
 list (128 quads, 8 images, 64 polyline and 64 cloud points), sized for board panels.
+`.iphone_standard` is `.standard` with a 2868² framebuffer, so every iPhone (and iPad) draws at
+its native scale upright and on its side; choose it on iOS with
+`if (builtin.os.tag == .ios) .iphone_standard else .standard`.
 
-| Profile     | For                                                 | Font faces |
-| ----------- | --------------------------------------------------- | ---------: |
-| `.nano`     | Counter-class apps                                  |          1 |
-| `.small`    | Single-screen forms and lists                       |          4 |
-| `.standard` | Multi-panel apps, tables, dashboards                |          6 |
-| `.large`    | Dense content, hundreds of icons, large images      |          6 |
-| `.ceiling`  | Framework maxima for tests; `gooey.App` rejects it  |         14 |
-| `.embedded` | Board panels (fbdev, eve) up to 1280x800 at scale 1 |          2 |
+| Profile            | For                                                  | Font faces |
+| ------------------ | ---------------------------------------------------- | ---------: |
+| `.nano`            | Counter-class apps                                   |          1 |
+| `.small`           | Single-screen forms and lists                        |          4 |
+| `.standard`        | Multi-panel apps, tables, dashboards                 |          6 |
+| `.large`           | Dense content, hundreds of icons, large images       |          6 |
+| `.ceiling`         | Framework maxima for tests; `gooey.App` rejects it   |         14 |
+| `.embedded`        | Board panels (fbdev, eve) up to 1280x800 at scale 1  |          2 |
+| `.iphone_standard` | iPhone and iPad at native scale in both orientations |          6 |
 
 To raise one budget without moving the whole app up a rung, start from a profile and change
 fields. `code_editor.zig` reserves one code editor slot on top of `.small`, and keeps more
@@ -1214,6 +1218,39 @@ fn toolbar(cx: *gooey.Cx) void {
     } }, .{ HistoryButton{}, SettingsButton{} }));
 }
 ```
+
+### iOS (in progress)
+
+The same app code runs on iPhone and iPad through UIKit, sharing macOS's Metal renderer,
+CoreText, and CoreGraphics. Working: one full-screen window at native scale and up to 120 Hz,
+rotation, background pause, touch (tap, drag, fling, pinch), safe-area insets, hardware
+keys with Command shortcuts, and typing on the software keyboard, which shows while a text
+field has focus. Pad the root with `cx.safeArea()` so content clears the status bar, home
+indicator, and keyboard while its background fills the screen, and pick `.iphone_standard`
+limits on iOS for a 3x framebuffer:
+
+```zig
+.limits = if (builtin.os.tag == .ios) .iphone_standard else .standard,
+// in render:
+.padding = cx.safeArea().plus(.all(24)),
+```
+
+```bash
+zig build ios-sim -Dexample=dashboard   # booted Simulator, ad-hoc signed
+zig build ios-device -Dexample=dashboard \
+  -Dios-profile=<path>.mobileprovision -Dios-device-id=<udid>
+```
+
+`ios-device` needs Xcode with support for the phone's iOS version, Developer Mode on the
+phone, and a development profile for `dev.gooey.<example>` that lists the device (Xcode's
+automatic signing creates one). Trust the developer once under Settings, General, VPN &
+Device Management. Debug builds replay touches from `SIMCTL_CHILD_GOOEY_PLAY`, such as
+`"tap 335 104;drag 200 700 200 250 400;pinch 100 450 60 180 500;rotate landscape"`, plus
+`type TEXT` and `key cmd-a`, since `simctl` cannot tap or type.
+
+Not yet: full `UITextInput` (autocorrect, dictation, CJK composition, caret loupe),
+clipboard, VoiceOver, file dialogs, and app icons or launch screens. iOS has one window, so
+`effects.openWindow` fails.
 
 ### Linux
 

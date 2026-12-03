@@ -640,6 +640,7 @@ pub const Window = struct {
     height: f32,
     scale_factor: f32,
     title_bar_inset: events.TitleBar.Inset,
+    safe_area: element.Edges,
     clear_color: records.Color,
     open_stack: []u32,
     open_depth: u32,
@@ -928,6 +929,7 @@ pub noinline fn initInPlace(self: *Window, gpa: std.mem.Allocator, options: *con
     self.height = options.height;
     self.scale_factor = options.scale_factor;
     self.title_bar_inset = .{};
+    self.safe_area = .zero;
     self.clear_color = options.theme.bg;
     initDepthTracking(self);
     debugger_mod.initState(&self.debugger);

@@ -28,7 +28,7 @@ pub const RasterBudget = rasterizer.RasterBudget;
 const is_wasm = builtin.cpu.arch == .wasm32 or builtin.cpu.arch == .wasm64;
 
 pub const backends = struct {
-    pub const coregraphics = if (!is_wasm and builtin.os.tag == .macos)
+    pub const coregraphics = if (!is_wasm and builtin.os.tag.isDarwin())
         @import("backends/coregraphics.zig")
     else
         struct {};

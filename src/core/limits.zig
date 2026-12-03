@@ -101,7 +101,7 @@ pub const ResourceLimits = struct {
     a11y: A11yLimits,
     menu: MenuLimits,
 
-    pub const profile_names = rung_names ++ [_][]const u8{"embedded"};
+    pub const profile_names = rung_names ++ [_][]const u8{ "embedded", "iphone_standard" };
 
     pub const rung_names = [_][]const u8{ "nano", "small", "standard", "large", "ceiling" };
 
@@ -118,6 +118,15 @@ pub const ResourceLimits = struct {
         .entities = EntityLimits.nano,
         .a11y = A11yLimits.nano,
         .menu = MenuLimits.nano,
+    };
+
+    /// `standard`'s budgets in a framebuffer that holds every iPhone at its native 3x scale
+    /// in both orientations (see `WindowLimits.iphone_standard`). A phone's GPU working set
+    /// holds `standard`'s frame reservation many times over, so only the window differs.
+    pub const iphone_standard: ResourceLimits = blk: {
+        var value = standard;
+        value.window = WindowLimits.iphone_standard;
+        break :blk value;
     };
 
     pub const nano: ResourceLimits = .{
@@ -660,6 +669,17 @@ pub const WindowLimits = struct {
         .count_max = 1,
     };
 
+    /// Square, because rotation swaps a phone's sides: the largest iPhone (16 Pro Max,
+    /// 440x956 points at 3x) is 1320x2868 pixels upright and 2868x1320 on its side. Every
+    /// iPad (13-inch: 2064x2752) fits too.
+    pub const iphone_standard: WindowLimits = .{
+        .framebuffer_width_max = iphone_side_px_max,
+        .framebuffer_height_max = iphone_side_px_max,
+        .count_max = 1,
+    };
+
+    const iphone_side_px_max: u32 = 956 * 3;
+
     /// The framework ceilings, except `count_max`: the profile keeps one window, because
     /// each extra window multiplies the atlas caches' open-frame bound and the ceiling
     /// caches hold one. `check` bounds `count_max` by `window_count_ceiling`.
@@ -709,6 +729,8 @@ pub const WindowLimits = struct {
         assert(large.check() == null);
         assert(ceiling.check() == null);
         assert(embedded.check() == null);
+        assert(iphone_standard.check() == null);
+        assert(iphone_standard.framebuffer_width_max == iphone_standard.framebuffer_height_max);
     }
 };
 
@@ -1596,8 +1618,8 @@ fn relationship(
 }
 
 comptime {
-    // Five profiles' full checks: one is within the default quota, as `gooey.App` needs.
-    @setEvalBranchQuota(4_000);
+    // Seven profiles' full checks: one is within the default quota, as `gooey.App` needs.
+    @setEvalBranchQuota(6_000);
     for (ResourceLimits.profile_names) |name| {
         assert(@field(ResourceLimits, name).check() == null);
     }
@@ -1707,6 +1729,8 @@ pub const FontLimits = struct {
 
     pub const large: FontLimits = standard;
 
+    pub const iphone_standard: FontLimits = standard;
+
     pub const ceiling: FontLimits = .{ .variants = &all_variants };
 
     const all_variants: [FontVariant.count]FontVariant = blk: {
@@ -1806,6 +1830,24 @@ comptime {
 test "limit relationships" {
     try std.testing.expectEqual(MAX_PATH_TRIANGLES, MAX_PATH_VERTICES - 2);
     try std.testing.expectEqual(MAX_PATH_INDICES, MAX_PATH_TRIANGLES * 3);
+}
+
+// Goal: the largest iPhone draws at its native 3x scale upright and on its side, one
+// pixel more on either side does not fit, and every budget but the window is `standard`'s.
+test "iphone_standard holds the largest iPhone at 3x in both orientations" {
+    const window = ResourceLimits.iphone_standard.window;
+    const upright = [2]u32{ 440 * 3, 956 * 3 };
+    for ([_][2]u32{ upright, .{ upright[1], upright[0] } }) |size| {
+        try std.testing.expect(size[0] <= window.framebuffer_width_max);
+        try std.testing.expect(size[1] <= window.framebuffer_height_max);
+    }
+    try std.testing.expect(upright[1] + 1 > window.framebuffer_width_max);
+    try std.testing.expect(upright[1] + 1 > window.framebuffer_height_max);
+    // The standard profile is what clamped a portrait iPhone below 3x.
+    try std.testing.expect(upright[1] > ResourceLimits.standard.window.framebuffer_height_max);
+    var rest = ResourceLimits.iphone_standard;
+    rest.window = ResourceLimits.standard.window;
+    try std.testing.expect(std.meta.eql(rest, ResourceLimits.standard));
 }
 
 test "named profiles are valid and ordered" {

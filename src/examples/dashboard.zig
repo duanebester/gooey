@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const gooey = @import("gooey");
 const charts = @import("gooey-charts");
 
@@ -72,7 +73,8 @@ pub const App = gooey.App(State, render, .{
     .title = "Analytics Dashboard",
     .width = 1200,
     .height = 800,
-    .limits = .standard,
+    // A phone needs a framebuffer for its 3x screen in both orientations.
+    .limits = if (builtin.os.tag == .ios) .iphone_standard else .standard,
     .theme = &gooey.Theme.dark,
     .keymap = &.{.{ .keys = "t", .action = ui.action(ToggleTheme) }},
     .on_init = fillData,
@@ -146,7 +148,8 @@ pub fn render(cx: *Cx) void {
         .style = .{
             .width = .{ .grow = 1 },
             .height = .{ .grow = 1 },
-            .padding = .all(24),
+            // The background fills the window; content keeps clear of system bars.
+            .padding = cx.safeArea().plus(.all(24)),
             .gap = 20,
             .background = .{ .rgba = state.background() },
         },
@@ -174,11 +177,16 @@ const Header = struct {
                     .color = .{ .rgba = state.mutedText() },
                 }),
             }),
-            ui.box(.{ .style = .{
-                .padding = .symmetric(12, 6),
-                .corner_radius = .all(6),
-                .background = .{ .rgba = state.card() },
-            } }, .{
+            // Clickable too, so a touch screen without a keyboard can toggle the theme.
+            ui.box(.{
+                .key = .{ .name = "theme-toggle" },
+                .on_click = cx.on(State.toggleTheme, .{}),
+                .style = .{
+                    .padding = .symmetric(12, 6),
+                    .corner_radius = .all(6),
+                    .background = .{ .rgba = state.card() },
+                },
+            }, .{
                 ui.text("[T] Toggle theme", .{
                     .size = 11,
                     .color = .{ .rgba = state.mutedText() },

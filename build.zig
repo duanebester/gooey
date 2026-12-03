@@ -1,4 +1,5 @@
 const std = @import("std");
+const ios_build = @import("build/ios.zig");
 
 pub const LinuxBackend = enum {
     wayland_vulkan,
@@ -33,6 +34,39 @@ const FrameTraceChoice = struct {
 const ExampleDefinition = struct {
     name: []const u8,
     source: []const u8,
+};
+
+/// The examples `zig build` builds on macOS; `zig build ios-sim -Dexample=<name>` takes
+/// any of these names too, since iOS runs the same app code.
+const apple_examples = [_]ExampleDefinition{
+    .{ .name = "animation", .source = "src/examples/animation.zig" },
+    .{ .name = "counter", .source = "src/examples/counter.zig" },
+    .{ .name = "todo", .source = "src/examples/todo.zig" },
+    .{ .name = "core-file-dialog", .source = "src/examples/core_file_dialog.zig" },
+    .{ .name = "layout", .source = "src/examples/layout.zig" },
+    .{ .name = "nested-overlay", .source = "src/examples/nested_overlay.zig" },
+    .{ .name = "dynamic-counters", .source = "src/examples/dynamic_counters.zig" },
+    .{ .name = "actions", .source = "src/examples/actions.zig" },
+    .{ .name = "images", .source = "src/examples/images.zig" },
+    .{ .name = "virtual-list", .source = "src/examples/virtual_list_example.zig" },
+    .{ .name = "data-table", .source = "src/examples/data_table_example.zig" },
+    .{ .name = "accessible-form", .source = "src/examples/accessible_form.zig" },
+    .{ .name = "lucide-demo", .source = "src/examples/lucide_demo.zig" },
+    .{ .name = "code-editor", .source = "src/examples/code_editor.zig" },
+    .{ .name = "dashboard", .source = "src/examples/dashboard.zig" },
+    .{ .name = "canvas-zoom", .source = "src/examples/canvas_zoom.zig" },
+    .{ .name = "splitter", .source = "src/examples/splitter.zig" },
+    .{ .name = "text-area", .source = "src/examples/text_area.zig" },
+    .{ .name = "context-menu", .source = "src/examples/context_menu.zig" },
+    .{ .name = "drag-drop", .source = "src/examples/drag_drop.zig" },
+    .{ .name = "background", .source = "src/examples/background.zig" },
+    .{ .name = "logo", .source = "src/examples/logo.zig" },
+    .{ .name = "layout-gallery", .source = "src/examples/layout_gallery.zig" },
+    .{ .name = "grid-layout", .source = "src/examples/grid_layout.zig" },
+    .{ .name = "text-truncation", .source = "src/examples/text_truncation.zig" },
+    .{ .name = "rich-text", .source = "src/examples/rich_text.zig" },
+    .{ .name = "shaders", .source = "src/examples/shaders.zig" },
+    .{ .name = "shader-button-hover", .source = "src/examples/shader_button_hover.zig" },
 };
 
 pub fn build(b: *std.Build) void {
@@ -114,6 +148,9 @@ pub fn build(b: *std.Build) void {
     const is_native_windows = target.result.os.tag == .windows;
 
     if (is_native_windows) addWindowsBuilds(b, target, optimize, frame_trace);
+    if (is_native_macos) {
+        ios_build.addSteps(b, optimize, &apple_examples, gooeyBuildOptionsModule(b, .{}));
+    }
 
     if (is_native_macos) {
         const objc_mod = b.addModule("objc", .{
@@ -159,38 +196,8 @@ pub fn build(b: *std.Build) void {
         });
         charts_mod.addImport("gooey", mod);
 
-        const native_examples = [_]ExampleDefinition{
-            .{ .name = "animation", .source = "src/examples/animation.zig" },
-            .{ .name = "counter", .source = "src/examples/counter.zig" },
-            .{ .name = "todo", .source = "src/examples/todo.zig" },
-            .{ .name = "core-file-dialog", .source = "src/examples/core_file_dialog.zig" },
-            .{ .name = "layout", .source = "src/examples/layout.zig" },
-            .{ .name = "nested-overlay", .source = "src/examples/nested_overlay.zig" },
-            .{ .name = "dynamic-counters", .source = "src/examples/dynamic_counters.zig" },
-            .{ .name = "actions", .source = "src/examples/actions.zig" },
-            .{ .name = "images", .source = "src/examples/images.zig" },
-            .{ .name = "virtual-list", .source = "src/examples/virtual_list_example.zig" },
-            .{ .name = "data-table", .source = "src/examples/data_table_example.zig" },
-            .{ .name = "accessible-form", .source = "src/examples/accessible_form.zig" },
-            .{ .name = "lucide-demo", .source = "src/examples/lucide_demo.zig" },
-            .{ .name = "code-editor", .source = "src/examples/code_editor.zig" },
-            .{ .name = "dashboard", .source = "src/examples/dashboard.zig" },
-            .{ .name = "canvas-zoom", .source = "src/examples/canvas_zoom.zig" },
-            .{ .name = "splitter", .source = "src/examples/splitter.zig" },
-            .{ .name = "text-area", .source = "src/examples/text_area.zig" },
-            .{ .name = "context-menu", .source = "src/examples/context_menu.zig" },
-            .{ .name = "drag-drop", .source = "src/examples/drag_drop.zig" },
-            .{ .name = "background", .source = "src/examples/background.zig" },
-            .{ .name = "logo", .source = "src/examples/logo.zig" },
-            .{ .name = "layout-gallery", .source = "src/examples/layout_gallery.zig" },
-            .{ .name = "grid-layout", .source = "src/examples/grid_layout.zig" },
-            .{ .name = "text-truncation", .source = "src/examples/text_truncation.zig" },
-            .{ .name = "rich-text", .source = "src/examples/rich_text.zig" },
-            .{ .name = "shaders", .source = "src/examples/shaders.zig" },
-            .{ .name = "shader-button-hover", .source = "src/examples/shader_button_hover.zig" },
-        };
         var todo_exe: ?*std.Build.Step.Compile = null;
-        for (native_examples) |example| {
+        for (apple_examples) |example| {
             const example_exe = addNativeExample(
                 b,
                 mod,

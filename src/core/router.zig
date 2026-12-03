@@ -131,6 +131,14 @@ pub fn route(window: *Window, event: *const events.Event) void {
                 window.title_bar_inset = inset;
                 window.render_requested = true;
             },
+            .safe_area => |inset| {
+                assert(inset.top >= 0);
+                assert(inset.right >= 0);
+                assert(inset.bottom >= 0);
+                assert(inset.left >= 0);
+                window.safe_area = inset;
+                window.render_requested = true;
+            },
             .close_requested => window.quit_requested = true,
         },
         .action => |command| routeAction(window, command),

@@ -6,6 +6,7 @@ const interface = @import("../interface.zig");
 const file_dialog = @import("file_dialog.zig");
 const clipboard = @import("clipboard.zig");
 const appkit = @import("appkit.zig");
+const metal_host = @import("metal_host.zig");
 const core_window = @import("../../core/window.zig");
 const core_backend = @import("../../core/backend.zig");
 const core_element = @import("../../core/element.zig");
@@ -14,7 +15,6 @@ const core_router = @import("../../core/router.zig");
 const core_events = @import("../../core/events.zig");
 const core_handler = @import("../../core/handler.zig");
 const records = @import("../../core/records.zig");
-const frame_trace = @import("../../core/frame_trace.zig");
 const limits_mod = @import("../../core/limits.zig");
 const app_mod = @import("../../core/app.zig");
 
@@ -23,26 +23,6 @@ const assert = std.debug.assert;
 const MacPlatform = platform_mod.MacPlatform;
 const PlatformWindow = window_mod.Window;
 const Outcome = core_events.Completion.Outcome;
-
-const CFRunLoopRef = *opaque {};
-extern "c" fn CFRunLoopGetCurrent() CFRunLoopRef;
-extern "c" fn CFRunLoopRun() void;
-extern "c" fn CFRunLoopStop(loop: CFRunLoopRef) void;
-extern "c" fn pthread_set_qos_class_self_np(qos: c_uint, relative_priority: c_int) c_int;
-extern "c" fn dispatch_async_f(
-    queue: *anyopaque,
-    context: ?*anyopaque,
-    work: *const fn (context: ?*anyopaque) callconv(.c) void,
-) void;
-extern "c" var _dispatch_main_q: u8;
-extern "c" var NSRunLoopCommonModes: objc.c.id;
-extern "c" fn CACurrentMediaTime() f64;
-
-const CAFrameRateRange = extern struct { minimum: f32, maximum: f32, preferred: f32 };
-
-const presented_ring_count: u32 = 4;
-
-const qos_class_user_interactive: c_uint = 0x21;
 
 /// The running app's window hosts, for the platform's loop-turn callback; null once every
 /// host stopped, which ends the event loop.
@@ -197,7 +177,7 @@ pub const Pool = struct {
     pub fn stopAll(self: *Pool) void {
         for (self.hosts) |*host| host.stop();
         active_pool.store(null, .release);
-        assert(self.hosts[0].thread == null);
+        assert(!self.hosts[0].render.running());
     }
 
     /// Claims a free slot for a window of `kind` and shows it. No free slot is a capacity
@@ -311,20 +291,17 @@ pub const Host = struct {
     io: std.Io,
     start: std.Io.Timestamp,
     query: core_router.Query,
-    link: objc.Object,
-    thread: ?std.Thread,
-    render_loop: std.atomic.Value(?CFRunLoopRef),
+    render: metal_host.RenderLoop,
+    frame_presenter: metal_host.FramePresenter,
     tick_scheduled: std.atomic.Value(bool),
     render_deadline_ns: std.atomic.Value(u64),
     stopping: std.atomic.Value(bool),
-    viewport_clamp_logged: bool,
     cursor: core_element.CursorShape,
     theme: ?*const core_element.Theme,
     ime_rect: ?records.Rect,
     ime_owner: ?core_window.ElementId,
     built_frame_number: u64,
     built_marked_length_utf16: c_ulong,
-    presented: if (frame_trace.enabled) PresentedRing else void,
 
     pub const Options = struct {
         pool: *Pool,
@@ -346,12 +323,10 @@ pub const Host = struct {
         self.io = options.io;
         self.start = std.Io.Timestamp.now(options.io, .awake);
         self.query = .{ .window = options.core };
-        self.thread = null;
-        self.render_loop = .init(null);
+        self.frame_presenter = .init(&options.window.renderer, options.core);
         self.tick_scheduled = .init(false);
         self.render_deadline_ns = .init(core_window.deadline_none);
         self.stopping = .init(false);
-        self.viewport_clamp_logged = false;
         self.cursor = .default;
         self.theme = null;
         applyAppearance(self);
@@ -359,14 +334,11 @@ pub const Host = struct {
         self.ime_owner = null;
         self.built_frame_number = 0;
         self.built_marked_length_utf16 = 0;
-        if (frame_trace.enabled) self.presented = .{};
         self.bindWindow();
         errdefer self.unbindWindow();
-        self.link = try createLink(self);
-        errdefer self.link.release();
-        self.thread = try std.Thread.spawn(.{}, renderThreadMain, .{self});
-        while (self.render_loop.load(.acquire) == null) std.atomic.spinLoopHint();
-        assert(self.thread != null);
+        assert(self.window.ns_view.value != null);
+        try self.render.start(self.window.ns_view, "GooeyCoreTickTarget", self, displayLinkTick);
+        assert(self.render.running());
     }
 
     fn bindWindow(self: *Host) void {
@@ -410,7 +382,7 @@ pub const Host = struct {
     }
 
     fn unbindWindow(self: *Host) void {
-        assert(self.thread == null);
+        assert(!self.render.running());
         assert(self.core.atlas_consumer_key == @intFromPtr(self.window));
         self.core.resources.unregisterAtlasConsumer(self.core.atlas_consumer_key);
         self.core.window_service = null;
@@ -423,18 +395,15 @@ pub const Host = struct {
 
     pub fn stop(self: *Host) void {
         if (self.stopping.swap(true, .acq_rel)) return;
-        const thread = self.thread orelse return;
-        CFRunLoopStop(self.render_loop.load(.acquire).?);
-        thread.join();
-        self.thread = null;
-        if (frame_trace.enabled) self.presented.releaseAll();
-        self.link.release();
-        assert(self.thread == null);
+        if (!self.render.running()) return;
+        self.render.stop();
+        self.frame_presenter.deinit();
+        assert(!self.render.running());
     }
 
     pub fn scheduleTick(self: *Host) void {
         if (self.tick_scheduled.swap(true, .acq_rel)) return;
-        dispatch_async_f(@ptrCast(&_dispatch_main_q), self, mainTick);
+        metal_host.dispatchMain(self, mainTick);
     }
 
     fn scheduleTickErased(context: *anyopaque) void {
@@ -562,52 +531,8 @@ fn serviceClose(context: *anyopaque) void {
     host.scheduleTick();
 }
 
-fn createLink(host: *Host) !objc.Object {
-    const window = host.window;
-    assert(window.ns_view.value != null);
-    const NSObject = objc.getClass("NSObject") orelse return error.ClassNotFound;
-    const target_class = objc.getClass("GooeyCoreTickTarget") orelse blk: {
-        const class = objc.allocateClassPair(NSObject, "GooeyCoreTickTarget") orelse
-            return error.ClassNotFound;
-        if (!class.addIvar("_gooeyHost")) return error.IvarAddFailed;
-        if (!class.addMethod("tick:", displayLinkTick)) return error.MethodAddFailed;
-        objc.registerClassPair(class);
-        break :blk class;
-    };
-    const target = target_class.msgSend(objc.Object, "new", .{});
-    const host_id: objc.c.id = @ptrCast(host);
-    target.setInstanceVariable("_gooeyHost", objc.Object.fromId(host_id));
-    const link = window.ns_view.msgSend(objc.Object, "displayLinkWithTarget:selector:", .{
-        target.value,
-        objc.sel("tick:").value,
-    });
-    target.release();
-    if (link.value == null) return error.DisplayLinkCreationFailed;
-    link.msgSend(void, "setPreferredFrameRateRange:", .{CAFrameRateRange{
-        .minimum = 60,
-        .maximum = 120,
-        .preferred = 120,
-    }});
-    _ = link.msgSend(objc.Object, "retain", .{});
-    return link;
-}
-
-fn renderThreadMain(host: *Host) void {
-    _ = pthread_set_qos_class_self_np(qos_class_user_interactive, 0);
-    const pool = objc.AutoreleasePool.init();
-    defer pool.deinit();
-    const NSRunLoop = objc.getClass("NSRunLoop").?;
-    const loop = NSRunLoop.msgSend(objc.Object, "currentRunLoop", .{});
-    host.link.msgSend(void, "addToRunLoop:forMode:", .{ loop.value, NSRunLoopCommonModes });
-    host.render_loop.store(CFRunLoopGetCurrent(), .release);
-    CFRunLoopRun();
-    host.link.msgSend(void, "invalidate", .{});
-    assert(host.stopping.load(.acquire));
-}
-
 fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
-    const pointer = objc.Object.fromId(target).getInstanceVariable("_gooeyHost");
-    const host: *Host = @ptrCast(@alignCast(pointer.value orelse return));
+    const host: *Host = @ptrCast(@alignCast(metal_host.hostFromTarget(target) orelse return));
     if (host.stopping.load(.acquire)) return;
     // A hidden window has no frame in flight (finishClose waits for it) and draws nothing.
     if (!host.open.load(.acquire)) return;
@@ -623,56 +548,6 @@ fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) 
     host.scheduleTick();
 }
 
-const PresentedRing = struct {
-    frame_numbers: [presented_ring_count]u64 = @splat(0),
-    drawables: [presented_ring_count]?objc.Object = @splat(null),
-    next: u32 = 0,
-
-    fn push(
-        self: *PresentedRing,
-        trace: *frame_trace.State,
-        frame_number: u64,
-        drawable: ?objc.Object,
-    ) void {
-        assert(frame_number > 0);
-        assert(self.next < presented_ring_count);
-        const slot = self.next;
-        self.report(trace, slot);
-        self.frame_numbers[slot] = frame_number;
-        self.drawables[slot] = drawable;
-        if (drawable) |kept| _ = kept.msgSend(objc.Object, "retain", .{});
-        self.next = (slot + 1) % presented_ring_count;
-    }
-
-    fn report(self: *PresentedRing, trace: *frame_trace.State, slot: u32) void {
-        const frame_number = self.frame_numbers[slot];
-        if (frame_number == 0) return;
-        const drawable = self.drawables[slot] orelse {
-            frame_trace.notePresented(trace, frame_number, frame_trace.present_dropped);
-            return;
-        };
-        defer drawable.release();
-        self.drawables[slot] = null;
-        const presented_s = drawable.msgSend(f64, "presentedTime", .{});
-        if (presented_s <= 0) {
-            frame_trace.notePresented(trace, frame_number, frame_trace.present_dropped);
-            return;
-        }
-        const now_ns = frame_trace.stamp(trace);
-        const age_s = @max(CACurrentMediaTime() - presented_s, 0);
-        const age_ns: u64 = @intFromFloat(age_s * std.time.ns_per_s);
-        assert(age_ns < now_ns);
-        frame_trace.notePresented(trace, frame_number, @max(now_ns - age_ns, 2));
-    }
-
-    fn releaseAll(self: *PresentedRing) void {
-        for (&self.drawables) |*drawable| {
-            if (drawable.*) |kept| kept.release();
-            drawable.* = null;
-        }
-    }
-};
-
 fn draw(
     context: *anyopaque,
     packed_frame: *const core_window.PackedFrame,
@@ -682,33 +557,7 @@ fn draw(
     const host: *Host = @ptrCast(@alignCast(context));
     assert(frame.scale_factor > 0);
     assert(host.core.atlas_consumer_key == @intFromPtr(host.window));
-    const renderer = &host.window.renderer;
-    const viewport = window_mod.framebufferViewport(.{
-        .width = frame.viewport_width,
-        .height = frame.viewport_height,
-        .scale_factor = frame.scale_factor,
-    }, &renderer.limits.window);
-    if (viewport.scale_factor < frame.scale_factor and !host.viewport_clamp_logged) {
-        host.viewport_clamp_logged = true;
-        std.log.warn("core frame {d}: the window exceeds ResourceLimits.window's " ++
-            "framebuffer despite its content size cap (full screen?); drawing at scale " ++
-            "{d:.2} instead of {d:.2}.", .{
-            frame.frame_number,
-            viewport.scale_factor,
-            frame.scale_factor,
-        });
-    }
-    const size_px = viewport.size_px;
-    if (size_px.width != renderer.size_px.width or size_px.height != renderer.size_px.height) {
-        renderer.resize(size_px);
-    }
-    core_backend.checkCapabilities(renderer.capabilities(), packed_frame);
-    const uploads = host.core.resources.atlas_uploads;
-    core_backend.uploadPendingAtlases(renderer, uploads, host.core.atlas_consumer_key);
-    renderer.draw(packed_frame, viewport, clear);
-    if (frame_trace.enabled) {
-        host.presented.push(&host.core.trace, frame.frame_number, renderer.last_drawable);
-    }
+    host.frame_presenter.draw(packed_frame, frame, clear);
 }
 
 fn openDialog(
