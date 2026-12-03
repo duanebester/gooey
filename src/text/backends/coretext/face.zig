@@ -1,8 +1,14 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const ct = @import("bindings.zig");
 const types = @import("../../types.zig");
 const font_face_mod = @import("../../font_face.zig");
 const font_match = @import("../../font_match.zig");
+
+/// macOS registers San Francisco under its family name. iOS does not: asking for "SF Pro"
+/// there falls back to Helvetica, which lacks the medium and semibold faces, so iOS takes
+/// the system font itself, the same San Francisco, and its weights come from its traits.
+const sans_serif_name = if (builtin.os.tag == .ios) ".AppleSystemUIFont" else "SF Pro";
 
 const Metrics = types.Metrics;
 const GlyphMetrics = types.GlyphMetrics;
@@ -49,7 +55,7 @@ pub const CoreTextFace = struct {
             else => blk: {
                 const name = switch (style) {
                     .monospace => unreachable,
-                    .sans_serif => "SF Pro",
+                    .sans_serif => sans_serif_name,
                     .serif => "New York",
                     .system => ".AppleSystemUIFont",
                 };
