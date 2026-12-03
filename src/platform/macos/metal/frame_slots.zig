@@ -111,6 +111,17 @@ pub const FrameSlots = struct {
         assert(self.command_buffers[self.index] == null);
     }
 
+    /// Blocks until every committed command buffer has been scheduled on the GPU, so no
+    /// work is still being submitted when the app must stop using it.
+    pub fn waitUntilScheduled(self: *const Self) void {
+        assert(self.count <= pipelines.frame_count_max);
+        for (self.command_buffers[0..self.count]) |slot| {
+            const command_buffer = slot orelse continue;
+            assert(command_buffer.value != null);
+            command_buffer.msgSend(void, "waitUntilScheduled", .{});
+        }
+    }
+
     pub fn retire(self: *Self, command_buffer: objc.Object) void {
         assert(self.index < self.count);
         assert(self.command_buffers[self.index] == null);

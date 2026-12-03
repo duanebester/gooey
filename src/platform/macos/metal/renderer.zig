@@ -88,6 +88,15 @@ pub const Renderer = struct {
         self.* = undefined;
     }
 
+    /// Waits until the GPU has scheduled every frame already committed. iOS ends an app
+    /// that submits GPU work in the background, so the host calls this before it leaves
+    /// the foreground, with no draw in progress.
+    pub fn waitUntilScheduled(self: *const Self) void {
+        assert(self.device.value != null);
+        assert(self.command_buffer == null);
+        self.slots.waitUntilScheduled();
+    }
+
     pub fn capabilities(self: *const Self) backend.Capabilities {
         assert(self.device.value != null);
         assert(self.slots.count > 0);

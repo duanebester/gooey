@@ -930,6 +930,12 @@ const ios_info_plist =
     \\    <key>MinimumOSVersion</key><string>16.0</string>
     \\    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
     \\    <key>UILaunchScreen</key><dict/>
+    \\    <key>UISupportedInterfaceOrientations</key>
+    \\    <array>
+    \\        <string>UIInterfaceOrientationPortrait</string>
+    \\        <string>UIInterfaceOrientationLandscapeLeft</string>
+    \\        <string>UIInterfaceOrientationLandscapeRight</string>
+    \\    </array>
     \\    <key>UIApplicationSceneManifest</key>
     \\    <dict>
     \\        <key>UIApplicationSupportsMultipleScenes</key><false/>

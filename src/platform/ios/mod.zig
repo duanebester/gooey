@@ -5,6 +5,8 @@ pub const platform = @import("platform.zig");
 pub const window = @import("window.zig");
 pub const uikit = @import("uikit.zig");
 pub const core_host = @import("core_host.zig");
+pub const touch = @import("touch.zig");
+pub const play = @import("play.zig");
 
 pub const metal = @import("../macos/metal/metal.zig");
 

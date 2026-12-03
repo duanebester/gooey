@@ -32,6 +32,13 @@ extern "c" fn dispatch_async_f(
     context: ?*anyopaque,
     work: *const fn (context: ?*anyopaque) callconv(.c) void,
 ) void;
+extern "c" fn dispatch_after_f(
+    when: u64,
+    queue: *anyopaque,
+    context: ?*anyopaque,
+    work: *const fn (context: ?*anyopaque) callconv(.c) void,
+) void;
+extern "c" fn dispatch_time(when: u64, delta_ns: i64) u64;
 extern "c" var _dispatch_main_q: u8;
 extern "c" var NSRunLoopCommonModes: objc.c.id;
 extern "c" fn CACurrentMediaTime() f64;
@@ -52,6 +59,19 @@ pub fn dispatchMain(
 ) void {
     assert(@intFromPtr(context) != 0);
     dispatch_async_f(@ptrCast(&_dispatch_main_q), context, work);
+}
+
+/// Runs `work(context)` on the main queue once `delay_ns` passed.
+pub fn dispatchMainAfter(
+    delay_ns: u64,
+    context: *anyopaque,
+    work: *const fn (context: ?*anyopaque) callconv(.c) void,
+) void {
+    assert(@intFromPtr(context) != 0);
+    assert(delay_ns <= std.math.maxInt(i64));
+    const dispatch_time_now: u64 = 0;
+    const when = dispatch_time(dispatch_time_now, @intCast(delay_ns));
+    dispatch_after_f(when, @ptrCast(&_dispatch_main_q), context, work);
 }
 
 /// A CADisplayLink and the thread whose run loop it fires on. The link is created on the
@@ -92,6 +112,14 @@ pub const RenderLoop = struct {
         self.thread = null;
         self.link.release();
         assert(self.thread == null);
+    }
+
+    /// Stops or restarts the link's callbacks; the thread stays parked in its run loop,
+    /// so pausing and resuming neither creates nor frees anything.
+    pub fn setPaused(self: *RenderLoop, paused: bool) void {
+        assert(self.thread != null);
+        self.link.msgSend(void, "setPaused:", .{paused});
+        assert(self.link.msgSend(bool, "isPaused", .{}) == paused);
     }
 
     pub fn running(self: *const RenderLoop) bool {

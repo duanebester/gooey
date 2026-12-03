@@ -196,6 +196,7 @@ test {
     inline for (.{
         @import("platform/linux/vk_types.zig"),
         @import("platform/mesh_edges.zig"),
+        @import("platform/ios/touch.zig"),
         @import("platform/scissor.zig"),
 
         @import("platform/cpu/raster.zig"),

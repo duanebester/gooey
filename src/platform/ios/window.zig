@@ -2,9 +2,10 @@
 //! a UIView backed by a CAMetalLayer that the shared Metal renderer draws into.
 //!
 //! The window fills its scene. Its size is in points and its drawable in pixels, at the
-//! screen's scale factor, clamped to `ResourceLimits.window` as on macOS. The size is read
-//! once at creation: rotation, safe-area insets, and keyboard insets update `size` through
-//! a later resize path, the same way macOS's `handleResize` does.
+//! screen's scale factor, clamped to `ResourceLimits.window` as on macOS. Rotation and
+//! other size changes arrive as layout passes on the view; `readLayout` reports the new
+//! size, scale, and safe-area insets, and the presenter resizes the drawable on the next
+//! frame, as on macOS.
 
 const std = @import("std");
 const objc = @import("objc");
@@ -16,6 +17,7 @@ const metal = @import("../macos/metal/metal.zig");
 const metal_host = @import("../macos/metal_host.zig");
 const platform = @import("platform.zig");
 const uikit = @import("uikit.zig");
+const element = @import("../../core/element.zig");
 
 const assert = std.debug.assert;
 
@@ -120,7 +122,67 @@ pub const Window = struct {
         layer.msgSend(void, "setPixelFormat:", .{uikit.pixel_format_bgra8_unorm});
         // Every core frame clears the whole drawable, so the layer composites as opaque.
         layer.msgSend(void, "setOpaque:", .{true});
+        // Two fingers must reach the view for core to recognise a pinch.
+        view.msgSend(void, "setMultipleTouchEnabled:", .{true});
         return view;
+    }
+
+    /// The view's size in points, its screen's scale, and the edges system UI covers.
+    pub const Layout = struct {
+        size: geometry.Size(f64),
+        scale_factor: f64,
+        safe_area: element.Edges,
+    };
+
+    pub fn readLayout(self: *const Window) Layout {
+        assert(self.view.value != null);
+        const bounds = self.view.msgSend(uikit.CGRect, "bounds", .{});
+        const traits = self.view.msgSend(objc.Object, "traitCollection", .{});
+        const scale_factor = traits.msgSend(f64, "displayScale", .{});
+        const insets = self.view.msgSend(uikit.UIEdgeInsets, "safeAreaInsets", .{});
+        assert(insets.top >= 0);
+        assert(insets.bottom >= 0);
+        return .{
+            .size = geometry.Size(f64).init(bounds.size.width, bounds.size.height),
+            // A view not yet in a window reports scale 0; keep the screen's until it is.
+            .scale_factor = if (scale_factor >= 1) scale_factor else self.scale_factor,
+            .safe_area = .{
+                .top = @floatCast(insets.top),
+                .right = @floatCast(insets.right),
+                .bottom = @floatCast(insets.bottom),
+                .left = @floatCast(insets.left),
+            },
+        };
+    }
+
+    /// Adopts a new size and scale from `readLayout`; the drawable follows on the next
+    /// frame the presenter draws.
+    pub fn applySize(self: *Window, size: geometry.Size(f64), scale_factor: f64) void {
+        assert(size.width >= 1);
+        assert(size.height >= 1);
+        assert(scale_factor >= 1);
+        if (scale_factor != self.scale_factor) {
+            self.view.msgSend(void, "setContentScaleFactor:", .{scale_factor});
+        }
+        self.size = size;
+        self.scale_factor = scale_factor;
+    }
+
+    /// Asks the scene to rotate to `mask`, a `UIInterfaceOrientationMask`. The rotation
+    /// arrives later as a layout pass.
+    pub fn requestOrientation(self: *const Window, mask: c_ulong) void {
+        assert(mask != 0);
+        const scene = self.ui_window.msgSend(objc.Object, "windowScene", .{});
+        assert(scene.value != null);
+        const Preferences = objc.getClass("UIWindowSceneGeometryPreferencesIOS") orelse return;
+        const preferences = Preferences.msgSend(objc.Object, "alloc", .{})
+            .msgSend(objc.Object, "initWithInterfaceOrientations:", .{mask});
+        assert(preferences.value != null);
+        defer preferences.release();
+        scene.msgSend(void, "requestGeometryUpdateWithPreferences:errorHandler:", .{
+            preferences.value,
+            @as(?*anyopaque, null),
+        });
     }
 
     pub fn deinit(self: *Window) void {

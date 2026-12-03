@@ -9,10 +9,26 @@ const assert = std.debug.assert;
 pub const CGPoint = extern struct { x: f64, y: f64 };
 pub const CGSize = extern struct { width: f64, height: f64 };
 pub const CGRect = extern struct { origin: CGPoint, size: CGSize };
+pub const UIEdgeInsets = extern struct { top: f64, left: f64, bottom: f64, right: f64 };
+
+/// Foundation's fast-enumeration cursor: `countByEnumeratingWithState:objects:count:`
+/// fills `items_ptr` with up to `count` objects without allocating.
+pub const NSFastEnumerationState = extern struct {
+    state: c_ulong,
+    items_ptr: ?[*]objc.c.id,
+    mutations_ptr: ?*c_ulong,
+    extra: [5]c_ulong,
+};
+
+/// `UIInterfaceOrientationMask` bits.
+pub const orientation_mask_portrait: c_ulong = 1 << 1;
+pub const orientation_mask_landscape_right: c_ulong = 1 << 3;
 
 comptime {
     assert(@sizeOf(CGRect) == 32);
     assert(@sizeOf(CGSize) == 16);
+    assert(@sizeOf(UIEdgeInsets) == 32);
+    assert(@sizeOf(NSFastEnumerationState) == 64);
 }
 
 /// `MTLPixelFormatBGRA8Unorm`, the format the shared Metal renderer's pipelines target.
