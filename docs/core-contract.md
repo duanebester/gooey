@@ -1901,7 +1901,7 @@ wrappers for list iteration.
       core to tell the root box from the rest; and padding that reads zero off iOS keeps
       one layout for every platform with no configuration.
 
-34. **Keyboard insets and Apple shortcuts on iOS (2026-12-03, pending approval by Duane).**
+34. **Keyboard insets and Apple shortcuts on iOS (2026-12-03, approved by Duane 2026-12-03).**
     No event or signature changes; two meanings widen.
     - **The software keyboard is part of the safe area.** While the docked keyboard
       shows, `WindowEvent.safe_area.bottom` and `cx.safeArea().bottom` are the larger of
