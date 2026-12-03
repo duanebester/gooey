@@ -1885,7 +1885,7 @@ wrappers for list iteration.
       `touch_count_gesture_min` 2. A finger past it panics naming the pool, capacity,
       fingers in use, the touch id, and the frame.
 
-33. **Safe-area insets (2026-12-03, pending approval by Duane).** New
+33. **Safe-area insets (2026-12-03, approved by Duane 2026-12-03).** New
     `WindowEvent.safe_area: Edges` carries the window edges system UI covers, in points:
     on iOS the status bar, Dynamic Island, home indicator, and landscape camera sides,
     sent at the first layout and again on every rotation or size change. New
