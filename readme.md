@@ -2,7 +2,7 @@
 
 A GPU-accelerated UI library for Zig. It targets macOS (Metal), Linux (Wayland with
 Vulkan or a CPU renderer, or the kernel framebuffer), Windows (Win32 with Vulkan or
-Direct3D 11), and the browser (WASM with WebGPU).
+Direct3D 11), and the browser (WASM with WebGPU). iOS (Metal) is in progress.
 
 Join the [Gooey discord](https://discord.gg/bmzAZnZJyw)
 
@@ -1218,6 +1218,36 @@ fn toolbar(cx: *gooey.Cx) void {
     } }, .{ HistoryButton{}, SettingsButton{} }));
 }
 ```
+
+### iOS (in progress)
+
+The same app code runs on iPhone and iPad through UIKit, sharing macOS's Metal renderer,
+CoreText, and CoreGraphics. Working: one full-screen window at native scale, rotation,
+background pause, touch (tap, drag, fling, pinch), and safe-area insets. Pad the root with
+`cx.safeArea()` so content clears the status bar and home indicator while its background
+fills the screen, and pick `.iphone_standard` limits on iOS for a 3x framebuffer:
+
+```zig
+.limits = if (builtin.os.tag == .ios) .iphone_standard else .standard,
+// in render:
+.padding = cx.safeArea().plus(.all(24)),
+```
+
+```bash
+zig build ios-sim -Dexample=dashboard   # booted Simulator, ad-hoc signed
+zig build ios-device -Dexample=dashboard \
+  -Dios-profile=<path>.mobileprovision -Dios-device-id=<udid>
+```
+
+`ios-device` needs Xcode with support for the phone's iOS version, Developer Mode on the
+phone, and a development profile for `dev.gooey.<example>` that lists the device (Xcode's
+automatic signing creates one). Trust the developer once under Settings, General, VPN &
+Device Management. Debug builds replay touches from `SIMCTL_CHILD_GOOEY_PLAY`, such as
+`"tap 335 104;drag 200 700 200 250 400;pinch 100 450 60 180 500;rotate landscape"`, since
+`simctl` cannot tap.
+
+Not yet: text input and the software keyboard, keyboard insets, clipboard, VoiceOver, file
+dialogs, and app icons or launch screens. iOS has one window, so `effects.openWindow` fails.
 
 ### Linux
 
