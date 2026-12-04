@@ -36,7 +36,7 @@ concurrency:
 
 env:
   # Must be >= 0.17.0: build.zig.zon sets minimum_zig_version to 0.17.0.
-  ZIG_VERSION: "0.17.0"
+  ZIG_VERSION: "0.17.1"
 
 jobs:
   # ==========================================================================
@@ -283,8 +283,12 @@ jobs:
             zig-cache-macos-${{ matrix.optimize }}-
             zig-cache-macos-
 
+      # Debug builds every example. Release modes build only the todo app,
+      # because optimizing all examples dominates the job's run time.
       - name: Build (${{ matrix.optimize }})
-        run: zig build -Doptimize=${{ matrix.optimize }}
+        run: >-
+          zig build ${{ matrix.optimize != 'Debug' && 'todo' || '' }}
+          -Doptimize=${{ matrix.optimize }}
 
   # ==========================================================================
   # WebAssembly Build

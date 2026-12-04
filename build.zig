@@ -212,6 +212,11 @@ pub fn build(b: *std.Build) void {
             if (std.mem.eql(u8, example.name, "todo")) todo_exe = example_exe;
         }
         const exe = todo_exe.?;
+        // CI builds only this example in release modes, where optimizing every example
+        // costs about ten minutes per mode.
+        const todo_step = b.step("todo", "Build the todo example");
+        todo_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+
         const run_step = b.step("run", "Run the todo example");
         const run_cmd = b.addRunArtifact(exe);
         run_cmd.addPassthruArgs();
