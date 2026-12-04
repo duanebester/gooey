@@ -34,6 +34,7 @@ const platform_mod = @import("platform.zig");
 const window_mod = @import("window.zig");
 const touch_mod = @import("touch.zig");
 const keyboard = @import("keyboard.zig");
+const clipboard = @import("clipboard.zig");
 const uikit = @import("uikit.zig");
 const play = @import("play.zig");
 const metal_host = @import("../macos/metal_host.zig");
@@ -192,6 +193,7 @@ pub const Host = struct {
 
     pub fn initInPlace(self: *Host, options: Options) !void {
         assert(options.core.presenter == null);
+        assert(options.core.clipboard.service == null);
         assert(options.window.size.width >= 1);
         self.window = options.window;
         self.core = options.core;
@@ -212,6 +214,7 @@ pub const Host = struct {
         self.held_keys = .empty;
         self.keyboard_wanted = false;
         self.quit_ignored_logged = false;
+        self.core.clipboard.service = try clipboard.init();
         if (play.enabled) self.player.initInPlace(playSink(self));
         self.bindCore();
         errdefer self.unbindCore();
@@ -259,6 +262,8 @@ pub const Host = struct {
         self.core.presenter = null;
         self.core.bindWake(null);
         self.core.unbindScreenReader();
+        clipboard.deinit(&self.core.clipboard.service.?);
+        self.core.clipboard.service = null;
     }
 
     pub fn scheduleTick(self: *Host) void {

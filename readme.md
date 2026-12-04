@@ -1262,8 +1262,12 @@ Device Management. Debug builds replay touches from `SIMCTL_CHILD_GOOEY_PLAY`, s
 `"tap 335 104;drag 200 700 200 250 400;pinch 100 450 60 180 500;rotate landscape"`, plus
 `type TEXT` and `key cmd-a`, since `simctl` cannot tap or type.
 
+Text fields use the iOS clipboard with hardware Command-X, Command-C, and Command-V.
+iOS may ask before reading another app's clipboard. Gooey reads only on explicit Paste;
+it does not yet provide the system edit menu or an on-screen paste control.
+
 Not yet: full `UITextInput` (autocorrect, dictation, CJK composition, caret loupe),
-clipboard, VoiceOver, and file dialogs. iOS has one window, so `effects.openWindow` fails.
+VoiceOver, and file dialogs. iOS has one window, so `effects.openWindow` fails.
 
 ### Linux
 
