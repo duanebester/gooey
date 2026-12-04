@@ -23,6 +23,7 @@ pub const WindowEvent = union(enum) {
 pub const TitleBar = enum {
     standard,
     transparent,
+    hidden,
 
     pub const Inset = struct {
         top: f32 = 0,

@@ -1919,6 +1919,23 @@ wrappers for list iteration.
       platform, so hardware keyboards on iPhone and iPad get Command shortcuts (Cmd-A,
       Cmd-Z), as UIKit apps do, instead of the PC set's Control.
 
+35. **Pointer position and a hidden title bar (2026-12-04, approved by Duane 2026-12-04).**
+    Two additions for apps that draw their own chrome and pointer-following effects.
+    - **`Cx.pointerPosition() ?geometry.PointF`** returns the latest mouse position in
+      logical window points, or null before the pointer enters or after it leaves. It reads
+      the position the window already tracks for hover, so it adds no storage and no event.
+      Reading it does not request a frame; an effect that follows the pointer inside one hit
+      target schedules frames with `requestRenderAfter`. Chosen over a per-box pointer
+      callback because a render that already knows its bounds (`cx.bounds`) needs only the
+      point, and a callback would add a handler slot to every box for one use.
+    - **`TitleBar.hidden`** extends content under the strip like `.transparent` and also hides
+      the close, minimize and zoom buttons. The window keeps its titled style, so it still
+      resizes, becomes key, takes the menu's Close and Quit, and drags or zooms from empty
+      strip space. `titleBarInset()` reports the strip's `top` with zero `left` and `right`.
+      Chosen over a borderless window because a borderless `NSWindow` cannot become key
+      without a subclass and loses resizing and the system drag. Other platforms ignore it,
+      as they ignore `.transparent`.
+
 ## Open questions
 
 None.

@@ -157,7 +157,7 @@ pub const Window = struct {
 
         const style_full_size_content: u64 = 1 << 15;
         const style_mask: u64 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) |
-            if (options.title_bar == .transparent) style_full_size_content else 0;
+            if (options.title_bar != .standard) style_full_size_content else 0;
 
         const content_rect = NSRect{
             .origin = .{ .x = 100, .y = 100 },
@@ -181,10 +181,11 @@ pub const Window = struct {
         assert(!self.ns_window.msgSend(bool, "isReleasedWhenClosed", .{}));
 
         self.setTitle(options.title);
-        if (options.title_bar == .transparent) {
+        if (options.title_bar != .standard) {
             const ns_window_title_hidden: c_long = 1;
             self.ns_window.msgSend(void, "setTitlebarAppearsTransparent:", .{true});
             self.ns_window.msgSend(void, "setTitleVisibility:", .{ns_window_title_hidden});
+            if (options.title_bar == .hidden) self.hideTitleBarButtons();
         }
 
         self.scale_factor = self.ns_window.msgSend(f64, "backingScaleFactor", .{});
@@ -200,9 +201,20 @@ pub const Window = struct {
         self.ns_view = try input_view.create(view_frame, self);
         self.ns_window.msgSend(void, "setContentView:", .{self.ns_view.value});
         assert(self.ns_view.value != null);
-        if (self.title_bar == .transparent) self.title_bar_inset = self.measureTitleBarInset();
+        if (self.title_bar != .standard) self.title_bar_inset = self.measureTitleBarInset();
         assert(std.meta.eql(self.title_bar_inset, TitleBar.Inset{}) or
-            self.title_bar == .transparent);
+            self.title_bar != .standard);
+    }
+
+    fn hideTitleBarButtons(self: *const Self) void {
+        assert(self.title_bar == .hidden);
+        assert(self.ns_window.value != null);
+        // Keep the titled style for key-window, resize and menu behavior.
+        for ([_]c_ulong{ 0, 1, 2 }) |kind| {
+            const button = self.ns_window.msgSend(objc.c.id, "standardWindowButton:", .{kind});
+            assert(button != null);
+            objc.Object.fromId(button).msgSend(void, "setHidden:", .{true});
+        }
     }
 
     pub fn setCloseCallback(self: *Self, callback: ?CloseCallback) void {
@@ -261,7 +273,7 @@ pub const Window = struct {
         assert(self.core == null);
         assert(self.ns_view.value != null);
         self.core = binding;
-        if (self.title_bar == .transparent) {
+        if (self.title_bar != .standard) {
             binding.queue.push(.{ .window = .{ .title_bar = self.title_bar_inset } });
         }
     }
@@ -306,7 +318,7 @@ pub const Window = struct {
         assert(new_scale > 0);
         if (new_scale != self.size_limits_scale) self.applySizeLimits(new_scale);
         assert(self.size_limits_scale == new_scale);
-        if (self.title_bar == .transparent) self.updateTitleBarInset();
+        if (self.title_bar != .standard) self.updateTitleBarInset();
 
         const bounds: NSRect = self.ns_view.msgSend(NSRect, "bounds", .{});
 
@@ -439,7 +451,7 @@ pub const Window = struct {
     }
 
     fn updateTitleBarInset(self: *Self) void {
-        assert(self.title_bar == .transparent);
+        assert(self.title_bar != .standard);
         const inset = self.measureTitleBarInset();
         if (std.meta.eql(inset, self.title_bar_inset)) return;
         self.title_bar_inset = inset;
@@ -449,11 +461,12 @@ pub const Window = struct {
     }
 
     fn measureTitleBarInset(self: *const Self) TitleBar.Inset {
-        assert(self.title_bar == .transparent);
+        assert(self.title_bar != .standard);
         assert(self.ns_view.value != null);
         const bounds: NSRect = self.ns_view.msgSend(NSRect, "bounds", .{});
         const layout: NSRect = self.ns_window.msgSend(NSRect, "contentLayoutRect", .{});
         const strip_height = bounds.size.height - (layout.origin.y + layout.size.height);
+        if (self.title_bar == .hidden) return .{ .top = @floatCast(@max(0, strip_height)) };
         const close_button: c_ulong = 0;
         const zoom_button: c_ulong = 2;
         const close = self.buttonRect(close_button) orelse return .{};
@@ -483,7 +496,7 @@ pub const Window = struct {
     pub fn titleStripTakesPress(self: *const Self, position: geometry.Point(f64)) bool {
         assert(std.math.isFinite(position.x));
         assert(std.math.isFinite(position.y));
-        if (self.title_bar != .transparent) return false;
+        if (self.title_bar == .standard) return false;
         if (!(position.y < self.title_bar_inset.top)) return false;
         const binding = self.core orelse return true;
         return !binding.query.pressClaims(.{
@@ -495,7 +508,7 @@ pub const Window = struct {
     pub fn pressTitleBar(self: *Self, event: objc.c.id, mouse: input.MouseEvent) void {
         assert(event != null);
         assert(mouse.button == .left);
-        if (self.title_bar != .transparent) return;
+        if (self.title_bar == .standard) return;
         if (!(mouse.position.y < self.title_bar_inset.top)) return;
         if (mouse.click_count == 2) {
             self.titleBarDoubleClick();
@@ -505,7 +518,7 @@ pub const Window = struct {
     }
 
     fn titleBarDoubleClick(self: *Self) void {
-        assert(self.title_bar == .transparent);
+        assert(self.title_bar != .standard);
         const NSUserDefaults = objc.getClass("NSUserDefaults") orelse return;
         const NSString = objc.getClass("NSString") orelse return;
         const defaults = NSUserDefaults.msgSend(objc.Object, "standardUserDefaults", .{});
@@ -710,13 +723,13 @@ pub fn contentSizeMax(
     return size;
 }
 
-test "a window opens with either title bar and only a transparent one has an inset" {
+test "window title bar modes preserve the drag strip and hide only the requested controls" {
     const gpa = std.testing.allocator;
     const plat = try gpa.create(platform.MacPlatform);
     defer gpa.destroy(plat);
     try plat.initInPlace();
     defer plat.deinit();
-    for ([_]TitleBar{ .standard, .transparent }) |title_bar| {
+    for ([_]TitleBar{ .standard, .transparent, .hidden }) |title_bar| {
         const window = try Window.init(gpa, plat, &.{
             .title = "title bar check",
             .width = 320,
@@ -729,6 +742,21 @@ test "a window opens with either title bar and only a transparent one has an ins
         switch (title_bar) {
             .standard => try std.testing.expectEqual(TitleBar.Inset{}, window.title_bar_inset),
             .transparent => try std.testing.expect(window.title_bar_inset.top > 0),
+            .hidden => {
+                const inset = window.title_bar_inset;
+                try std.testing.expect(inset.top > 0);
+                try std.testing.expectEqual(@as(f32, 0), inset.left);
+                try std.testing.expectEqual(@as(f32, 0), inset.right);
+                const strip_middle: geometry.Point(f64) = .{ .x = 20, .y = inset.top / 2 };
+                try std.testing.expect(window.titleStripTakesPress(strip_middle));
+                try std.testing.expect(!window.titleStripTakesPress(.{ .x = 20, .y = inset.top }));
+            },
+        }
+        for ([_]c_ulong{ 0, 1, 2 }) |kind| {
+            const button = window.ns_window.msgSend(objc.c.id, "standardWindowButton:", .{kind});
+            try std.testing.expect(button != null);
+            const hidden = objc.Object.fromId(button).msgSend(bool, "isHidden", .{});
+            try std.testing.expectEqual(title_bar == .hidden, hidden);
         }
     }
 }

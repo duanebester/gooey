@@ -274,6 +274,10 @@ fn pinCx() void {
         _ = plus;
         _ = @as(gooey.TitleBar.Inset, .{ .top = 0, .left = 0, .right = 0 });
         _ = @as(@FieldType(gooey.Config(struct {}), "title_bar"), .transparent);
+        _ = @as(@FieldType(gooey.Config(struct {}), "title_bar"), .hidden);
+        const PointF = gooey.internals.geometry.PointF;
+        const pointer_position: fn (*const Cx) ?PointF = Cx.pointerPosition;
+        _ = pointer_position;
         _ = @as(@FieldType(gooey.Config(struct {}), "min_width"), 0);
         _ = @as(@FieldType(gooey.Config(struct {}), "min_height"), 0);
         const measure: fn (*Cx, []const u8, gooey.ui.Text, f32) Cx.TextSize = Cx.measureText;
@@ -321,11 +325,11 @@ fn pinExact() void {
             "Link",
         });
         expectDecls(gooey.Cx, "gooey.Cx", &.{
-            "ScrollPosition", "state",         "theme",              "fontMetrics", "id",
-            "hovered",        "focused",       "requestRenderAfter", "now",         "limits",
-            "bounds",         "scroll",        "drag",               "on",          "retain",
-            "get",            "release",       "render",             "measureText", "TextSize",
-            "measureRich",    "titleBarInset", "focusVisibleWithin", "safeArea",
+            "ScrollPosition", "state",           "titleBarInset",      "fontMetrics", "theme",
+            "hovered",        "focused",         "requestRenderAfter", "now",         "limits",
+            "bounds",         "scroll",          "drag",               "on",          "retain",
+            "get",            "release",         "render",             "measureText", "TextSize",
+            "measureRich",    "pointerPosition", "focusVisibleWithin", "safeArea",    "id",
         });
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",
