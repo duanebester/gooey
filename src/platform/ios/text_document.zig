@@ -38,6 +38,8 @@ pub const Document = struct {
 
     pub fn selected(self: *const Document) Range {
         const mark = self.mark orelse return self.selection;
+        assert(mark.selected.start >= self.selection.start);
+        assert(mark.selected.end <= self.selection.start + mark.len);
         return mark.selected;
     }
 
@@ -46,10 +48,17 @@ pub const Document = struct {
         return .{ .start = self.selection.start, .end = self.selection.start + mark.len };
     }
 
-    pub fn snapshotMatches(self: *const Document, incoming: ?*const engine.ImeDocument) bool {
+    pub fn snapshotMatches(
+        self: *const Document,
+        incoming: ?*const engine.ImeDocument,
+        check_bytes: bool,
+    ) bool {
         const source = incoming orelse return self.owner == .root;
         if (self.owner != source.owner) return false;
         if (self.revision != source.revision) return false;
+        if (check_bytes) {
+            if (!std.mem.eql(u8, self.committed[0..self.len], source.bytes)) return false;
+        }
         if (self.selection.start != source.selection.start) return false;
         if (self.selection.end != source.selection.end) return false;
         if (self.marked()) |range| {
@@ -62,12 +71,11 @@ pub const Document = struct {
         const owner = if (incoming) |source| source.owner else .root;
         if (self.owner != owner) self.serial += 1;
         self.owner = owner;
+        self.clearMark();
         const source = incoming orelse {
             @memset(self.committed[0..self.len], 0);
-            if (self.mark != null) @memset(self.composed[0..self.text().len], 0);
             self.len = 0;
             self.selection = .{ .start = 0, .end = 0 };
-            self.mark = null;
             return;
         };
         assert(source.bytes.len <= self.committed.len);
@@ -86,10 +94,8 @@ pub const Document = struct {
     pub fn setMark(self: *Document, preedit: []const u8, selection_units: Range) void {
         assert(self.selection.start <= self.selection.end);
         assert(self.selection.end <= self.len);
-        if (preedit.len == 0) {
-            self.mark = null;
-            return;
-        }
+        self.clearMark();
+        if (preedit.len == 0) return;
         const before = self.selection.start;
         const after = self.committed[self.selection.end..self.len];
         assert(before + preedit.len + after.len <= self.composed.len);
@@ -103,9 +109,20 @@ pub const Document = struct {
         };
         self.mark = .{
             .len = @intCast(preedit.len),
-            .selected = .{ .start = before + mark_selection.start, .end = before + mark_selection.end },
+            .selected = .{
+                .start = before + mark_selection.start,
+                .end = before + mark_selection.end,
+            },
         };
         assert(self.selected().end <= mark_end);
+    }
+
+    pub fn clearMark(self: *Document) void {
+        const mark = self.mark orelse return;
+        assert(mark.len > 0);
+        assert(self.selection.start + mark.len <= self.composed.len);
+        @memset(self.composed[0..self.text().len], 0);
+        self.mark = null;
     }
 
     pub fn replace(self: *Document, range: Range, value: []const u8) ?Edit {
@@ -116,6 +133,7 @@ pub const Document = struct {
             .range = edit_range,
             .capacity = self.capacity,
         }, value) orelse return null;
+        self.clearMark();
         const revision = self.revision;
         const cursor = range.start + kept;
         const tail = self.committed[range.end..self.len];
@@ -126,10 +144,11 @@ pub const Document = struct {
             std.mem.copyForwards(u8, target, tail);
         }
         @memcpy(self.committed[range.start..cursor], value[0..kept]);
+        const previous_len = self.len;
         self.len = cursor + @as(u32, @intCast(tail.len));
+        if (self.len < previous_len) @memset(self.committed[self.len..previous_len], 0);
         if (range.start != range.end or kept > 0) self.revision +%= 1;
         self.selection = .{ .start = cursor, .end = cursor };
-        self.mark = null;
         assert(self.len <= self.capacity);
         return .{
             .owner = self.owner,

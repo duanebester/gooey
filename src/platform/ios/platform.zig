@@ -39,8 +39,8 @@ pub const ViewEvents = struct {
     /// `presses` is the `NSSet` of `UIPress` that changed in `phase`. Returns whether Gooey
     /// consumed them; otherwise UIView's handling runs, which feeds UIKit's text system.
     presses: *const fn (context: *anyopaque, phase: PressPhase, presses: objc.Object) bool,
-    /// `UIKeyInput`: committed text from the software keyboard or an unconsumed key press.
-    insert_text: *const fn (context: *anyopaque, text: []const u8) void,
+    /// `UIKeyInput`: committed NSString from UIKit, still owned by the caller.
+    insert_text: *const fn (context: *anyopaque, text: objc.c.id) void,
     /// `UIKeyInput`: the keyboard's delete key.
     delete_backward: *const fn (context: *anyopaque) void,
     /// The view to show in place of the software keyboard, or null for the keyboard.
@@ -135,15 +135,8 @@ const press_selectors = [3][:0]const u8{
     "pressesCancelled:withEvent:",
 };
 
-/// Hardware keys arrive as presses. The software keyboard reaches the view through
-/// `UIKeyInput`, the minimal text protocol: committed text and backspace, no caret, no
-/// selection, no marked text. Full `UITextInput` grows from here: marked text maps onto
-/// core's `composition` events as AppKit's `setMarkedText:` does, `selectedTextRange` and
-/// `textInRange:` read the focused field through `Query.imeSelectedRange` and a text
-/// snapshot query, `caretRectForPosition:` and `firstRectForRange:` come from
-/// `Query.imeCursorRect`, and `UITextPosition` and `UITextRange` become runtime classes
-/// holding UTF-16 offsets in a pool reserved at launch. That brings autocorrection,
-/// dictation, CJK input, and the caret loupe, and lets the traits below turn back on.
+/// Hardware keys arrive as presses. UIKit has a synchronous document interface for
+/// software input and unclaimed hardware input.
 fn addKeyboardMethods(view_class: objc.Class, ui_view: objc.Class) void {
     for (press_selectors, &super_presses) |name, *handler| {
         const imp = uikit.class_getMethodImplementation(ui_view.value, objc.sel(name).value);
@@ -156,14 +149,8 @@ fn addKeyboardMethods(view_class: objc.Class, ui_view: objc.Class) void {
     assert(view_class.addMethod("inputView", inputView));
     assert(view_class.addMethod("insertText:", insertText));
     assert(view_class.addMethod("deleteBackward", deleteBackward));
-    // Text fields own their content in core, so the keyboard may always offer delete.
-    assert(view_class.addMethod("hasText", answerYes));
-    assert(view_class.addMethod("autocorrectionType", autocorrectionType));
     assert(view_class.addMethod("autocapitalizationType", autocapitalizationType));
-    // UIKit shows the software keyboard only for a first responder that conforms to
-    // `UIKeyInput`, which UIKit itself registers.
-    const key_input = objc.getProtocol("UIKeyInput").?;
-    assert(objc.c.class_addProtocol(view_class.value, key_input.value) != 0);
+    @import("text_input.zig").register(view_class);
 }
 
 /// Makes `view` receive keyboard frame changes; `unobserveKeyboard` undoes it.
@@ -271,11 +258,6 @@ fn answerYes(view: objc.c.id, _: objc.c.SEL) callconv(.c) objc.c.BOOL {
     return 1;
 }
 
-fn autocorrectionType(view: objc.c.id, _: objc.c.SEL) callconv(.c) c_long {
-    assert(view != null);
-    return uikit.autocorrection_type_no;
-}
-
 fn autocapitalizationType(view: objc.c.id, _: objc.c.SEL) callconv(.c) c_long {
     assert(view != null);
     return uikit.autocapitalization_type_none;
@@ -290,9 +272,7 @@ fn inputView(view: objc.c.id, _: objc.c.SEL) callconv(.c) objc.c.id {
 fn insertText(view: objc.c.id, _: objc.c.SEL, text: objc.c.id) callconv(.c) void {
     assert(view != null);
     const events = IosPlatform.view_events orelse return;
-    // The UTF-8 copy is autoreleased; the core queue copies it before this returns.
-    const bytes = uikit.utf8(text) orelse return;
-    events.insert_text(events.context, bytes);
+    events.insert_text(events.context, text);
 }
 
 fn deleteBackward(view: objc.c.id, _: objc.c.SEL) callconv(.c) void {

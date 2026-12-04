@@ -5,10 +5,9 @@
 const std = @import("std");
 const objc = @import("objc");
 const Clipboard = @import("../../core/clipboard.zig");
+const uikit = @import("uikit.zig");
 
 const assert = std.debug.assert;
-const utf8_encoding: u32 = 0x08000100; // kCFStringEncodingUTF8
-const Range = extern struct { location: isize, length: isize };
 
 pub fn init() !Clipboard.Service {
     const UIPasteboard = objc.getClass("UIPasteboard") orelse return error.ClassNotFound;
@@ -30,19 +29,8 @@ fn read(context: *anyopaque, out: []u8) u32 {
     assert(out.len <= std.math.maxInt(u32));
     const pasteboard = objc.Object.fromId(context);
     // Query only on Paste, so merely focusing or rendering a field cannot prompt.
-    const string = pasteboard.msgSend(objc.c.id, "string", .{}) orelse return 0;
-    const capacity: isize = @intCast(out.len);
-    const length = CFStringGetLength(string);
-    assert(length >= 0);
-    // UTF-8 uses at least one byte per UTF-16 unit. Lossless conversion stops at the
-    // last whole scalar when either this range or the output would split the next one.
-    const range: Range = .{ .location = 0, .length = @min(length, capacity) };
-    var used: isize = 0;
-    const converted = CFStringGetBytes(string, range, utf8_encoding, 0, 0, out.ptr, capacity, &used);
-    assert(converted <= range.length);
-    assert(used >= 0);
-    assert(used <= capacity);
-    return @intCast(used);
+    const string = pasteboard.msgSend(objc.c.id, "string", .{});
+    return @intCast(uikit.readText(string, out).len);
 }
 
 fn write(context: *anyopaque, text: []const u8) void {
@@ -50,7 +38,13 @@ fn write(context: *anyopaque, text: []const u8) void {
     assert(std.unicode.utf8ValidateSlice(text));
     const pasteboard = objc.Object.fromId(context);
     // UIKit may retain the value after this call; it cannot borrow core's reusable buffer.
-    const string = CFStringCreateWithBytes(null, text.ptr, @intCast(text.len), utf8_encoding, 0) orelse {
+    const string = CFStringCreateWithBytes(
+        null,
+        text.ptr,
+        @intCast(text.len),
+        uikit.cf_utf8_encoding,
+        0,
+    ) orelse {
         std.log.warn("iOS clipboard: could not create a text snapshot", .{});
         return;
     };
@@ -58,17 +52,6 @@ fn write(context: *anyopaque, text: []const u8) void {
     pasteboard.msgSend(void, "setString:", .{string});
 }
 
-extern "c" fn CFStringGetLength(*const anyopaque) isize;
-extern "c" fn CFStringGetBytes(
-    *const anyopaque,
-    Range,
-    u32,
-    u8,
-    u8,
-    [*]u8,
-    isize,
-    *isize,
-) isize;
 extern "c" fn CFStringCreateWithBytes(
     ?*anyopaque,
     [*]const u8,
