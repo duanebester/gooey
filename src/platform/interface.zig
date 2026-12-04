@@ -115,7 +115,7 @@ pub const WindowOptions = struct {
     centered: bool = true,
 
     /// macOS: false creates the window ordered out, as a reserved slot for a window the app
-    /// opens later (contract decision 31). Other platforms show every window.
+    /// opens later. Other platforms show every window.
     visible: bool = true,
 
     title_bar: TitleBar = .standard,

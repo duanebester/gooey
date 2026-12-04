@@ -101,8 +101,8 @@ pub fn AppWith(comptime modifier: Modifier) type {
     });
 }
 
-/// One main window and up to one Inspector open at once (contract decision 31). Each
-/// window keeps its own frame open on the shared atlases, so the caches hold two.
+/// One main window and up to one Inspector open at once. Each window keeps its own frame
+/// open on the shared atlases, so the caches hold two.
 const limits = blk: {
     var value = gooey.ResourceLimits.nano;
     value.window.count_max = 2;

@@ -141,7 +141,7 @@ pub const Window = struct {
     }
 
     /// The view's size in points, its screen's scale, and the edges system UI covers. The
-    /// bottom edge includes the software keyboard while it shows (contract decision 33).
+    /// bottom edge includes the software keyboard while it shows.
     pub const Layout = struct {
         size: geometry.Size(f64),
         scale_factor: f64,

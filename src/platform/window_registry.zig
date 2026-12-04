@@ -28,7 +28,7 @@ pub const WindowRegistry = struct {
 
     active_window: ?WindowId,
 
-    /// The Linux and Windows hosts show one window (contract decision 31).
+    /// The Linux and Windows hosts show one window.
     pub const window_count_max: u32 = 1;
 
     const Self = @This();

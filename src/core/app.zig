@@ -61,7 +61,7 @@ pub fn Config(comptime State: type) type {
         menus: []const menu_mod.Item(State) = &.{.edit},
         /// Window kinds `effects.openWindow` opens beside the main window (macOS only).
         /// Each declares `title`, `width`, `height`, and `render(cx)`; together they share
-        /// `limits.window.count_max - 1` slots (contract decision 31).
+        /// `limits.window.count_max - 1` slots.
         windows: []const type = &.{},
         on_init: ?*const fn (state: *State, init: Init, effects: *Effects) void = null,
         on_deinit: ?*const fn (state: *State) void = null,
@@ -268,7 +268,7 @@ pub fn App(
             @compileError(std.fmt.comptimePrint("the budget must leave the debugger " ++
                 "overlay's headroom ({d} quads, {d} glyphs, {d} paint records) below the " ++
                 "framework ceilings; Debug and ReleaseSafe reserve it on top of the app's " ++
-                "limits (contract decision 16), so `.ceiling` is not an app profile: {s}", .{
+                "limits, so `.ceiling` leaves no room for the overlay: {s}", .{
                 debugger.overlay_quad_count_max,
                 debugger.overlay_glyph_count_max,
                 debugger.overlay_paint_record_count_max,
@@ -293,7 +293,7 @@ pub fn App(
         resources: app_resources.AppResources,
         window: Window,
         /// Reserved slots for windows past the main one, each with its own store over the
-        /// shared entity pools (contract decision 31).
+        /// shared entity pools.
         extra_windows: [extra_window_count]Window,
         extra_stores: [extra_window_count]handler_mod.Store,
         extra_store_pools: [extra_window_count][store_pool_count]handler_mod.EntityPool,
