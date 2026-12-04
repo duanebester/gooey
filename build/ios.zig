@@ -33,10 +33,11 @@ pub fn addSteps(
         .identity = b.option([]const u8, "ios-identity", "Signing identity for " ++
             "ios-device (default \"Apple Development\")") orelse "Apple Development",
         .profile = b.option([]const u8, "ios-profile", "The .mobileprovision ios-device " ++
-            "embeds; it must cover dev.gooey.<example> and the device"),
+            "embeds; it must cover the bundle ID and the device"),
         .device = b.option([]const u8, "ios-device-id", "The device ios-device installs " ++
             "on, as `xcrun devicectl list devices` names it (default: the only one)"),
     };
+    const metadata = Bundle.options(b, example_name orelse "todo");
     const example = switch (chooseExample(b, examples, example_name)) {
         .found => |found| found,
         .missing => |message| {
@@ -45,8 +46,15 @@ pub fn addSteps(
             return;
         },
     };
-    addSim(b, sim_step, optimize, build_options, example);
-    addDevice(b, device_step, optimize, build_options, example, &signing);
+    const bundle = metadata orelse {
+        const message = "ios: bundle ID must contain dot-separated ASCII letters, " ++
+            "numbers, or hyphens and be at most 255 bytes";
+        sim_step.dependOn(&b.addFail(message).step);
+        device_step.dependOn(&b.addFail(message).step);
+        return;
+    };
+    addSim(b, sim_step, optimize, build_options, example, &bundle);
+    addDevice(b, device_step, optimize, build_options, example, &bundle, &signing);
 }
 
 /// The example `-Dexample` names.
@@ -54,6 +62,53 @@ const Example = struct {
     name: []const u8,
     source: []const u8,
 };
+
+const Bundle = struct {
+    id: []const u8,
+    name: []const u8,
+    icon: std.Build.LazyPath,
+    launch: ?std.Build.LazyPath,
+    assets: std.Build.LazyPath,
+
+    fn options(b: *std.Build, example: []const u8) ?Bundle {
+        const id = b.option([]const u8, "ios-bundle-id", "Bundle ID (default dev.gooey.<example>)") orelse b.fmt("dev.gooey.{s}", .{example});
+        const name = b.option([]const u8, "ios-app-name", "Home Screen name (default example)") orelse example;
+        const icon = b.option([]const u8, "ios-icon", "Square PNG (default assets/gooey.png)") orelse "assets/gooey.png";
+        const assets = b.option([]const u8, "ios-assets", "Directory copied into .app/assets") orelse "assets";
+        const launch = b.option([]const u8, "ios-launch-storyboard", "Launch .storyboard source");
+        if (!validBundleId(id)) return null;
+        return .{
+            .id = id,
+            .name = xmlName(b, name),
+            .icon = filePath(b, icon),
+            .launch = if (launch) |path| filePath(b, path) else null,
+            .assets = filePath(b, assets),
+        };
+    }
+};
+
+fn validBundleId(id: []const u8) bool {
+    if (id.len > 255 or std.mem.indexOfScalar(u8, id, '.') == null) return false;
+    var labels = std.mem.splitScalar(u8, id, '.');
+    while (labels.next()) |label| {
+        if (label.len == 0) return false;
+        for (label) |byte| {
+            if (!std.ascii.isAlphanumeric(byte) and byte != '-') return false;
+        }
+    }
+    return true;
+}
+
+fn xmlName(b: *std.Build, name: []const u8) []const u8 {
+    const ampersands = std.mem.replaceOwned(u8, b.allocator, name, "&", "&amp;") catch @panic("OOM");
+    const less = std.mem.replaceOwned(u8, b.allocator, ampersands, "<", "&lt;") catch @panic("OOM");
+    return std.mem.replaceOwned(u8, b.allocator, less, ">", "&gt;") catch @panic("OOM");
+}
+
+fn filePath(b: *std.Build, path: []const u8) std.Build.LazyPath {
+    if (std.fs.path.isAbsolute(path)) return .{ .cwd_relative = path };
+    return b.path(path);
+}
 
 /// Where an iOS build runs: the booted Simulator, or a connected iPhone or iPad.
 const Destination = enum {
@@ -120,20 +175,21 @@ fn addSim(
     optimize: std.lang.Optimize,
     build_options: *std.Build.Module,
     example: Example,
+    metadata: *const Bundle,
 ) void {
     const sdk = sdkPath(b, .simulator) orelse {
         step.dependOn(&b.addFail("ios-sim: no iPhoneSimulator SDK (xcrun failed)").step);
         return;
     };
     const exe = addExecutable(b, optimize, build_options, sdk, .simulator, example);
-    const bundle = addBundleFiles(b, exe, .simulator, example.name);
+    const bundle = addBundleFiles(b, exe, .simulator, example.name, metadata);
     const app = addSignedCopy(b, bundle, example.name, &.{ "--sign", "-" }, null);
 
     const install_app = b.addSystemCommand(&.{ "xcrun", "simctl", "install", "booted" });
     install_app.addDirectoryArg(app);
     const launch = b.addSystemCommand(&.{
         "xcrun",                       "simctl", "launch",
-        "--terminate-running-process", "booted", bundleId(b, example.name),
+        "--terminate-running-process", "booted", metadata.id,
     });
     launch.step.dependOn(&install_app.step);
     step.dependOn(&launch.step);
@@ -147,11 +203,12 @@ fn addDevice(
     optimize: std.lang.Optimize,
     build_options: *std.Build.Module,
     example: Example,
+    metadata: *const Bundle,
     signing: *const Signing,
 ) void {
     const profile = signing.profile orelse {
         step.dependOn(&b.addFail("ios-device: pass -Dios-profile=<path to a " ++
-            ".mobileprovision> for dev.gooey.<example> that lists this device").step);
+            ".mobileprovision> for the bundle ID that lists this device").step);
         return;
     };
     const sdk = sdkPath(b, .device) orelse {
@@ -159,7 +216,7 @@ fn addDevice(
         return;
     };
     const exe = addExecutable(b, optimize, build_options, sdk, .device, example);
-    const bundle = addBundleFiles(b, exe, .device, example.name);
+    const bundle = addBundleFiles(b, exe, .device, example.name, metadata);
     _ = bundle.addCopyFile(.{ .cwd_relative = profile }, "embedded.mobileprovision");
 
     const decode = b.addSystemCommand(&.{ "security", "cms", "-D", "-i", profile, "-o" });
@@ -178,7 +235,7 @@ fn addDevice(
         "xcrun", "devicectl", "device", "process", "launch", "--terminate-existing",
     });
     addDeviceArg(launch, signing.device);
-    launch.addArg(bundleId(b, example.name));
+    launch.addArg(metadata.id);
     launch.step.dependOn(&install_app.step);
     step.dependOn(&launch.step);
 }
@@ -295,21 +352,59 @@ fn addExecutable(
     }
 }
 
-/// The bundle's files: the executable and a generated Info.plist.
+/// Packages resources with the executable before the signer sees the bundle.
 fn addBundleFiles(
     b: *std.Build,
     exe: std.Build.LazyPath,
     destination: Destination,
     name: []const u8,
+    metadata: *const Bundle,
 ) *std.Build.Step.WriteFile {
     const bundle = b.addWriteFiles();
     _ = bundle.addCopyFile(exe, name);
+    _ = bundle.addCopyDirectory(metadata.assets, "assets", .{});
+    addIcons(b, bundle, metadata.icon);
+    if (metadata.launch) |launch| {
+        const compile = b.addSystemCommand(&.{ "xcrun", "ibtool", "--minimum-deployment-target", "18.0", "--compile" });
+        const compiled = compile.addOutputDirectoryArg("LaunchScreen.storyboardc");
+        compile.addFileArg(launch);
+        _ = bundle.addCopyDirectory(compiled, "LaunchScreen.storyboardc", .{});
+    }
     _ = bundle.add("Info.plist", b.fmt(info_plist, .{
-        .bundle_id = bundleId(b, name),
-        .name = name,
+        .bundle_id = metadata.id,
+        .executable = name,
+        .name = metadata.name,
         .platform = destination.plistPlatform(),
+        .launch = if (metadata.launch != null)
+            "<key>UILaunchStoryboardName</key><string>LaunchScreen</string>"
+        else
+            "<key>UILaunchScreen</key><dict/>",
     }));
     return bundle;
+}
+
+fn addIcons(b: *std.Build, bundle: *std.Build.Step.WriteFile, source: std.Build.LazyPath) void {
+    const module = b.createModule(.{
+        .root_source_file = b.path("build/ios_icon.zig"),
+        .target = b.graph.host,
+        .optimize = .fast,
+        .link_libc = true,
+    });
+    module.linkFramework("CoreFoundation", .{});
+    module.linkFramework("CoreGraphics", .{});
+    module.linkFramework("ImageIO", .{});
+    const tool = b.addExecutable(.{ .name = "gooey-ios-icon", .root_module = module });
+    const run = b.addRunArtifact(tool);
+    run.addFileArg(source);
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "AppIcon60@2x.png", "120" },
+        .{ "AppIcon60@3x.png", "180" },
+        .{ "AppIcon76@2x.png", "152" },
+        .{ "AppIcon83.5@2x.png", "167" },
+    }) |entry| {
+        run.addArg(entry[1]);
+        _ = bundle.addCopyFile(run.addOutputFileArg(entry[0]), entry[0]);
+    }
 }
 
 /// Copies `bundle` to `<name>.app` and signs it with `sign_args`, plus `entitlements`
@@ -339,10 +434,6 @@ fn addSignedCopy(
     return signed.addCopyDirectory(app, b.fmt("{s}.app", .{name}), .{});
 }
 
-fn bundleId(b: *std.Build, name: []const u8) []const u8 {
-    return b.fmt("dev.gooey.{s}", .{name});
-}
-
 /// Gooey's runtime classes configure the scene, so the manifest only opts into the scene
 /// lifecycle with one scene: iOS Gooey apps have one window.
 const info_plist =
@@ -352,8 +443,21 @@ const info_plist =
     \\<plist version="1.0">
     \\<dict>
     \\    <key>CFBundleIdentifier</key><string>{[bundle_id]s}</string>
-    \\    <key>CFBundleExecutable</key><string>{[name]s}</string>
+    \\    <key>CFBundleExecutable</key><string>{[executable]s}</string>
     \\    <key>CFBundleName</key><string>{[name]s}</string>
+    \\    <key>CFBundleDisplayName</key><string>{[name]s}</string>
+    \\    <key>CFBundleIcons</key><dict>
+    \\        <key>CFBundlePrimaryIcon</key><dict>
+    \\            <key>CFBundleIconFiles</key><array><string>AppIcon60</string></array>
+    \\        </dict>
+    \\    </dict>
+    \\    <key>CFBundleIcons~ipad</key><dict>
+    \\        <key>CFBundlePrimaryIcon</key><dict>
+    \\            <key>CFBundleIconFiles</key><array>
+    \\                <string>AppIcon60</string><string>AppIcon76</string><string>AppIcon83.5</string>
+    \\            </array>
+    \\        </dict>
+    \\    </dict>
     \\    <key>CFBundlePackageType</key><string>APPL</string>
     \\    <key>CFBundleVersion</key><string>1</string>
     \\    <key>CFBundleShortVersionString</key><string>0.1</string>
@@ -361,7 +465,7 @@ const info_plist =
     \\    <key>LSRequiresIPhoneOS</key><true/>
     \\    <key>MinimumOSVersion</key><string>18.0</string>
     \\    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
-    \\    <key>UILaunchScreen</key><dict/>
+    \\    {[launch]s}
     \\    <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     \\    <key>UISupportedInterfaceOrientations</key>
     \\    <array>

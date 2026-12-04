@@ -1247,16 +1247,23 @@ zig build ios-device -Dexample=dashboard \
   -Dios-profile=<path>.mobileprovision -Dios-device-id=<udid>
 ```
 
+Set bundle metadata at build time: `-Dios-app-name` sets the Home Screen label and
+`-Dios-bundle-id` overrides `dev.gooey.<example>`. `-Dios-icon` takes one square PNG
+(default `assets/gooey.png`); the Zig build generates the iPhone and iPad sizes.
+Pass `-Dios-launch-storyboard=<file.storyboard>` for a custom launch screen; otherwise
+iOS uses a blank one. `-Dios-assets=<directory>` replaces the default `assets/` source;
+the directory is copied to `.app/assets/`, so `Painter.image("assets/logo.png", ...)`
+uses the same relative path on iOS and desktop.
+
 `ios-device` needs Xcode with support for the phone's iOS version, Developer Mode on the
-phone, and a development profile for `dev.gooey.<example>` that lists the device (Xcode's
+phone, and a development profile for the bundle ID that lists the device (Xcode's
 automatic signing creates one). Trust the developer once under Settings, General, VPN &
 Device Management. Debug builds replay touches from `SIMCTL_CHILD_GOOEY_PLAY`, such as
 `"tap 335 104;drag 200 700 200 250 400;pinch 100 450 60 180 500;rotate landscape"`, plus
 `type TEXT` and `key cmd-a`, since `simctl` cannot tap or type.
 
 Not yet: full `UITextInput` (autocorrect, dictation, CJK composition, caret loupe),
-clipboard, VoiceOver, file dialogs, and app icons or launch screens. iOS has one window, so
-`effects.openWindow` fails.
+clipboard, VoiceOver, and file dialogs. iOS has one window, so `effects.openWindow` fails.
 
 ### Linux
 

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const gooey = @import("gooey");
 
 const ui = gooey.ui;
@@ -6,6 +7,7 @@ const Cx = gooey.Cx;
 const Color = ui.Color;
 
 const assert = std.debug.assert;
+const phone_layout = builtin.os.tag == .ios;
 
 pub const State = struct {};
 
@@ -86,7 +88,7 @@ pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
         .width = .{ .grow = 1 },
         .height = .{ .grow = 1 },
-        .padding = .all(24),
+        .padding = cx.safeArea().plus(.all(if (phone_layout) 16 else 24)),
         .gap = 16,
         .background = .{ .rgba = background },
     } }, .{
@@ -96,9 +98,9 @@ pub fn render(cx: *Cx) void {
             .color = .{ .rgba = Color.white },
         }),
         ui.box(.{ .key = .{ .name = "images-scroll" }, .style = .{
-            .width = .{ .fixed = 852 },
+            .width = if (phone_layout) .{ .grow = 1 } else .{ .fixed = 852 },
             .height = .{ .grow = 1 },
-            .padding = .all(4),
+            .padding = .{ .top = 4, .bottom = 4, .left = 4, .right = if (phone_layout) 12 else 4 },
             .gap = 24,
             .background = .{ .rgba = background },
             .scroll = .{},
@@ -126,6 +128,8 @@ const Section = struct {
             }),
             ui.box(.{ .style = .{
                 .direction = .row,
+                .width = if (phone_layout) .{ .grow = 1 } else .fit,
+                .wrap = phone_layout,
                 .gap = 16,
                 .padding = .all(16),
                 .background = .{ .rgba = panel },
