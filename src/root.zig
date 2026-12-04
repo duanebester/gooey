@@ -162,7 +162,8 @@ fn wasmLogFn(
         .debug => "[debug] ",
     };
     var buf: [1024]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, prefix ++ format, args) catch return;
+    const msg = std.fmt.bufPrint(&buf, prefix ++ format, args) catch
+        prefix ++ "Gooey log message too long";
     if (level == .err) {
         web_imports.consoleError(msg.ptr, @intCast(msg.len));
     } else {
@@ -215,8 +216,10 @@ test {
         @import("image/atlas.zig"),
         @import("image/loader.zig"),
 
+        @import("accessibility/debug.zig"),
         @import("accessibility/integration_test.zig"),
         @import("accessibility/tree.zig"),
+        @import("core/frame_trace.zig"),
 
         @import("geometry/triangulator.zig"),
 
@@ -237,6 +240,7 @@ test {
         std.testing.refAllDecls(@import("platform/eve/limits.zig"));
     }
     if (comptime builtin.os.tag == .linux and !isEmbeddedLinuxBackend()) {
+        _ = @import("platform/linux/clipboard.zig");
         _ = @import("platform/linux/vk_buffers.zig");
         _ = @import("platform/linux/vk_renderer.zig");
     }

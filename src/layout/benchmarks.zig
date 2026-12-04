@@ -81,13 +81,12 @@ fn runBenchmark(
     comptime name: []const u8,
     comptime buildFn: fn (*LayoutEngine) anyerror!u32,
 ) BenchmarkResult {
-    var engine = LayoutEngine.init(&bench_capacity) catch
-        @panic("layout-bench: LayoutEngine.init OOM");
+    var engine = LayoutEngine.init(&bench_capacity) catch |err| bench.fail(name, err);
     defer engine.deinit();
 
     engine.beginFrame(1000, 1000);
-    const node_count = buildFn(&engine) catch unreachable;
-    engine.endFrame() catch unreachable;
+    const node_count = buildFn(&engine) catch |err| bench.fail(name, err);
+    engine.endFrame() catch |err| bench.fail(name, err);
 
     const warmup_iters = getWarmupIterations(node_count);
     const min_sample_iters = getMinSampleIterations(node_count);
@@ -95,18 +94,18 @@ fn runBenchmark(
     var warmup_count: u32 = 0;
     while (warmup_count < warmup_iters) : (warmup_count += 1) {
         engine.beginFrame(1000, 1000);
-        _ = buildFn(&engine) catch unreachable;
-        engine.endFrame() catch unreachable;
+        _ = buildFn(&engine) catch |err| bench.fail(name, err);
+        engine.endFrame() catch |err| bench.fail(name, err);
     }
 
     var sampler: bench.Sampler = .{};
 
     while (sampler.total_time_ns < MIN_SAMPLE_TIME_NS or sampler.iterations < min_sample_iters) {
         engine.beginFrame(1000, 1000);
-        _ = buildFn(&engine) catch unreachable;
+        _ = buildFn(&engine) catch |err| bench.fail(name, err);
 
         const start = time.Instant.now();
-        engine.endFrame() catch unreachable;
+        engine.endFrame() catch |err| bench.fail(name, err);
         const end = time.Instant.now();
 
         sampler.record(end.since(start));
@@ -125,13 +124,12 @@ fn runFullFrameBenchmark(
     comptime name: []const u8,
     comptime buildFn: fn (*LayoutEngine) anyerror!u32,
 ) BenchmarkResult {
-    var engine = LayoutEngine.init(&bench_capacity) catch
-        @panic("layout-bench: LayoutEngine.init OOM");
+    var engine = LayoutEngine.init(&bench_capacity) catch |err| bench.fail(name, err);
     defer engine.deinit();
 
     engine.beginFrame(1000, 1000);
-    const node_count = buildFn(&engine) catch unreachable;
-    engine.endFrame() catch unreachable;
+    const node_count = buildFn(&engine) catch |err| bench.fail(name, err);
+    engine.endFrame() catch |err| bench.fail(name, err);
 
     const warmup_iters = getWarmupIterations(node_count);
     const min_sample_iters = getMinSampleIterations(node_count);
@@ -139,8 +137,8 @@ fn runFullFrameBenchmark(
     var warmup_count: u32 = 0;
     while (warmup_count < warmup_iters) : (warmup_count += 1) {
         engine.beginFrame(1000, 1000);
-        _ = buildFn(&engine) catch unreachable;
-        engine.endFrame() catch unreachable;
+        _ = buildFn(&engine) catch |err| bench.fail(name, err);
+        engine.endFrame() catch |err| bench.fail(name, err);
     }
 
     var sampler: bench.Sampler = .{};
@@ -148,8 +146,8 @@ fn runFullFrameBenchmark(
     while (sampler.total_time_ns < MIN_SAMPLE_TIME_NS or sampler.iterations < min_sample_iters) {
         const start = time.Instant.now();
         engine.beginFrame(1000, 1000);
-        _ = buildFn(&engine) catch unreachable;
-        engine.endFrame() catch unreachable;
+        _ = buildFn(&engine) catch |err| bench.fail(name, err);
+        engine.endFrame() catch |err| bench.fail(name, err);
         const end = time.Instant.now();
 
         sampler.record(end.since(start));

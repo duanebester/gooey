@@ -109,13 +109,20 @@ pub const State = struct {
         self.folder_len = @intCast(path.len);
         self.file_count = 0;
         self.selected = null;
-        var directory = std.Io.Dir.openDirAbsolute(folder_io, path, .{ .iterate = true }) catch
+        const options: std.Io.Dir.OpenOptions = .{ .iterate = true };
+        var directory = std.Io.Dir.openDirAbsolute(folder_io, path, options) catch |err| {
+            std.log.warn("code editor: cannot open {s}: {s}", .{ path, @errorName(err) });
             return;
+        };
         defer directory.close(folder_io);
         var entries = directory.iterate();
         var scanned: u32 = 0;
         while (scanned < entry_scan_max) : (scanned += 1) {
-            const entry = (entries.next(folder_io) catch break) orelse break;
+            const entry = (entries.next(folder_io) catch |err| {
+                std.log.warn("code editor: cannot list {s}: {s}", .{ path, @errorName(err) });
+                self.file_count = 0;
+                return;
+            }) orelse break;
             if (entry.kind == .directory) continue;
             if (entry.name.len == 0 or entry.name[0] == '.') continue;
             if (entry.name.len > name_bytes_max) continue;
@@ -142,7 +149,12 @@ pub const State = struct {
         var path_buffer: [folder_bytes_max + 1 + name_bytes_max]u8 = undefined;
         const path = std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ self.folder(), name }) catch
             unreachable;
-        const content = std.Io.Dir.cwd().readFile(io(), path, &self.read_bytes) catch return;
+        const content = std.Io.Dir.cwd().readFile(io(), path, &self.read_bytes) catch |err| {
+            std.log.warn("code editor: cannot read {s}: {s}", .{ path, @errorName(err) });
+            self.status = .displaying_code;
+            self.source = "";
+            return;
+        };
         if (content.len == self.read_bytes.len) {
             self.status = .file_too_large;
             self.source = "";

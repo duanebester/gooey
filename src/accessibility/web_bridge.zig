@@ -16,7 +16,7 @@ extern "env" fn consoleLog(ptr: [*]const u8, len: u32) void;
 fn wasmLog(comptime fmt: []const u8, args: anytype) void {
     if (!verbose_init_logging) return;
     var buf: [512]u8 = undefined;
-    const str = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    const str = std.fmt.bufPrint(&buf, fmt, args) catch "accessibility log message too long";
     consoleLog(str.ptr, @intCast(str.len));
 }
 
@@ -282,23 +282,25 @@ pub const WebBridge = struct {
 
     fn syncValueAttributes(self: *Self, dom_id: u32, elem: *const tree_mod.Element) void {
         _ = self;
-        var buf: [32]u8 = undefined;
+        var buf: [std.fmt.float.bufferSize(.decimal, f32)]u8 = undefined;
 
         std.debug.assert(dom_id != 0);
         std.debug.assert(elem.value_min != null or elem.value_max != null or elem.value_now != null);
 
+        // The formatter's bound covers full-precision decimal notation for every f32.
+        const options: std.fmt.float.Options = .{ .mode = .decimal, .precision = null };
         if (elem.value_min) |min| {
-            const str = std.fmt.bufPrint(&buf, "{d}", .{min}) catch return;
+            const str = std.fmt.float.render(&buf, min, options) catch unreachable;
             js_setAttribute(dom_id, "aria-valuemin", 13, str.ptr, @intCast(str.len));
         }
 
         if (elem.value_max) |max| {
-            const str = std.fmt.bufPrint(&buf, "{d}", .{max}) catch return;
+            const str = std.fmt.float.render(&buf, max, options) catch unreachable;
             js_setAttribute(dom_id, "aria-valuemax", 13, str.ptr, @intCast(str.len));
         }
 
         if (elem.value_now) |now| {
-            const str = std.fmt.bufPrint(&buf, "{d}", .{now}) catch return;
+            const str = std.fmt.float.render(&buf, now, options) catch unreachable;
             js_setAttribute(dom_id, "aria-valuenow", 13, str.ptr, @intCast(str.len));
         }
 
@@ -316,13 +318,15 @@ pub const WebBridge = struct {
         std.debug.assert(dom_id != 0);
 
         var id_buf: [16]u8 = undefined;
+        comptime assert(std.fmt.count("a11y-{d}", .{std.math.maxInt(u32)}) <= id_buf.len);
 
         if (elem.labelled_by) |label_idx| {
             if (tree.getElement(label_idx)) |label_elem| {
                 if (self.findSlotByFingerprint(label_elem.fingerprint)) |label_slot| {
                     const label_dom = self.dom_ids[label_slot];
                     if (label_dom != 0) {
-                        const id_str = std.fmt.bufPrint(&id_buf, "a11y-{d}", .{label_dom}) catch return;
+                        const id_str = std.fmt.bufPrint(&id_buf, "a11y-{d}", .{label_dom}) catch
+                            unreachable;
                         js_setAttribute(dom_id, "aria-labelledby", 15, id_str.ptr, @intCast(id_str.len));
                     }
                 }
@@ -336,7 +340,8 @@ pub const WebBridge = struct {
                 if (self.findSlotByFingerprint(desc_elem.fingerprint)) |desc_slot| {
                     const desc_dom = self.dom_ids[desc_slot];
                     if (desc_dom != 0) {
-                        const id_str = std.fmt.bufPrint(&id_buf, "a11y-{d}", .{desc_dom}) catch return;
+                        const id_str = std.fmt.bufPrint(&id_buf, "a11y-{d}", .{desc_dom}) catch
+                            unreachable;
                         js_setAttribute(dom_id, "aria-describedby", 16, id_str.ptr, @intCast(id_str.len));
                     }
                 }
@@ -350,7 +355,8 @@ pub const WebBridge = struct {
                 if (self.findSlotByFingerprint(ctrl_elem.fingerprint)) |ctrl_slot| {
                     const ctrl_dom = self.dom_ids[ctrl_slot];
                     if (ctrl_dom != 0) {
-                        const id_str = std.fmt.bufPrint(&id_buf, "a11y-{d}", .{ctrl_dom}) catch return;
+                        const id_str = std.fmt.bufPrint(&id_buf, "a11y-{d}", .{ctrl_dom}) catch
+                            unreachable;
                         js_setAttribute(dom_id, "aria-controls", 13, id_str.ptr, @intCast(id_str.len));
                     }
                 }

@@ -40,7 +40,8 @@ pub const WebShaper = struct {
         var byte_positions: std.ArrayList(u32) = .empty;
         defer byte_positions.deinit(allocator);
 
-        var iter = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
+        const view = std.unicode.Utf8View.init(text) catch return error.InvalidUtf8;
+        var iter = view.iterator();
         var byte_idx: u32 = 0;
         while (iter.nextCodepoint()) |cp| {
             try codepoints.append(allocator, cp);
@@ -63,7 +64,8 @@ pub const WebShaper = struct {
         for (0..n) |i| {
             const cp = codepoints.items[i];
             const cluster = byte_positions.items[i];
-            const char_len = std.unicode.utf8Encode(cp, &char_buf) catch continue;
+            // A validated iterator yields scalars, and four bytes hold any scalar.
+            const char_len = try std.unicode.utf8Encode(cp, &char_buf);
 
             const char_width = measureText(
                 font_name.ptr,
@@ -75,21 +77,19 @@ pub const WebShaper = struct {
 
             if (i > 0) {
                 const prev_cp = codepoints.items[i - 1];
-                const prev_len = std.unicode.utf8Encode(prev_cp, &pair_buf) catch 0;
-                const curr_len = std.unicode.utf8Encode(cp, pair_buf[prev_len..]) catch 0;
+                const prev_len = try std.unicode.utf8Encode(prev_cp, &pair_buf);
+                const curr_len = try std.unicode.utf8Encode(cp, pair_buf[prev_len..]);
 
-                if (prev_len + curr_len > 0) {
-                    const pair_width = measureText(
-                        font_name.ptr,
-                        @intCast(font_name.len),
-                        font_size,
-                        &pair_buf,
-                        @intCast(prev_len + curr_len),
-                    );
-                    const kerning = pair_width - (prev_width + char_width);
-                    if (@abs(kerning) > 0.1) {
-                        glyph_buffer.items[i - 1].x_advance += kerning;
-                    }
+                const pair_width = measureText(
+                    font_name.ptr,
+                    @intCast(font_name.len),
+                    font_size,
+                    &pair_buf,
+                    @intCast(prev_len + curr_len),
+                );
+                const kerning = pair_width - (prev_width + char_width);
+                if (@abs(kerning) > 0.1) {
+                    glyph_buffer.items[i - 1].x_advance += kerning;
                 }
             }
 
