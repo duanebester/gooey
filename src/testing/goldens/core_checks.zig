@@ -3526,6 +3526,31 @@ test "cx.requestRenderAfter renders once at the earliest deadline of the last bu
     try testing.expectEqual(@as(u32, 3), state.builds);
 }
 
+test "a quiet window has no deadline and a resize builds exactly one prompt frame" {
+    const app = try testing.allocator.create(ClockApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    app.state.delay_ms = 0;
+    app.tick(1);
+    app.tick(10 * std.time.ns_per_s);
+    try testing.expectEqual(@as(u32, 1), app.state.builds);
+    try testing.expectEqual(null, app.window.renderDeadlineNs());
+    try testing.expect(!app.window.render_requested);
+
+    app.window.queue.push(.{ .window = .{ .resized = .{
+        .width = 137,
+        .height = 124,
+        .scale_factor = 1,
+    } } });
+    app.tick(11 * std.time.ns_per_s);
+    try testing.expectEqual(@as(f32, 137), app.window.rendered().viewport_width);
+    try testing.expectEqual(@as(u32, 2), app.state.builds);
+    try testing.expectEqual(null, app.window.renderDeadlineNs());
+    app.tick(20 * std.time.ns_per_s);
+    try testing.expectEqual(@as(u32, 2), app.state.builds);
+}
+
 const MotionPart = enum { tween, tween_on, row, loop, motion };
 
 const MotionState = struct {

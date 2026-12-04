@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const objc = @import("objc");
+const memory_budget = @import("memory_budget.zig");
 const uikit = @import("uikit.zig");
 
 const assert = std.debug.assert;
@@ -55,6 +56,11 @@ pub const IosPlatform = struct {
     var scene_events: ?SceneEvents = null;
     var view_events: ?ViewEvents = null;
     var scene_connected: bool = false;
+    var memory_warning_logged: bool = false;
+
+    pub const static_reserved_bytes = @sizeOf(@TypeOf(scene_events)) +
+        @sizeOf(@TypeOf(view_events)) + @sizeOf(@TypeOf(scene_connected)) +
+        @sizeOf(@TypeOf(memory_warning_logged)) + @sizeOf(@TypeOf(super_presses));
 
     /// Registers Gooey's classes and runs UIApplicationMain, which never returns while the
     /// app runs: UIKit ends the process.
@@ -96,6 +102,7 @@ fn registerClasses() void {
         "application:didFinishLaunchingWithOptions:",
         appDidFinishLaunching,
     ));
+    assert(app_class.addMethod("memoryWarning:", appMemoryWarning));
     assert(app_class.addMethod(
         "application:configurationForConnectingSceneSession:options:",
         appConfigurationForSession,
@@ -305,14 +312,24 @@ fn viewLayout(view: objc.c.id, _: objc.c.SEL) callconv(.c) void {
 }
 
 fn appDidFinishLaunching(
-    _: objc.c.id,
+    delegate: objc.c.id,
     _: objc.c.SEL,
-    _: objc.c.id,
+    application: objc.c.id,
     _: objc.c.id,
 ) callconv(.c) objc.c.BOOL {
-    // Windows come from the scene delegate; nothing is created here.
+    assert(delegate != null);
+    assert(application != null);
     assert(IosPlatform.scene_events != null);
     assert(!IosPlatform.scene_connected);
+    const center = objc.getClass("NSNotificationCenter").?
+        .msgSend(objc.Object, "defaultCenter", .{});
+    assert(center.value != null);
+    center.msgSend(void, "addObserver:selector:name:object:", .{
+        delegate,
+        objc.sel("memoryWarning:").value,
+        uikit.UIApplicationDidReceiveMemoryWarningNotification,
+        application,
+    });
     return 1;
 }
 
@@ -369,4 +386,15 @@ fn sceneWillEnterForeground(_: objc.c.id, _: objc.c.SEL, scene: objc.c.id) callc
     if (!IosPlatform.scene_connected) return;
     const events = IosPlatform.scene_events.?;
     events.foreground(events.context);
+}
+
+fn appMemoryWarning(_: objc.c.id, _: objc.c.SEL, notification: objc.c.id) callconv(.c) void {
+    assert(notification != null);
+    assert(IosPlatform.scene_events != null);
+    if (IosPlatform.memory_warning_logged) return;
+    IosPlatform.memory_warning_logged = true;
+    // There are no disposable Gooey allocations; releasing pools would break later frames.
+    std.log.warn("iOS memory warning: {d} bytes available; keeping fixed Gooey pools", .{
+        memory_budget.os_proc_available_memory(),
+    });
 }

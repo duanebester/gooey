@@ -23,6 +23,8 @@ const ns_utf8_encoding: c_ulong = 4;
 
 var bound: ?*State = null;
 
+pub const static_reserved_bytes = @sizeOf(@TypeOf(bound));
+
 pub const State = struct {
     view: objc.Object,
     core: *Window,

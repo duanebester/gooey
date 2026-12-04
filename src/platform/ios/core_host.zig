@@ -14,7 +14,7 @@
 //! leaves the foreground the host closes the render gate, pauses the display link, waits
 //! out any present in progress, and waits until the GPU scheduled every committed frame.
 //! Core keeps ticking on the main queue (handlers, timers, jobs) and may build one frame,
-//! which waits unpresented. Returning to the foreground opens the gate, resumes the link,
+//! which waits unpresented. Returning to the foreground opens the gate, schedules a tick,
 //! and requests a fresh frame. Nothing is created or freed across the transition.
 //!
 //! Input. Touches reach core as `touch_*` events in points with ids from `TouchTable`;
@@ -38,10 +38,14 @@ const clipboard = @import("clipboard.zig");
 const uikit = @import("uikit.zig");
 const play = @import("play.zig");
 const text_input = @import("text_input.zig");
+const text_objects = @import("text_objects.zig");
+const memory_budget = @import("memory_budget.zig");
 const metal_host = @import("../macos/metal_host.zig");
 const core_window = @import("../../core/window.zig");
 const core_tick = @import("../../core/tick.zig");
 const core_router = @import("../../core/router.zig");
+const images = @import("../../core/images.zig");
+const reservation = @import("../../core/reservation.zig");
 const element = @import("../../core/element.zig");
 const records = @import("../../core/records.zig");
 const input = @import("../../input/events.zig");
@@ -85,6 +89,10 @@ fn LaunchFor(comptime App: type) type {
             const self: *Self = @ptrCast(@alignCast(context));
             assert(self.app.guard.lifecycle == .initializing);
             assert(self.host == null);
+            // Sample before allocating the scene's pools, so their resident pages are
+            // not subtracted from headroom and then charged again as reservations.
+            const available_bytes = memory_budget.os_proc_available_memory();
+            reservation.beginMeasurement();
             // An initialization failure leaves no app to run; report it and stop.
             const host = self.initialize(scene) catch |err| std.debug.panic(
                 "gooey iOS host: initialization failed: {t}",
@@ -92,10 +100,23 @@ fn LaunchFor(comptime App: type) type {
             );
             self.app.finishInit();
             assert(self.app.guard.lifecycle == .running);
+            const budget: memory_budget.Budget = .{
+                .reserved_bytes = self.app.guard.reserved_bytes +
+                    reservation.endMeasurement() + fixed_reserved_bytes,
+                .available_bytes = available_bytes,
+            };
+            budget.validate(&App.limits);
             self.host = host;
             host.scheduleTick();
             if (play.enabled) host.player.start();
         }
+
+        // App.main places App outside the lifecycle allocator; UIKit borrows our fixed
+        // text objects from static storage. Count the stacks we request for both workers.
+        const fixed_reserved_bytes = @sizeOf(App) + @sizeOf(Self) +
+            IosPlatform.static_reserved_bytes + text_input.static_reserved_bytes +
+            text_objects.static_reserved_bytes + metal_host.RenderLoop.thread_stack_bytes +
+            (if (images.supported) images.worker_stack_bytes else 0);
 
         fn background(context: *anyopaque) void {
             const self: *Self = @ptrCast(@alignCast(context));
@@ -165,7 +186,6 @@ pub const Host = struct {
     render: metal_host.RenderLoop,
     frame_presenter: metal_host.FramePresenter,
     tick_scheduled: std.atomic.Value(bool),
-    render_deadline_ns: std.atomic.Value(u64),
     /// Open while the scene is in the foreground; the render thread presents only then.
     foreground: std.atomic.Value(bool),
     /// The render thread is inside a display-link callback that may present.
@@ -205,7 +225,6 @@ pub const Host = struct {
         self.start = std.Io.Timestamp.now(options.io, .awake);
         self.frame_presenter = .init(&options.window.renderer, options.core);
         self.tick_scheduled = .init(false);
-        self.render_deadline_ns = .init(core_window.deadline_none);
         self.foreground = .init(true);
         self.presenting = .init(false);
         self.presented_count = .init(0);
@@ -226,7 +245,10 @@ pub const Host = struct {
         self.bindCore();
         errdefer self.unbindCore();
         const CADisplayLink = objc.getClass("CADisplayLink") orelse return error.ClassNotFound;
-        try self.render.start(CADisplayLink, "GooeyIOSTickTarget", self, displayLinkTick);
+        try self.render.start(CADisplayLink, "GooeyIOSTickTarget", .{
+            .context = self,
+            .wake = scheduleTickErased,
+        }, displayLinkTick);
         // First responder receives hardware keys from launch; with no text field focused
         // its input view is the empty one, so no keyboard shows.
         if (!self.window.view.msgSend(bool, "becomeFirstResponder", .{})) {
@@ -295,7 +317,7 @@ pub const Host = struct {
     fn enterBackground(self: *Host) void {
         if (!self.foreground.load(.seq_cst)) return;
         self.foreground.store(false, .seq_cst);
-        self.render.setPaused(true);
+        self.render.park();
         // A callback that saw the gate open finishes one present; later ones return at
         // the gate. The wait is bounded by one `presentBuilt`.
         while (self.presenting.load(.seq_cst)) std.atomic.spinLoopHint();
@@ -311,12 +333,11 @@ pub const Host = struct {
     fn enterForeground(self: *Host) void {
         if (self.foreground.load(.seq_cst)) return;
         std.log.info("iOS host: foreground at core frame {d}; {d} frames presented; " ++
-            "display link resumed", .{
+            "requesting a frame", .{
             self.core.frame_number,
             self.presented_count.load(.acquire),
         });
         self.foreground.store(true, .seq_cst);
-        self.render.setPaused(false);
         assert(self.core.phase == .idle);
         self.core.render_requested = true;
         self.scheduleTick();
@@ -601,10 +622,15 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
     if (host.core.phase != .idle) return;
     host.tick_main(host.app, host.nowNs());
     assert(host.core.phase == .idle);
-    host.render_deadline_ns.store(host.core.render_deadline_ns, .release);
     if (host.core.quit_requested) host.ignoreQuit();
     host.syncKeyboard();
     const in_flight = host.core.frame_in_flight.load(.acquire);
+    if (host.foreground.load(.seq_cst)) {
+        host.render.updatePacing(in_flight, .{
+            .deadline_ns = host.core.renderDeadlineNs(),
+            .now_ns = host.nowNs(),
+        });
+    }
     const pending = host.core.render_requested or host.core.queue.count > 0;
     if (pending and !in_flight) host.scheduleTick();
 }
@@ -616,12 +642,7 @@ fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) 
     host.presenting.store(true, .seq_cst);
     defer host.presenting.store(false, .seq_cst);
     if (!host.foreground.load(.seq_cst)) return;
-    if (!host.core.frame_in_flight.load(.acquire)) {
-        const deadline = host.render_deadline_ns.load(.acquire);
-        if (deadline == core_window.deadline_none) return;
-        if (host.nowNs() >= deadline) host.scheduleTick();
-        return;
-    }
+    if (!host.core.frame_in_flight.load(.acquire)) return;
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
     core_tick.presentBuilt(host.core);
@@ -637,7 +658,8 @@ fn draw(
 ) void {
     const host: *Host = @ptrCast(@alignCast(context));
     assert(frame.scale_factor > 0);
-    assert(host.foreground.load(.seq_cst));
+    // The scene can close the gate while this callback drains its last frame.
+    assert(host.presenting.load(.seq_cst));
     host.frame_presenter.draw(packed_frame, frame, clear);
 }
 

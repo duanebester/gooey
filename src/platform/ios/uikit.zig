@@ -43,6 +43,7 @@ pub const cf_utf8_encoding: u32 = 0x08000100;
 const CFRange = extern struct { location: isize, length: isize };
 
 pub extern "c" const UIKeyboardWillChangeFrameNotification: objc.c.id;
+pub extern "c" const UIApplicationDidReceiveMemoryWarningNotification: objc.c.id;
 pub extern "c" const UIKeyboardFrameEndUserInfoKey: objc.c.id;
 
 /// The implementation a class's instances run for `selector`; a subclass calls its
