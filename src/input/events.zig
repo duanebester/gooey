@@ -217,6 +217,21 @@ pub const TextInputEvent = struct {
 
 pub const CompositionEvent = struct {
     text: []const u8,
+    owner: ?@import("../core/id.zig").ElementId = null,
+};
+
+/// A native input service edits the field it queried, never whichever one gains focus
+/// before this event drains. Ranges are half-open offsets in committed UTF-8 text.
+pub const TextEditEvent = struct {
+    owner: @import("../core/id.zig").ElementId,
+    revision: u64,
+    range: Range,
+    /// Null moves the selection only; an empty string deletes the range.
+    replacement: ?[]const u8 = null,
+    /// A keyboard keystroke may coalesce with the previous undo step.
+    typing: bool = false,
+
+    pub const Range = struct { start: u32, end: u32 };
 };
 
 /// One finger on a touch screen. `id` stays the same from `touch_down` to `touch_up`.
@@ -259,6 +274,7 @@ pub const InputEvent = union(enum) {
     modifiers_changed: Modifiers,
     text_input: TextInputEvent,
     composition: CompositionEvent,
+    text_edit: TextEditEvent,
     touch_down: TouchEvent,
     touch_up: TouchEvent,
     touch_moved: TouchEvent,

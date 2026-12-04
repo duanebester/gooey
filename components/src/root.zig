@@ -2051,6 +2051,7 @@ pub const TextInput = struct {
             .cursor_rect = ime_rect,
             .selected_start = engine.selectionStart(),
             .selected_end = engine.selectionEnd(),
+            .layout = .{ .origin_x = origin_x, .first_line_y = caret.y, .viewport = bounds },
         });
     }
 };
@@ -2296,6 +2297,11 @@ pub const TextArea = struct {
             .cursor_rect = ime_rect,
             .selected_start = engine.selectionStart(),
             .selected_end = engine.selectionEnd(),
+            .layout = .{
+                .origin_x = painter.bounds.x,
+                .first_line_y = painter.bounds.y - engine.scroll_y,
+                .viewport = painter.bounds,
+            },
         });
     }
 

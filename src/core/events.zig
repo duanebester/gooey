@@ -302,6 +302,11 @@ pub const EventQueue = struct {
                 .composition => |*text| {
                     text.text = self.copyPlatformText(text.text, "composition");
                 },
+                .text_edit => |*edit| {
+                    if (edit.replacement) |text| {
+                        edit.replacement = self.copyPlatformText(text, "replacement");
+                    }
+                },
                 .key_down, .key_up => |*key| {
                     const kept = &self.key_characters[slot];
                     key.characters = keepCharacters(key.characters, &kept.characters);

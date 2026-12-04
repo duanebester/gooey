@@ -51,6 +51,32 @@ pub const Query = struct {
         return .{ .offset = ime.selected_start, .len = ime.selected_end - ime.selected_start };
     }
 
+    pub fn imeLayout(self: *const Query) ?records.ImeLayout {
+        assert(self.window.phase == .idle);
+        const ime = self.window.rendered().ime orelse return null;
+        assert(ime.owner.isKeyed());
+        return if (ime.owner == self.window.focus) ime.layout else null;
+    }
+
+    /// Borrows the focused engine only until the next tick. Unlike frame geometry,
+    /// document bytes and selection reflect edits drained while a frame is in flight.
+    pub fn imeDocument(self: *const Query) ?text_engine.ImeDocument {
+        assert(self.window.phase == .idle);
+        const frame = self.window.rendered();
+        const owner = self.window.focus;
+        const index = findRecord(frame, owner);
+        if (index == index_none) return null;
+        assert(owner.isKeyed());
+        assert(index < frame.hit_count);
+        const handler = frame.handlerAt(frame.hits[index].on_key) orelse return null;
+        inline for (text_engines) |Engine| {
+            if (handler.target.type_id == handler_mod.typeId(Engine)) {
+                return self.window.store.resolve(Engine, handler.target).imeDocument(owner);
+            }
+        }
+        return null;
+    }
+
     /// Whether an `Event.action` for `action` would find a handler on the focus path.
     pub fn actionClaims(self: *const Query, action: u64) bool {
         assert(self.window.phase != .build);
@@ -187,8 +213,17 @@ fn routeInput(window: *Window, event: *const input.InputEvent) void {
             debugger.pointerMoved(window);
         },
         .key_down => keyDown(window, event),
-        .key_up, .text_input, .composition => {
+        .key_up, .text_input => {
             if (!window.drag.keyboard) keyToFocus(window, event);
+        },
+        .composition => |composing| {
+            if (composing.owner) |owner| {
+                if (owner != window.focus) return;
+            }
+            if (!window.drag.keyboard) keyToFocus(window, event);
+        },
+        .text_edit => |edit| {
+            if (edit.owner == window.focus and !window.drag.keyboard) keyToFocus(window, event);
         },
         .scroll => |scroll| {
             // A wheel or trackpad scroll takes over from a touch fling. The OS's own
@@ -1341,6 +1376,8 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
     return null;
 }
 
+const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_engine.EditorEngine };
+
 fn focusComposing(window: *const Window) bool {
     const frame = window.rendered();
     const index = findRecord(frame, window.focus);
@@ -1348,8 +1385,7 @@ fn focusComposing(window: *const Window) bool {
     assert(index < frame.hit_count);
     const handler = frame.handlerAt(frame.hits[index].on_key) orelse return false;
     const type_id = handler.target.type_id;
-    const engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_engine.EditorEngine };
-    inline for (engines) |E| {
+    inline for (text_engines) |E| {
         if (type_id == handler_mod.typeId(E)) {
             return window.store.resolve(E, handler.target).preedit_len > 0;
         }
@@ -1577,7 +1613,7 @@ fn requestScroll(window: *Window, request: handler_mod.Effects.ScrollRequest) vo
 
 fn isKeyboard(event: *const input.InputEvent) bool {
     return switch (event.*) {
-        .key_down, .key_up, .text_input, .composition => true,
+        .key_down, .key_up, .text_input, .composition, .text_edit => true,
         else => false,
     };
 }

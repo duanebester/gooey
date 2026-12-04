@@ -199,6 +199,8 @@ test {
         @import("platform/mesh_edges.zig"),
         @import("platform/ios/touch.zig"),
         @import("platform/ios/keyboard.zig"),
+        @import("platform/ios/text_document.zig"),
+        @import("platform/ios/text_offsets.zig"),
         @import("platform/scissor.zig"),
 
         @import("platform/cpu/raster.zig"),

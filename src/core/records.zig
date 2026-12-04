@@ -390,6 +390,14 @@ pub const Ime = struct {
     cursor_rect: Rect,
     selected_start: u32,
     selected_end: u32,
+    layout: ?ImeLayout = null,
+};
+
+/// The focused editor's text origin (including scroll) and visible text viewport.
+pub const ImeLayout = struct {
+    origin_x: f32,
+    first_line_y: f32,
+    viewport: Rect,
 };
 
 pub const FrameCapacity = struct {
