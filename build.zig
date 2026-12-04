@@ -253,6 +253,11 @@ pub fn build(b: *std.Build) void {
         });
         const run_charts_tests = b.addRunArtifact(charts_tests);
 
+        // The gooey module's tests do not run its dependencies' tests, so the Objective-C
+        // wrapper's own tests (msgSend argument passing) need their own artifact.
+        const objc_tests = b.addTest(.{ .root_module = objc_mod });
+        const run_objc_tests = b.addRunArtifact(objc_tests);
+
         const test_step = b.step("test", "Run tests");
         test_step.dependOn(&run_mod_tests.step);
         test_step.dependOn(&run_components_tests.step);
@@ -260,6 +265,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_exe_tests.step);
         addGoldens(b, target, optimize, .{ .objc = objc_mod }, test_step);
         test_step.dependOn(&run_charts_tests.step);
+        test_step.dependOn(&run_objc_tests.step);
         test_step.dependOn(&run_compare_tests.step);
         test_step.dependOn(&run_bench_tests.step);
         test_step.dependOn(&run_trace_report_tests.step);
