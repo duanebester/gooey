@@ -48,6 +48,30 @@ pub const EngineView = struct {
 
 pub const Kind = enum { input, area, editor };
 
+pub const ImeDocument = struct {
+    owner: ElementId,
+    revision: u64,
+    kind: Kind,
+    bytes: []const u8,
+    preedit: []const u8,
+    selection: input.events.TextEditEvent.Range,
+    capacity: u32,
+};
+
+/// The byte prefix an edit can keep, before either the editor or its native mirror mutates.
+pub fn replacementFit(text: []const u8, options: struct {
+    range: input.events.TextEditEvent.Range,
+    capacity: u32,
+}, value: []const u8) ?u32 {
+    const range = options.range;
+    assert(range.start <= range.end);
+    assert(range.end <= text.len);
+    assert(text.len <= options.capacity);
+    const room = options.capacity - (text.len - (range.end - range.start));
+    const fits = clipboard_mod.prefixFitting(value, room);
+    return lineFitting(text, range.start, range.end, value[0..fits], line_codepoint_count_max);
+}
+
 pub const Indent = struct {
     size: u8,
     hard_tabs: bool,
@@ -138,6 +162,7 @@ pub fn Engine(comptime kind: Kind) type {
         anchor: u32,
         preedit: []u8,
         preedit_len: u32,
+        revision: u64,
         history: History,
         caret_moved_ns: u64,
         caret_moved: bool,
@@ -159,6 +184,7 @@ pub fn Engine(comptime kind: Kind) type {
             self.cursor = 0;
             self.anchor = 0;
             self.preedit_len = 0;
+            self.revision = 0;
             self.history.clear();
             self.caret_moved_ns = 0;
             self.caret_moved = true;
@@ -194,6 +220,14 @@ pub fn Engine(comptime kind: Kind) type {
             return self.preedit[0..self.preedit_len];
         }
 
+        /// The range the painter previews, without mutating committed text or selection.
+        pub fn preeditRange(self: *const Self) input.events.TextEditEvent.Range {
+            assert(self.cursor <= self.len);
+            assert(self.anchor <= self.len);
+            if (self.preedit_len == 0) return .{ .start = self.cursor, .end = self.cursor };
+            return .{ .start = self.selectionStart(), .end = self.selectionEnd() };
+        }
+
         pub fn hasSelection(self: *const Self) bool {
             assert(self.anchor <= self.len);
             return self.anchor != self.cursor;
@@ -207,11 +241,26 @@ pub fn Engine(comptime kind: Kind) type {
             return @max(self.anchor, self.cursor);
         }
 
+        pub fn imeDocument(self: *const Self, owner: ElementId) ImeDocument {
+            assert(owner.isKeyed());
+            assert(self.selectionEnd() <= self.len);
+            return .{
+                .owner = owner,
+                .revision = self.revision,
+                .kind = kind,
+                .bytes = self.text(),
+                .preedit = self.preeditText(),
+                .selection = .{ .start = self.selectionStart(), .end = self.selectionEnd() },
+                .capacity = @intCast(self.bytes.len),
+            };
+        }
+
         pub fn setText(self: *Self, value: []const u8) void {
             assert(value.len == 0 or @intFromPtr(value.ptr) != @intFromPtr(self.bytes.ptr));
             const kept = clipboard_mod.prefixFitting(value, self.bytes.len);
             @memcpy(self.bytes[0..kept], value[0..kept]);
             self.len = @intCast(kept);
+            self.revision +%= 1;
             self.cursor = self.len;
             self.anchor = self.len;
             self.preedit_len = 0;
@@ -241,6 +290,7 @@ pub fn Engine(comptime kind: Kind) type {
             if (mirrors) return;
             if (value.len > 0 and value.ptr == self.bytes.ptr and value.len < self.len) {
                 self.len = @intCast(value.len);
+                self.revision +%= 1;
                 self.cursor = @min(self.cursor, self.len);
                 self.anchor = @min(self.anchor, self.len);
                 self.preedit_len = 0;
@@ -298,12 +348,11 @@ pub fn Engine(comptime kind: Kind) type {
         fn replace(self: *Self, start: u32, end: u32, value: []const u8) void {
             assert(start <= end);
             assert(end <= self.len);
-            const room = self.bytes.len - (self.len - (end - start));
-            const fits: u32 = @intCast(clipboard_mod.prefixFitting(value, room));
-            const line_max = line_codepoint_count_max;
-            const kept = lineFitting(self.text(), start, end, value[0..fits], line_max) orelse
-                return;
-            assert(kept <= fits);
+            const kept = replacementFit(self.text(), .{
+                .range = .{ .start = start, .end = end },
+                .capacity = @intCast(self.bytes.len),
+            }, value) orelse return;
+            assert(kept <= value.len);
             if (end == start and kept == 0) return;
             self.history.record(.{
                 .offset = start,
@@ -332,6 +381,7 @@ pub fn Engine(comptime kind: Kind) type {
             }
             @memcpy(self.bytes[start..target], value);
             self.len = target + tail_len;
+            self.revision +%= 1;
             self.caret_moved = true;
             self.follow_caret = true;
             self.preferred_column = null;
@@ -535,11 +585,22 @@ pub fn Engine(comptime kind: Kind) type {
             return @intCast(std.mem.count(u8, self.bytes[0..index], "\n"));
         }
 
+        pub fn displayLineCount(self: *const Self) u32 {
+            comptime assert(kind != .input);
+            const range = self.preeditRange();
+            const text_bytes = self.text();
+            const lines = std.mem.count(u8, text_bytes, "\n") + 1;
+            const removed = std.mem.count(u8, text_bytes[range.start..range.end], "\n");
+            assert(removed < lines);
+            assert(lines <= text_bytes.len + 1);
+            return @intCast(lines - removed);
+        }
+
         fn scrollMax(self: *const Self, line_height: f32, viewport_height: f32) f32 {
             comptime assert(kind != .input);
             assert(line_height > 0);
             assert(viewport_height > 0);
-            const lines: f32 = @floatFromInt(std.mem.count(u8, self.text(), "\n") + 1);
+            const lines: f32 = @floatFromInt(self.displayLineCount());
             return @max(0, lines * line_height - viewport_height);
         }
 
@@ -550,7 +611,8 @@ pub fn Engine(comptime kind: Kind) type {
             const scroll_max = self.scrollMax(line_height, viewport_height);
             const autoscrolling = self.pointer.active and self.pointer.autoscroll_ns != 0;
             if (self.caret_moved and !autoscrolling) {
-                const top = @as(f32, @floatFromInt(self.lineOf(self.cursor))) * line_height;
+                const row: f32 = @floatFromInt(self.lineOf(self.preeditRange().start));
+                const top = row * line_height;
                 if (top < self.scroll_y) self.scroll_y = top;
                 if (top + line_height > self.scroll_y + viewport_height) {
                     self.scroll_y = top + line_height - viewport_height;
@@ -623,9 +685,10 @@ pub fn Engine(comptime kind: Kind) type {
                 assert(width >= 0);
                 return width;
             }
-            const before = measureWidth(text_system, text_slice[0..self.cursor]);
+            const range = self.preeditRange();
+            const before = measureWidth(text_system, text_slice[0..range.start]);
             const preedit_width = measureWidth(text_system, preedit_slice);
-            const after = measureWidth(text_system, text_slice[self.cursor..]);
+            const after = measureWidth(text_system, text_slice[range.end..]);
             const total = before + preedit_width + after;
             assert(total >= 0);
             return total;
@@ -634,7 +697,7 @@ pub fn Engine(comptime kind: Kind) type {
         fn caretOffsetX(self: *const Self, text_system: anytype) f32 {
             comptime assert(kind == .input);
             assert(self.cursor <= self.len);
-            const before = measureWidth(text_system, self.text()[0..self.cursor]);
+            const before = measureWidth(text_system, self.text()[0..self.preeditRange().start]);
             const preedit_width = measureWidth(text_system, self.preeditText());
             const offset = before + preedit_width;
             assert(offset >= 0);
@@ -1106,6 +1169,7 @@ pub fn Engine(comptime kind: Kind) type {
             switch (event.*) {
                 .text_input => |typed| self.insert(typed.text),
                 .composition => |composing| self.setPreedit(composing.text),
+                .text_edit => |edit| if (!self.applyTextEdit(&edit)) return false,
                 .scroll => |scroll| {
                     if (kind == .input) return false;
                     assert(std.math.isFinite(scroll.delta.y));
@@ -1113,6 +1177,34 @@ pub fn Engine(comptime kind: Kind) type {
                 },
                 else => return false,
             }
+            return true;
+        }
+
+        fn applyTextEdit(self: *Self, edit: *const input.events.TextEditEvent) bool {
+            assert(edit.owner.isKeyed());
+            const range = edit.range;
+            assert(range.start <= range.end);
+            if (edit.revision != self.revision) return false;
+            // An earlier application event may have changed the text since UIKit read it.
+            // Do not widen stale offsets or split a scalar in the new document.
+            const text_bytes = self.text();
+            if (range.end > text_bytes.len) return false;
+            if (range.start < text_bytes.len and isContinuation(text_bytes[range.start])) {
+                return false;
+            }
+            if (range.end < text_bytes.len and isContinuation(text_bytes[range.end])) return false;
+            self.preedit_len = 0;
+            if (edit.replacement) |value| {
+                if (edit.typing and (value.len == 0 or oneCodepoint(value))) {
+                    self.replace(range.start, range.end, value);
+                } else {
+                    self.replaceAsStep(range.start, range.end, value);
+                }
+            } else {
+                self.anchor = range.start;
+                self.moveTo(range.end, true);
+            }
+            assert(self.selectionEnd() <= self.len);
             return true;
         }
 
@@ -1254,7 +1346,7 @@ fn wordRange(bytes: []const u8, line_start: u32, line_end: u32, char_at: u32) Ra
     return .{ .start = start, .end = end };
 }
 
-fn hitColumn(text_system: anytype, line: []const u8, x: f32) ColumnHit {
+pub fn hitColumn(text_system: anytype, line: []const u8, x: f32) ColumnHit {
     assert(line.len <= std.math.maxInt(u32));
     assert(std.math.isFinite(x));
     if (line.len == 0 or x <= 0) return .{ .caret = 0, .char_at = 0 };
@@ -1284,7 +1376,7 @@ fn hitColumn(text_system: anytype, line: []const u8, x: f32) ColumnHit {
     return .{ .caret = caret, .char_at = low };
 }
 
-fn measureWidth(text_system: anytype, value: []const u8) f32 {
+pub fn measureWidth(text_system: anytype, value: []const u8) f32 {
     if (value.len == 0) return 0;
     return text_system.measureText(.app, value, .regular) catch |err| {
         std.debug.panic("text measurement failed: {s}", .{@errorName(err)});
@@ -1585,6 +1677,38 @@ test "input engine edits by codepoint and commits over a preedit" {
     try std.testing.expectEqual(@as(u32, 16), engine.len);
     engine.deleteForward();
     try std.testing.expectEqualStrings("caX\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}", engine.text());
+}
+
+test "a native edit validates document revision and scalar boundaries before committing" {
+    var t: TestEngine = undefined;
+    t.init();
+    const engine = &t.engine;
+    const owner = ElementId.root.child(.{ .name = "field" });
+    engine.insert("a🍊z");
+    engine.setPreedit("仮");
+    const revision = engine.imeDocument(owner).revision;
+    var event: input.InputEvent = .{ .text_edit = .{
+        .owner = owner,
+        .revision = revision - 1,
+        .range = .{ .start = 1, .end = 5 },
+        .replacement = "かな",
+    } };
+    try std.testing.expect(!engine.apply(&event));
+    event.text_edit.revision = revision;
+    event.text_edit.range.end = 4;
+    try std.testing.expect(!engine.apply(&event));
+    event.text_edit.range.end = 7;
+    try std.testing.expect(!engine.apply(&event));
+    try std.testing.expectEqualStrings("仮", engine.preeditText());
+    try std.testing.expectEqualStrings("a🍊z", engine.text());
+
+    event.text_edit.range.end = 5;
+    try std.testing.expect(engine.apply(&event));
+    try std.testing.expectEqualStrings("aかなz", engine.text());
+    try std.testing.expectEqualStrings("", engine.preeditText());
+    try std.testing.expectEqual(@as(u32, 7), engine.selectionEnd());
+    engine.undo();
+    try std.testing.expectEqualStrings("a🍊z", engine.text());
 }
 
 test "a value the app binds keeps the caret's offset, as 0.3.1's did" {

@@ -11,6 +11,8 @@
 //!     pinch CX CY D0 D1 MS        two fingers spread from distance D0 to D1 about CX,CY
 //!     rotate portrait|landscape   ask the scene to rotate
 //!     type TEXT                   commit TEXT, up to five words, as the software keyboard
+//!     mark TEXT                   set uncommitted TEXT with its caret at the end
+//!     unmark                      commit the marked text in place
 //!     key KEYSTROKE               press and release a hardware key, such as `cmd-a` or
 //!                                 `backspace`, through the same path as a UIPress
 //!
@@ -47,11 +49,24 @@ pub const Sink = struct {
     ) void,
     rotate: *const fn (context: *anyopaque, landscape: bool) void,
     /// `text` lives in the process environment, so it outlives playback.
-    text: *const fn (context: *anyopaque, text: []const u8) void,
+    text: *const fn (context: *anyopaque, edit: Text, text: []const u8) void,
     key: *const fn (context: *anyopaque, down: bool, keystroke: Keystroke) void,
 };
 
-const Kind = enum { down, move, up, rotate_portrait, rotate_landscape, text, key_down, key_up };
+pub const Text = enum { commit, mark, unmark };
+
+const Kind = enum {
+    down,
+    move,
+    up,
+    rotate_portrait,
+    rotate_landscape,
+    text,
+    mark,
+    unmark,
+    key_down,
+    key_up,
+};
 
 const Event = struct {
     /// Wait before this event, after the previous one.
@@ -116,7 +131,9 @@ pub const Player = struct {
             .up => sink.touch(sink.context, .ended, event.key, event.x, event.y),
             .rotate_portrait => sink.rotate(sink.context, false),
             .rotate_landscape => sink.rotate(sink.context, true),
-            .text => sink.text(sink.context, event.text),
+            .text => sink.text(sink.context, .commit, event.text),
+            .mark => sink.text(sink.context, .mark, event.text),
+            .unmark => sink.text(sink.context, .unmark, ""),
             .key_down => sink.key(sink.context, true, event.keystroke),
             .key_up => sink.key(sink.context, false, event.keystroke),
         }
@@ -170,6 +187,13 @@ pub const Player = struct {
             if (args.len == 0) return error.ArgumentCount;
             try self.push(.text, 0, 0, 0, 0);
             self.events[self.count - 1].text = joined(args);
+        } else if (std.mem.eql(u8, name, "mark")) {
+            if (args.len == 0) return error.ArgumentCount;
+            try self.push(.mark, 0, 0, 0, 0);
+            self.events[self.count - 1].text = joined(args);
+        } else if (std.mem.eql(u8, name, "unmark")) {
+            if (args.len != 0) return error.ArgumentCount;
+            try self.push(.unmark, 0, 0, 0, 0);
         } else if (std.mem.eql(u8, name, "key")) {
             if (args.len != 1) return error.ArgumentCount;
             const keystroke = Keystroke.parse(args[0]) orelse return error.UnknownKey;

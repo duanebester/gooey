@@ -34,10 +34,13 @@ comptime {
 /// `MTLPixelFormatBGRA8Unorm`, the format the shared Metal renderer's pipelines target.
 pub const pixel_format_bgra8_unorm: u64 = 80;
 
-/// `UITextAutocorrectionTypeNo` and `UITextAutocapitalizationTypeNone`: without
-/// `UITextInput` the keyboard cannot see the text around the caret, so it could only guess.
+/// UIKit text-entry traits distinguish literal code entry from prose.
 pub const autocorrection_type_no: c_long = 1;
+pub const autocorrection_type_yes: c_long = 2;
 pub const autocapitalization_type_none: c_long = 0;
+
+pub const cf_utf8_encoding: u32 = 0x08000100;
+const CFRange = extern struct { location: isize, length: isize };
 
 pub extern "c" const UIKeyboardWillChangeFrameNotification: objc.c.id;
 pub extern "c" const UIKeyboardFrameEndUserInfoKey: objc.c.id;
@@ -55,6 +58,37 @@ pub extern "c" fn UIApplicationMain(
     principal_class_name: objc.c.id,
     delegate_class_name: objc.c.id,
 ) c_int;
+
+/// Decode into the caller's reserved storage, without an autoreleased UTF-8 buffer.
+pub fn readText(string: objc.c.id, target: []u8) []const u8 {
+    assert(target.len > 0);
+    const value = string orelse return "";
+    const length = CFStringGetLength(value);
+    assert(length >= 0);
+    const capacity: isize = @intCast(target.len);
+    // Each UTF-16 unit needs at least one output byte. Lossless conversion stops
+    // at a whole scalar if either limit falls in the middle of one.
+    const range: CFRange = .{ .location = 0, .length = @min(length, capacity) };
+    var used: isize = 0;
+    const consumed = CFStringGetBytes(
+        value,
+        range,
+        cf_utf8_encoding,
+        0,
+        0,
+        target.ptr,
+        capacity,
+        &used,
+    );
+    assert(consumed >= 0);
+    assert(consumed <= range.length);
+    assert(used >= 0);
+    assert(used <= capacity);
+    return target[0..@intCast(used)];
+}
+
+extern "c" fn CFStringGetLength(*const anyopaque) isize;
+extern "c" fn CFStringGetBytes(*const anyopaque, CFRange, u32, u8, u8, [*]u8, isize, *isize) isize;
 
 /// The UTF-8 bytes of `string`, an NSString, or null when it is nil or empty. The bytes
 /// are autoreleased: copy them before the current autorelease scope ends.

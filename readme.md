@@ -1260,14 +1260,15 @@ phone, and a development profile for the bundle ID that lists the device (Xcode'
 automatic signing creates one). Trust the developer once under Settings, General, VPN &
 Device Management. Debug builds replay touches from `SIMCTL_CHILD_GOOEY_PLAY`, such as
 `"tap 335 104;drag 200 700 200 250 400;pinch 100 450 60 180 500;rotate landscape"`, plus
-`type TEXT` and `key cmd-a`, since `simctl` cannot tap or type.
+`type TEXT`, `mark TEXT`, `unmark`, and `key cmd-a`, since `simctl` cannot tap or type.
 
-Text fields use the iOS clipboard with hardware Command-X, Command-C, and Command-V.
-iOS may ask before reading another app's clipboard. Gooey reads only on explicit Paste;
-it does not yet provide the system edit menu or an on-screen paste control.
+`TextInput`, `TextArea`, and `CodeEditor` use UIKit's `UITextInput` for marked text, native
+selection handles, and the Cut, Copy, Paste, and Select All menu. Long-press or double-tap
+in the focused editor to select text. Prose fields accept keyboard suggestions; the code
+editor opts out of autocorrection. Gooey reads the clipboard only on Paste.
 
-Not yet: full `UITextInput` (autocorrect, dictation, CJK composition, caret loupe),
-VoiceOver, and file dialogs. iOS has one window, so `effects.openWindow` fails.
+Dictation, the Replace menu action, and the caret loupe have not been verified. VoiceOver
+and file dialogs are not implemented. iOS has one window, so `effects.openWindow` fails.
 
 ### Linux
 

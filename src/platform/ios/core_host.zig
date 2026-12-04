@@ -37,6 +37,7 @@ const keyboard = @import("keyboard.zig");
 const clipboard = @import("clipboard.zig");
 const uikit = @import("uikit.zig");
 const play = @import("play.zig");
+const text_input = @import("text_input.zig");
 const metal_host = @import("../macos/metal_host.zig");
 const core_window = @import("../../core/window.zig");
 const core_tick = @import("../../core/tick.zig");
@@ -123,7 +124,7 @@ fn LaunchFor(comptime App: type) type {
 
             const host = try gpa.create(Host);
             errdefer gpa.destroy(host);
-            try host.initInPlace(.{
+            try host.initInPlace(gpa, .{
                 .window = window,
                 .core = &app.window,
                 .app = app,
@@ -173,6 +174,7 @@ pub const Host = struct {
     touches: touch_mod.TouchTable,
     safe_area: element.Edges,
     query: core_router.Query,
+    text_input_state: text_input.State,
     /// Modifier keys held, as last reported to core.
     modifiers: input.Modifiers,
     /// Hardware keys down, so text UIKit types for a key core already saw is not repeated.
@@ -191,7 +193,7 @@ pub const Host = struct {
         io: std.Io,
     };
 
-    pub fn initInPlace(self: *Host, options: Options) !void {
+    pub fn initInPlace(self: *Host, gpa: std.mem.Allocator, options: Options) !void {
         assert(options.core.presenter == null);
         assert(options.core.clipboard.service == null);
         assert(options.window.size.width >= 1);
@@ -214,6 +216,11 @@ pub const Host = struct {
         self.held_keys = .empty;
         self.keyboard_wanted = false;
         self.quit_ignored_logged = false;
+        try self.text_input_state.initInPlace(gpa, options.window.view, options.core, .{
+            .context = self,
+            .wake = scheduleTickErased,
+        });
+        errdefer self.text_input_state.deinit(gpa);
         self.core.clipboard.service = try clipboard.init();
         if (play.enabled) self.player.initInPlace(playSink(self));
         self.bindCore();
@@ -406,8 +413,7 @@ pub const Host = struct {
             self.tapKey(code);
             return;
         }
-        self.core.queue.push(.{ .input = .{ .text_input = .{ .text = text } } });
-        self.scheduleTick();
+        self.text_input_state.insert(text);
     }
 
     /// A key the software keyboard reports as text or `deleteBackward`. When the hardware
@@ -430,7 +436,8 @@ pub const Host = struct {
     /// Shows the software keyboard while a text field owns the IME in the rendered frame,
     /// and hides it otherwise, by swapping the view's input view; it stays first responder.
     fn syncKeyboard(self: *Host) void {
-        const wanted = self.query.imeOwner() != null;
+        self.text_input_state.sync();
+        const wanted = self.text_input_state.document.owner != .root;
         if (wanted == self.keyboard_wanted) return;
         self.keyboard_wanted = wanted;
         assert(self.window.view.value != null);
@@ -559,14 +566,18 @@ fn forwardPress(host: *Host, phase: platform_mod.PressPhase, item: objc.c.id) bo
     });
 }
 
-fn onInsertText(context: *anyopaque, text: []const u8) void {
+fn onInsertText(context: *anyopaque, text: objc.c.id) void {
     const host: *Host = @ptrCast(@alignCast(context));
-    host.insertText(text);
+    assert(host.core.phase == .idle);
+    assert(host.text_input_state.view.value == host.window.view.value);
+    const value = uikit.readText(text, host.text_input_state.ingress);
+    if (value.len > 0) host.insertText(value);
 }
 
 fn onDeleteBackward(context: *anyopaque) void {
     const host: *Host = @ptrCast(@alignCast(context));
-    host.tapKey(.delete);
+    if (host.held_keys.isSet(@backingInt(input.KeyCode.delete))) return;
+    host.text_input_state.delete();
 }
 
 /// Null shows the software keyboard; the empty view keeps it hidden.
@@ -640,9 +651,16 @@ fn playSink(host: *Host) play.Sink {
     };
 }
 
-fn playText(context: *anyopaque, text: []const u8) void {
+fn playText(context: *anyopaque, edit: play.Text, text: []const u8) void {
     const host: *Host = @ptrCast(@alignCast(context));
-    host.insertText(text);
+    switch (edit) {
+        .commit => host.insertText(text),
+        .mark => {
+            const units = @import("text_offsets.zig").toUnits(text, @intCast(text.len));
+            host.text_input_state.setMark(text, .{ .start = units, .end = units });
+        },
+        .unmark => host.window.view.msgSend(void, "unmarkText", .{}),
+    }
 }
 
 /// A replayed key reaches core as a UIPress's would. Unlike a real press, an unclaimed
