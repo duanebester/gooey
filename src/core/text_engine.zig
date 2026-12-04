@@ -220,6 +220,14 @@ pub fn Engine(comptime kind: Kind) type {
             return self.preedit[0..self.preedit_len];
         }
 
+        /// The range the painter previews, without mutating committed text or selection.
+        pub fn preeditRange(self: *const Self) input.events.TextEditEvent.Range {
+            assert(self.cursor <= self.len);
+            assert(self.anchor <= self.len);
+            if (self.preedit_len == 0) return .{ .start = self.cursor, .end = self.cursor };
+            return .{ .start = self.selectionStart(), .end = self.selectionEnd() };
+        }
+
         pub fn hasSelection(self: *const Self) bool {
             assert(self.anchor <= self.len);
             return self.anchor != self.cursor;
@@ -577,11 +585,22 @@ pub fn Engine(comptime kind: Kind) type {
             return @intCast(std.mem.count(u8, self.bytes[0..index], "\n"));
         }
 
+        pub fn displayLineCount(self: *const Self) u32 {
+            comptime assert(kind != .input);
+            const range = self.preeditRange();
+            const text_bytes = self.text();
+            const lines = std.mem.count(u8, text_bytes, "\n") + 1;
+            const removed = std.mem.count(u8, text_bytes[range.start..range.end], "\n");
+            assert(removed < lines);
+            assert(lines <= text_bytes.len + 1);
+            return @intCast(lines - removed);
+        }
+
         fn scrollMax(self: *const Self, line_height: f32, viewport_height: f32) f32 {
             comptime assert(kind != .input);
             assert(line_height > 0);
             assert(viewport_height > 0);
-            const lines: f32 = @floatFromInt(std.mem.count(u8, self.text(), "\n") + 1);
+            const lines: f32 = @floatFromInt(self.displayLineCount());
             return @max(0, lines * line_height - viewport_height);
         }
 
@@ -592,7 +611,8 @@ pub fn Engine(comptime kind: Kind) type {
             const scroll_max = self.scrollMax(line_height, viewport_height);
             const autoscrolling = self.pointer.active and self.pointer.autoscroll_ns != 0;
             if (self.caret_moved and !autoscrolling) {
-                const top = @as(f32, @floatFromInt(self.lineOf(self.cursor))) * line_height;
+                const row: f32 = @floatFromInt(self.lineOf(self.preeditRange().start));
+                const top = row * line_height;
                 if (top < self.scroll_y) self.scroll_y = top;
                 if (top + line_height > self.scroll_y + viewport_height) {
                     self.scroll_y = top + line_height - viewport_height;
@@ -665,9 +685,10 @@ pub fn Engine(comptime kind: Kind) type {
                 assert(width >= 0);
                 return width;
             }
-            const before = measureWidth(text_system, text_slice[0..self.cursor]);
+            const range = self.preeditRange();
+            const before = measureWidth(text_system, text_slice[0..range.start]);
             const preedit_width = measureWidth(text_system, preedit_slice);
-            const after = measureWidth(text_system, text_slice[self.cursor..]);
+            const after = measureWidth(text_system, text_slice[range.end..]);
             const total = before + preedit_width + after;
             assert(total >= 0);
             return total;
@@ -676,7 +697,7 @@ pub fn Engine(comptime kind: Kind) type {
         fn caretOffsetX(self: *const Self, text_system: anytype) f32 {
             comptime assert(kind == .input);
             assert(self.cursor <= self.len);
-            const before = measureWidth(text_system, self.text()[0..self.cursor]);
+            const before = measureWidth(text_system, self.text()[0..self.preeditRange().start]);
             const preedit_width = measureWidth(text_system, self.preeditText());
             const offset = before + preedit_width;
             assert(offset >= 0);

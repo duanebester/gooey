@@ -2009,16 +2009,17 @@ pub const TextInput = struct {
         assert(engine.scroll_x >= 0);
         painter.pushClip(bounds);
         defer painter.popClip();
-        if (view.focused) paintSelection(engine, painter, size);
+        if (view.focused and engine.preedit_len == 0) paintSelection(engine, painter, size);
         const text = engine.text();
         const preedit = engine.preeditText();
+        const range = engine.preeditRange();
         const origin_x = bounds.x - engine.scroll_x;
         if (text.len == 0 and preedit.len == 0) {
             const style = ui.PaintText{ .size = size, .color = view.placeholder_color };
             _ = painter.textOnBaseline(view.placeholder, bounds.x, baseline, style);
         } else {
             const style = ui.PaintText{ .size = size, .color = view.text_color };
-            const before = text[0..engine.cursor];
+            const before = text[0..range.start];
             var pen = origin_x + painter.textOnBaseline(before, origin_x, baseline, style);
             if (preedit.len > 0) {
                 const width = painter.textOnBaseline(preedit, pen, baseline, style);
@@ -2031,11 +2032,11 @@ pub const TextInput = struct {
                 painter.fill(underline, view.preedit_underline_color);
                 pen += width;
             }
-            _ = painter.textOnBaseline(text[engine.cursor..], pen, baseline, style);
+            _ = painter.textOnBaseline(text[range.end..], pen, baseline, style);
         }
         if (!view.focused) return;
         const caret_style = ui.PaintText{ .size = size, .color = view.caret_color };
-        const caret_x = origin_x + painter.measureText(text[0..engine.cursor], caret_style);
+        const caret_x = origin_x + painter.measureText(text[0..range.start], caret_style);
         const preedit_width = painter.measureText(preedit, caret_style);
         const caret = ui.Rect{
             .x = caret_x,
@@ -2217,10 +2218,19 @@ pub const TextArea = struct {
         var start: u32 = 0;
         var top = bounds.y - engine.scroll_y;
         var line_count: u32 = 0;
+        const range = engine.preeditRange();
         while (line_count <= engine.len) : (line_count += 1) {
-            const end = engine.lineEnd(start);
             if (top > bounds.y + bounds.height) break;
-            if (top + line_height >= bounds.y) paintLine(engine, painter, size, start, end, top);
+            var end = engine.lineEnd(start);
+            const marked = engine.preedit_len > 0 and start <= range.start and range.start <= end;
+            if (marked and range.end > end) end = engine.lineEnd(range.end);
+            if (top + line_height >= bounds.y) {
+                if (marked) {
+                    paintMarkedLine(engine, painter, size, .{ .start = start, .end = end }, top);
+                } else {
+                    paintLine(engine, painter, size, start, end, top);
+                }
+            }
             if (end == engine.len) break;
             start = end + 1;
             top += line_height;
@@ -2241,7 +2251,7 @@ pub const TextArea = struct {
         const style = ui.PaintText{ .size = size, .color = engine.view.text_color };
         const line = engine.text()[start..end];
         const left = painter.bounds.x;
-        if (engine.view.focused and engine.hasSelection()) {
+        if (engine.view.focused and engine.preedit_len == 0 and engine.hasSelection()) {
             const from = @max(engine.selectionStart(), start);
             const to = @min(engine.selectionEnd(), end);
             if (from <= to and engine.selectionEnd() > start) {
@@ -2257,31 +2267,44 @@ pub const TextArea = struct {
             }
         }
         const baseline = metrics.calcBaseline(top, metrics.line_height);
-        const preedit = engine.preeditText();
-        const caret_here = engine.cursor >= start and engine.cursor <= end;
-        if (preedit.len == 0 or !caret_here) {
-            _ = painter.textOnBaseline(line, left, baseline, style);
-            return;
-        }
-        const split = engine.cursor - start;
-        var pen = left + painter.textOnBaseline(line[0..split], left, baseline, style);
-        const width = painter.textOnBaseline(preedit, pen, baseline, style);
+        _ = painter.textOnBaseline(line, left, baseline, style);
+    }
+
+    fn paintMarkedLine(
+        engine: anytype,
+        painter: *ui.Painter,
+        size: u16,
+        line: struct { start: u32, end: u32 },
+        top: f32,
+    ) void {
+        const range = engine.preeditRange();
+        assert(line.start <= range.start);
+        assert(range.end <= line.end);
+        const text = engine.text();
+        const metrics = painter.fontMetrics();
+        const baseline = metrics.calcBaseline(top, metrics.line_height);
+        const style = ui.PaintText{ .size = size, .color = engine.view.text_color };
+        const origin_x = painter.bounds.x;
+        const before = text[line.start..range.start];
+        const pen = origin_x + painter.textOnBaseline(before, origin_x, baseline, style);
+        const width = painter.textOnBaseline(engine.preeditText(), pen, baseline, style);
         painter.fill(
             .{ .x = pen, .y = baseline + 2, .width = width, .height = 1 },
             engine.view.preedit_underline_color,
         );
-        pen += width;
-        _ = painter.textOnBaseline(line[split..], pen, baseline, style);
+        _ = painter.textOnBaseline(text[range.end..line.end], pen + width, baseline, style);
     }
 
     fn paintCaret(engine: anytype, painter: *ui.Painter, size: u16) void {
         assert(engine.view.focused);
         const line_height = painter.fontMetrics().line_height;
         const style = ui.PaintText{ .size = size, .color = engine.view.caret_color };
-        const start = engine.lineStart(engine.cursor);
-        const row: f32 = @floatFromInt(engine.lineOf(engine.cursor));
+        const cursor = engine.preeditRange().start;
+        const start = engine.lineStart(cursor);
+        const row: f32 = @floatFromInt(engine.lineOf(cursor));
+        const prefix = engine.text()[start..cursor];
         const caret = ui.Rect{
-            .x = painter.bounds.x + painter.measureText(engine.text()[start..engine.cursor], style),
+            .x = painter.bounds.x + painter.measureText(prefix, style),
             .y = painter.bounds.y + row * line_height - engine.scroll_y,
             .width = 1.5,
             .height = line_height,
@@ -2308,7 +2331,7 @@ pub const TextArea = struct {
     fn paintScrollbar(engine: anytype, painter: *ui.Painter) void {
         const bounds = painter.bounds;
         const line_height = painter.fontMetrics().line_height;
-        const lines: f32 = @floatFromInt(std.mem.count(u8, engine.text(), "\n") + 1);
+        const lines: f32 = @floatFromInt(engine.displayLineCount());
         const content_height = lines * line_height;
         if (content_height <= bounds.height) return;
         const track = ui.Rect{
@@ -2461,7 +2484,7 @@ pub const CodeEditor = struct {
     fn paintEditorText(engine: *const EditorEngine, painter: *ui.Painter) void {
         if (engine.view.focused) {
             const line_height = painter.fontMetrics().line_height;
-            const row: f32 = @floatFromInt(engine.lineOf(engine.cursor));
+            const row: f32 = @floatFromInt(engine.lineOf(engine.preeditRange().start));
             painter.pushClip(painter.bounds);
             painter.fill(.{
                 .x = painter.bounds.x,
@@ -2491,8 +2514,8 @@ pub const CodeEditor = struct {
         const size: u16 = @intFromFloat(metrics.point_size);
         painter.pushClip(bounds);
         defer painter.popClip();
-        const line_count: u32 = @intCast(std.mem.count(u8, engine.text(), "\n") + 1);
-        const caret_line = engine.lineOf(engine.cursor);
+        const line_count = engine.displayLineCount();
+        const caret_line = engine.lineOf(engine.preeditRange().start);
         const first: u32 = @intFromFloat(engine.scroll_y / line_height);
         const visible: u32 = @intFromFloat(@ceil(bounds.height / line_height) + 1);
         var line = first;

@@ -76,6 +76,18 @@ test "the IME rect query is answered synchronously from the rendered frame" {
     const selected = query.imeSelectedRange().?;
     try testing.expectEqual(@as(u32, 3), selected.offset);
     try testing.expectEqual(@as(u32, 2), selected.len);
+
+    // The rendered preview replaces the selected glyph, but app text changes only on commit.
+    driver.deliver(.{ .composition = .{ .text = "xy" } });
+    driver.frame();
+    const preview = query.imeCursorRect().?;
+    const preview_glyph_count = paintCounts(driver.app.window.rendered()).glyphs;
+    try testing.expectEqualStrings("caf\u{e9}", driver.app.state.draft);
+    driver.deliver(.{ .text_input = .{ .text = "xy" } });
+    driver.frame();
+    try testing.expectEqualStrings("cafxy", driver.app.state.draft);
+    try testing.expectEqual(preview_glyph_count, paintCounts(driver.app.window.rendered()).glyphs);
+    try testing.expectApproxEqAbs(preview.x, query.imeCursorRect().?.x, 0.001);
 }
 
 const AreaState = struct { notes: []const u8 = "" };
