@@ -38,10 +38,14 @@ const clipboard = @import("clipboard.zig");
 const uikit = @import("uikit.zig");
 const play = @import("play.zig");
 const text_input = @import("text_input.zig");
+const text_objects = @import("text_objects.zig");
+const memory_budget = @import("memory_budget.zig");
 const metal_host = @import("../macos/metal_host.zig");
 const core_window = @import("../../core/window.zig");
 const core_tick = @import("../../core/tick.zig");
 const core_router = @import("../../core/router.zig");
+const images = @import("../../core/images.zig");
+const reservation = @import("../../core/reservation.zig");
 const element = @import("../../core/element.zig");
 const records = @import("../../core/records.zig");
 const input = @import("../../input/events.zig");
@@ -85,6 +89,10 @@ fn LaunchFor(comptime App: type) type {
             const self: *Self = @ptrCast(@alignCast(context));
             assert(self.app.guard.lifecycle == .initializing);
             assert(self.host == null);
+            // Sample before allocating the scene's pools, so their resident pages are
+            // not subtracted from headroom and then charged again as reservations.
+            const available_bytes = memory_budget.os_proc_available_memory();
+            reservation.beginMeasurement();
             // An initialization failure leaves no app to run; report it and stop.
             const host = self.initialize(scene) catch |err| std.debug.panic(
                 "gooey iOS host: initialization failed: {t}",
@@ -92,10 +100,23 @@ fn LaunchFor(comptime App: type) type {
             );
             self.app.finishInit();
             assert(self.app.guard.lifecycle == .running);
+            const budget: memory_budget.Budget = .{
+                .reserved_bytes = self.app.guard.reserved_bytes +
+                    reservation.endMeasurement() + fixed_reserved_bytes,
+                .available_bytes = available_bytes,
+            };
+            budget.validate(&App.limits);
             self.host = host;
             host.scheduleTick();
             if (play.enabled) host.player.start();
         }
+
+        // App.main places App outside the lifecycle allocator; UIKit borrows our fixed
+        // text objects from static storage. Count the stacks we request for both workers.
+        const fixed_reserved_bytes = @sizeOf(App) + @sizeOf(Self) +
+            IosPlatform.static_reserved_bytes + text_input.static_reserved_bytes +
+            text_objects.static_reserved_bytes + metal_host.RenderLoop.thread_stack_bytes +
+            (if (images.supported) images.worker_stack_bytes else 0);
 
         fn background(context: *anyopaque) void {
             const self: *Self = @ptrCast(@alignCast(context));

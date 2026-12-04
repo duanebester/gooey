@@ -26,6 +26,9 @@ const Positions = Pool(Position, position_count_max);
 const Ranges = Pool(Range, range_count_max);
 const Rects = Pool(geometry.Selection, 4 * geometry.selection_row_count_max);
 
+pub const static_reserved_bytes = Positions.static_reserved_bytes + Ranges.static_reserved_bytes +
+    Rects.static_reserved_bytes;
+
 pub fn register() void {
     const position_class = Positions.allocateClass("UITextPosition", "GooeyTextPosition");
     objc.registerClassPair(position_class);
@@ -114,6 +117,9 @@ fn Pool(comptime Value: type, comptime count_max: u32) type {
         });
         var class: objc.c.Class = null;
         var next: u32 = 0;
+
+        const static_reserved_bytes =
+            @sizeOf(@TypeOf(slots)) + @sizeOf(@TypeOf(class)) + @sizeOf(@TypeOf(next));
 
         fn allocateClass(superclass: [:0]const u8, name: [:0]const u8) objc.Class {
             assert(class == null);

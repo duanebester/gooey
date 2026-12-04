@@ -89,6 +89,8 @@ pub const RenderLoop = struct {
     deadline_armed: bool,
     wake: core_window.WakeService,
 
+    pub const thread_stack_bytes = std.Thread.SpawnConfig.default_stack_size;
+
     /// Creates a display link from `factory` (an `NSView`, or the `CADisplayLink` class)
     /// whose `tick:` runs `tick` with `host` reachable through `hostFromTarget`, then
     /// starts the render thread and waits until the link is scheduled on its run loop.
@@ -118,7 +120,10 @@ pub const RenderLoop = struct {
         self.timer.as_object().set_context(self);
         self.timer.set_event_handler(deadlineFired);
         self.timer.set_timer(.FOREVER, dispatch.TIME_FOREVER, 0);
-        self.thread = try std.Thread.spawn(.{}, renderThreadMain, .{self});
+        self.thread = try std.Thread.spawn(.{
+            .stack_size = thread_stack_bytes,
+            .allocator = null,
+        }, renderThreadMain, .{self});
         self.timer.as_object().activate();
         // The render thread publishes its run loop right after scheduling the link, so
         // this wait is bounded by one thread start.

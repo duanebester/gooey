@@ -12,7 +12,7 @@ const ImageKey = image_mod.ImageKey;
 
 pub const supported = !builtin.single_threaded and !builtin.cpu.arch.isWasm();
 
-const worker_stack_bytes: usize = 8 * 1024 * 1024;
+pub const worker_stack_bytes: usize = 8 * 1024 * 1024;
 
 pub const WakeService = struct {
     context: *anyopaque,

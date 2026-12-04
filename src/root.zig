@@ -229,6 +229,7 @@ test {
     }) |leaf| {
         std.testing.refAllDecls(leaf);
     }
+    _ = @import("platform/ios/memory_budget.zig");
     if (comptime builtin.os.tag == .macos) _ = @import("platform/macos/input_view.zig");
     if (builtin.os.tag == .linux) {
         std.testing.refAllDecls(@import("platform/fbdev/framebuffer.zig"));
