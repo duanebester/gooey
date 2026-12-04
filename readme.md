@@ -38,7 +38,7 @@ and Dark themes.
 
 ## Requirements
 
-- **Zig 0.17.0** or newer (`minimum_zig_version` in `build.zig.zon`).
+- **Zig 0.17.1** (what CI uses); 0.17.0 is the minimum (`minimum_zig_version` in `build.zig.zon`).
 - **macOS:** 14.0 or newer.
 - **Linux:** a Wayland compositor and Vulkan driver for the default backend, plus FreeType,
   HarfBuzz, Fontconfig, libpng, and D-Bus. See [Linux](#linux).

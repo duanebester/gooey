@@ -38,7 +38,7 @@ concurrency:
 
 env:
   # Must be >= 0.17.0: build.zig.zon sets minimum_zig_version to 0.17.0.
-  ZIG_VERSION: "0.17.0"
+  ZIG_VERSION: "0.17.1"
 
 jobs:
   build:
