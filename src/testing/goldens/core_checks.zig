@@ -8490,26 +8490,28 @@ fn touchAt(app: anytype, now: *u64, comptime kind: std.meta.Tag(gooey.input.Inpu
 }
 
 test "a finger taps, drags, and cancels a capture as the left button would, without hover" {
-    // A tap clicks; a drag past the slop moves the capture and clicks nothing; a platform
-    // cancel mid-drag ends the capture as cancelled. Hover never applies under a finger.
+    // Touch tolerates motion the mouse would treat as a drag, even at 2x. Going past
+    // touch slop and returning to the same box must still suppress the click.
     const app = try testing.allocator.create(CaptureApp);
     defer testing.allocator.destroy(app);
-    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 2 });
     defer app.deinitHeadless();
     var now: u64 = 0;
     app.tick(now);
 
     touchAt(app, &now, .touch_down, 7, 20, 20);
-    touchAt(app, &now, .touch_up, 7, 20, 20);
-    try app.state.expectPhases(&.{ .begin, .end });
+    touchAt(app, &now, .touch_moved, 7, 28, 20);
+    touchAt(app, &now, .touch_up, 7, 28, 20);
+    try app.state.expectPhases(&.{ .begin, .move, .end });
     try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
     try testing.expectEqual(@as(u32, 0), app.window.hover_len);
     try testing.expectEqual(@as(?@TypeOf(app.window.pointer.?), null), app.window.pointer);
 
     touchAt(app, &now, .touch_down, 8, 20, 20);
-    touchAt(app, &now, .touch_moved, 8, 120, 20);
-    touchAt(app, &now, .touch_up, 8, 0, 0);
-    try app.state.expectPhases(&.{ .begin, .move, .end });
+    touchAt(app, &now, .touch_moved, 8, 29, 20);
+    touchAt(app, &now, .touch_moved, 8, 20, 20);
+    touchAt(app, &now, .touch_up, 8, 20, 20);
+    try app.state.expectPhases(&.{ .begin, .move, .move, .end });
     try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
     try testing.expectEqual(@as(u32, 0), app.state.button_clicks);
 
@@ -8523,6 +8525,12 @@ test "a finger taps, drags, and cancels a capture as the left button would, with
     try app.state.expectPhases(&.{});
     try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
     try testing.expectEqual(@as(u32, 0), app.window.hover_len);
+
+    scrollMouse(app, &now, .{ .mouse_down = mouse(20, 20) });
+    scrollMouse(app, &now, dragged(23, 20));
+    scrollMouse(app, &now, .{ .mouse_up = mouse(23, 20) });
+    try app.state.expectPhases(&.{ .begin, .move, .end });
+    try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
 }
 
 test "a finger drags a drag source onto its drop target, and a cancel drops nothing" {

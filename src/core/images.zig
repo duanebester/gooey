@@ -47,6 +47,8 @@ pub const Mode = enum { worker, stepped };
 
 pub const Loader = struct {
     io: std.Io,
+    /// An owned resource directory bound before the first request, if the host has one.
+    asset_dir: ?std.Io.Dir,
     mode: Mode,
     stepped_staging_held: bool,
     entries: []Entry,
@@ -79,6 +81,7 @@ pub const Loader = struct {
         assert(limits.image_path_bytes_max > 0);
         if (mode == .stepped) assert(supported);
         self.io = io;
+        self.asset_dir = null;
         self.mode = mode;
         self.stepped_staging_held = false;
         self.entries = try gpa.alloc(Entry, limits.image_request_count_max);
@@ -127,6 +130,7 @@ pub const Loader = struct {
             self.staging_free.post(self.io);
             thread.join();
         }
+        if (self.asset_dir) |dir| dir.close(self.io);
         if (supported) reservation.release(u8, self.staging, self.staging_used_max);
         gpa.free(self.requests);
         gpa.free(self.path_bytes);
@@ -304,7 +308,8 @@ pub const Loader = struct {
         const entry = &self.entries[index];
         assert(entry.state == .pending);
         var peak = PeakAllocator{ .fixed = undefined, .peak = 0 };
-        const image = decodeInto(self.io, entry.pathSlice(), self.staging, &peak);
+        const dir = self.asset_dir orelse std.Io.Dir.cwd();
+        const image = decodeInto(self.io, dir, entry.pathSlice(), self.staging, &peak);
         self.staging_used_max = @max(self.staging_used_max, peak.base + peak.peak);
         const decoded = image catch |err| return .{
             .entry = index,
@@ -328,8 +333,14 @@ pub const Loader = struct {
 
 const Decoded = struct { width: u32, height: u32, pixels: []const u8 };
 
-fn decodeInto(io: std.Io, path: []const u8, staging: []u8, peak: *PeakAllocator) !Decoded {
-    var file = try std.Io.Dir.cwd().openFile(io, path, .{});
+fn decodeInto(
+    io: std.Io,
+    dir: std.Io.Dir,
+    path: []const u8,
+    staging: []u8,
+    peak: *PeakAllocator,
+) !Decoded {
+    var file = try dir.openFile(io, path, .{});
     defer file.close(io);
     const file_bytes = try file.length(io);
     if (file_bytes >= staging.len) return error.StagingExhausted;

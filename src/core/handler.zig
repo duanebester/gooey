@@ -476,7 +476,7 @@ pub const Effects = struct {
     }
 
     /// Opens a window of `Kind`, one of `Config.windows`, after the drain. Panics when
-    /// `ResourceLimits.window.count_max` windows are already open (contract decision 31).
+    /// `ResourceLimits.window.count_max` windows are already open.
     pub fn openWindow(self: *Effects, comptime Kind: type) void {
         assert(self.window_open == 0);
         self.window_open = typeId(Kind);

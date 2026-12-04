@@ -533,7 +533,7 @@ pub const FileDialogService = struct {
 pub const WakeService = images_mod.WakeService;
 
 /// Opens and closes windows for `effects.openWindow` and `effects.closeWindow`, called at
-/// the end of the drain. Only the macOS host binds one (contract decision 31).
+/// the end of the drain. Only the macOS host binds one.
 pub const WindowService = struct {
     context: *anyopaque,
     /// Opens a window of the kind whose type id is `type_id`; panics when none is free.
@@ -596,7 +596,7 @@ pub const Window = struct {
     window_open_count: u32,
     close_window_requested: bool,
     /// Handlers this window has run, wrapping. Windows share `State`, so a host with more
-    /// than one window rebuilds the others when a tick changes it (contract decision 31).
+    /// than one window rebuilds the others when a tick changes it.
     handler_run_count: u64,
     focus: ElementId,
     focus_visible: bool,
@@ -808,7 +808,7 @@ pub const Options = struct {
 };
 
 /// The build's open-box and component-depth counters, and the stack addresses that
-/// measure bytes per component level (decision 1), all at their pre-build zero.
+/// measure bytes per component level, all at their pre-build zero.
 fn initDepthTracking(self: *Window) void {
     self.open_depth = 0;
     self.component_depth = 0;
@@ -820,7 +820,7 @@ fn initDepthTracking(self: *Window) void {
     assert(self.depth_peak_address == 0);
 }
 
-/// The multi-window state (contract decision 31): a main window with no requests queued.
+/// The multi-window state: a main window with no requests queued.
 fn initWindowRequests(self: *Window) void {
     self.window_service = null;
     self.kind = kind_main;

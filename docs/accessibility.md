@@ -368,7 +368,7 @@ All bridges live in `src/accessibility/`.
 | macOS    | `mac_bridge.zig`     | NSAccessibility  | Tree, announcements, press                 |
 | Windows  | `windows_bridge.zig` | UI Automation    | Tree, announcements, press and focus       |
 | Web      | `web_bridge.zig`     | Hidden ARIA DOM  | Partial attributes, announcements, actions |
-| Linux    | none                 | none             | No screen-reader support (decision 12)     |
+| Linux    | none                 | none             | No screen-reader support                   |
 
 **macOS.** The bridge keeps a pool of `NSAccessibilityElement` objects keyed by
 fingerprint. It sets role, label, value (a toggle without a value reports `checked` as 0 or
@@ -522,7 +522,7 @@ this repository but is not API.
 - `Select` has no type-ahead.
 - Bridges route press and focus only; set value, expand, and select are not supported.
   macOS has no focus action, because VoiceOver moves its own cursor without asking.
-- Linux has no screen-reader support (contract decision 12).
+- Linux has no screen-reader support.
 - macOS: VoiceOver reports a 0x0 frame for many elements, including headings and radio
   buttons. It does not read plain arrow or Option+arrow caret moves in a `TextInput`,
   because the bridge lacks per-character bounds and text attributes.

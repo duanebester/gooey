@@ -34,6 +34,7 @@ const platform_mod = @import("platform.zig");
 const window_mod = @import("window.zig");
 const touch_mod = @import("touch.zig");
 const keyboard = @import("keyboard.zig");
+const clipboard = @import("clipboard.zig");
 const uikit = @import("uikit.zig");
 const play = @import("play.zig");
 const metal_host = @import("../macos/metal_host.zig");
@@ -118,6 +119,7 @@ fn LaunchFor(comptime App: type) type {
 
             try app.initCore(self.io, @floatCast(window.scale_factor));
             errdefer app.deinit();
+            app.window.images.asset_dir = try openAssetDirectory(self.io);
 
             const host = try gpa.create(Host);
             errdefer gpa.destroy(host);
@@ -133,6 +135,23 @@ fn LaunchFor(comptime App: type) type {
             return host;
         }
     };
+}
+
+/// Resolve and open the bundle once, before input or the first image request.
+fn openAssetDirectory(io: std.Io) !std.Io.Dir {
+    const NSBundle = objc.getClass("NSBundle") orelse return error.ClassNotFound;
+    const bundle = NSBundle.msgSend(objc.Object, "mainBundle", .{});
+    const url = bundle.msgSend(objc.Object, "resourceURL", .{});
+    if (url.value == null) return error.NoBundleResourceDirectory;
+    var bytes: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    if (!url.msgSend(bool, "getFileSystemRepresentation:maxLength:", .{
+        &bytes, @as(c_ulong, bytes.len),
+    })) return error.BundleResourcePathTooLong;
+    const len = std.mem.indexOfScalar(u8, &bytes, 0) orelse
+        return error.BundleResourcePathTooLong;
+    assert(len < bytes.len);
+    assert(std.fs.path.isAbsolute(bytes[0..len]));
+    return std.Io.Dir.openDirAbsolute(io, bytes[0..len], .{});
 }
 
 pub const Host = struct {
@@ -174,6 +193,7 @@ pub const Host = struct {
 
     pub fn initInPlace(self: *Host, options: Options) !void {
         assert(options.core.presenter == null);
+        assert(options.core.clipboard.service == null);
         assert(options.window.size.width >= 1);
         self.window = options.window;
         self.core = options.core;
@@ -194,6 +214,7 @@ pub const Host = struct {
         self.held_keys = .empty;
         self.keyboard_wanted = false;
         self.quit_ignored_logged = false;
+        self.core.clipboard.service = try clipboard.init();
         if (play.enabled) self.player.initInPlace(playSink(self));
         self.bindCore();
         errdefer self.unbindCore();
@@ -241,6 +262,8 @@ pub const Host = struct {
         self.core.presenter = null;
         self.core.bindWake(null);
         self.core.unbindScreenReader();
+        clipboard.deinit(&self.core.clipboard.service.?);
+        self.core.clipboard.service = null;
     }
 
     pub fn scheduleTick(self: *Host) void {

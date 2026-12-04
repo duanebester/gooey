@@ -79,7 +79,7 @@ pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io
 }
 
 /// Creates every window the budget allows during initialization: the main window shown,
-/// the rest ordered out until `effects.openWindow` claims them (contract decision 31).
+/// the rest ordered out until `effects.openWindow` claims them.
 fn createWindows(
     comptime App: type,
     gpa: std.mem.Allocator,
@@ -268,7 +268,7 @@ pub const Pool = struct {
     }
 
     /// The host of the key Gooey window, or the main window's when none is key; menu items
-    /// act on it (contract decision 30).
+    /// act on it.
     fn keyHost(self: *Pool) *Host {
         const key = self.platform.app.msgSend(objc.c.id, "keyWindow", .{});
         for (self.hosts) |*host| {

@@ -636,7 +636,7 @@ pub const WindowLimits = struct {
     framebuffer_width_max: u32,
     framebuffer_height_max: u32,
     /// Windows open at once, the main window included. Every named profile sets 1; an app
-    /// that opens more raises it, up to `window_count_ceiling` (contract decision 31).
+    /// that opens more raises it, up to `window_count_ceiling`.
     count_max: u32,
 
     pub const nano: WindowLimits = .{
