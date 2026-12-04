@@ -1862,8 +1862,10 @@ wrappers for list iteration.
       moves, same-phase scrolls, and `.move` gesture steps (scales multiply, pans add).
     - **Touch as pointer.** The first finger is the left button: press, `on_pointer_drag`,
       drag sources and drop targets, click on release. It never sets the pointer, so hover
-      does not apply. Past `scroll_slop_px` (8) over a scroll box with room, the finger
-      scrolls instead and clicks nothing. `touch_cancelled`, and `focus_lost` with
+      does not apply. Touch uses an 8-point press slop for capture, drag sources, and
+      scrolling so small finger movement does not cancel a tap. Mouse capture and drag
+      keep their 2-point slop. A finger past slop over a scroll box with room scrolls
+      instead and clicks nothing. `touch_cancelled`, and `focus_lost` with
       `pointer_cancelled`, end the press, capture, drag, or pinch as cancelled.
     - **Gestures.** New `Box.on_gesture: ?Handler` (needs a key), read with
       `Effects.gestureStep() ?Effects.Gesture` (kind, phase, source `touch|trackpad`,

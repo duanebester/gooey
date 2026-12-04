@@ -177,7 +177,7 @@ fn routeInput(window: *Window, event: *const input.InputEvent) void {
         .mouse_moved, .mouse_dragged, .mouse_entered => |mouse| {
             const point = pointOf(mouse.position);
             window.pointer = .{ .x = point.x, .y = point.y };
-            movePointer(window, event, point);
+            movePointer(window, event, point, Capture.click_slop_px);
             updateHover(window);
             debugger.pointerMoved(window);
         },
@@ -228,12 +228,13 @@ fn releasePointer(window: *Window, event: *const input.InputEvent, point: Point)
 }
 
 /// Moves the scrollbar drag, capture, or drag a held button started.
-fn movePointer(window: *Window, event: *const input.InputEvent, point: Point) void {
+fn movePointer(window: *Window, event: *const input.InputEvent, point: Point, slop: f32) void {
     assert(std.math.isFinite(point.x));
     assert(std.math.isFinite(point.y));
+    assert(slop > 0);
     if (window.scroll_drag != .root) dragScrollbar(window, point);
-    if (window.capture.id != .root) moveCapture(window, event, point);
-    if (window.drag.phase != .idle and !window.drag.keyboard) moveDrag(window, point);
+    if (window.capture.id != .root) moveCapture(window, event, point, slop);
+    if (window.drag.phase != .idle and !window.drag.keyboard) moveDrag(window, point, slop);
 }
 
 fn cancelPointer(window: *Window, event: *const input.InputEvent) void {
@@ -329,13 +330,13 @@ fn touchPointerMoved(window: *Window, touch: *const touch_mod.Touch) void {
     if (idle and window.scroll_drag == .root) {
         const dx = touch.x - tracker.start_x;
         const dy = touch.y - tracker.start_y;
-        const slop = touch_mod.scroll_slop_px;
+        const slop = touch_mod.press_slop_points;
         if (dx * dx + dy * dy > slop * slop) {
             if (startTouchScroll(window, touch)) return;
         }
     }
     const mouse: input.InputEvent = .{ .mouse_dragged = touchMouse(touch) };
-    movePointer(window, &mouse, point);
+    movePointer(window, &mouse, point, touch_mod.press_slop_points);
 }
 
 /// Turns a finger past the scroll slop into a scroll of the nearest scroll box under
@@ -796,13 +797,12 @@ fn armDrag(
     };
 }
 
-fn moveDrag(window: *Window, point: Point) void {
+fn moveDrag(window: *Window, point: Point, slop: f32) void {
     const drag = &window.drag;
     assert(drag.phase != .idle);
     if (drag.phase == .armed) {
         const dx = point.x - drag.start_x;
         const dy = point.y - drag.start_y;
-        const slop = Capture.click_slop_px;
         if (dx * dx + dy * dy <= slop * slop) return;
         drag.phase = .active;
         if (drag.button == .left) window.press_len = 0;
@@ -981,13 +981,12 @@ fn endKeyboardDrag(window: *Window) void {
     assert(!window.drag.keyboard);
 }
 
-fn moveCapture(window: *Window, event: *const input.InputEvent, point: Point) void {
+fn moveCapture(window: *Window, event: *const input.InputEvent, point: Point, slop: f32) void {
     const capture = &window.capture;
     assert(capture.id.isKeyed());
     if (!capture.moved) {
         const dx = point.x - capture.start_x;
         const dy = point.y - capture.start_y;
-        const slop = Capture.click_slop_px;
         if (dx * dx + dy * dy > slop * slop) {
             capture.moved = true;
             if (capture.button == .left) window.press_len = 0;

@@ -37,9 +37,9 @@ pub const Mode = enum {
     spent,
 };
 
-/// A finger's motion beyond this distance from where it went down scrolls instead of
-/// clicking. Fingers jitter more than a mouse, so it is wider than `click_slop_px`.
-pub const scroll_slop_px: f32 = 8;
+/// Allow finger jitter without making scrolls harder to start. Capture, drag sources,
+/// and scrolling share the original 8-point scroll threshold.
+pub const press_slop_points: f32 = 8;
 
 /// Velocity, in points per second, at which a fling stops.
 pub const fling_rest_px_s: f32 = 10;
@@ -77,7 +77,7 @@ comptime {
     assert(fling_rest_px_s < fling_velocity_px_s_max);
     assert(fling_duration_ms_max > 0);
     assert(fling_duration_ms_max <= 5_000);
-    assert(scroll_slop_px > 0);
+    assert(press_slop_points > 0);
     assert(velocity_sample_weight > 0);
     assert(velocity_sample_weight <= 1);
 }
