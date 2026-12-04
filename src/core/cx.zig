@@ -10,6 +10,7 @@ const window_mod = @import("window.zig");
 const events = @import("events.zig");
 const a11y_value = @import("a11y_value.zig");
 const debugger = @import("debugger.zig");
+const geometry = @import("../geometry/geometry.zig");
 const layout_mod = @import("../layout/layout.zig");
 const text_mod = @import("../text/mod.zig");
 
@@ -107,6 +108,17 @@ pub const Cx = opaque {
 
     pub fn hovered(self: *const Cx, target: ElementId) bool {
         return windowOf(self).isHovered(target);
+    }
+
+    /// Latest mouse position in logical window points, or null before entry or after exit.
+    /// Sampling does not request a redraw; a continuous effect must schedule frames itself.
+    pub fn pointerPosition(self: *const Cx) ?geometry.PointF {
+        const window = windowOf(self);
+        window.assertPhase(.build);
+        const pointer = window.pointer orelse return null;
+        assert(std.math.isFinite(pointer.x));
+        assert(std.math.isFinite(pointer.y));
+        return .{ .x = pointer.x, .y = pointer.y };
     }
 
     pub fn requestRenderAfter(self: *Cx, delay_ms: u32) void {

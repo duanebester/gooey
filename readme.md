@@ -49,7 +49,7 @@ and Dark themes.
 Fetch the release into your `build.zig.zon`:
 
 ```bash
-zig fetch --save git+https://github.com/duanebester/gooey#v0.6.8
+zig fetch --save git+https://github.com/duanebester/gooey#v0.6.9
 ```
 
 Then import the modules in your `build.zig`. `gooey` is required; `gooey-components` and
@@ -375,6 +375,7 @@ The `Cx` methods:
 | `cx.on(method, options)`             | Build a `Handler`.                                       |
 | `cx.id(key)`                         | The `ElementId` a child box with `key` will get.         |
 | `cx.hovered(id)`, `cx.focused(id)`   | Pointer and focus state, for choosing a style.           |
+| `cx.pointerPosition()`               | Latest mouse position in window points, if inside.       |
 | `cx.focusVisibleWithin(id)`          | Keyboard focus, with its ring, is on `id` or inside it.  |
 | `cx.theme()`, `cx.fontMetrics()`     | The active theme and base font metrics.                  |
 | `cx.requestRenderAfter(delay_ms)`    | Render again by then; renew it every frame you need it.  |
@@ -1218,6 +1219,11 @@ fn toolbar(cx: *gooey.Cx) void {
     } }, .{ HistoryButton{}, SettingsButton{} }));
 }
 ```
+
+`.title_bar = .hidden` goes one step further for apps that draw all their own chrome: the
+traffic lights are hidden too, and `cx.titleBarInset()` reports the strip's `top` with zero
+`left` and `right`. The strip still drags and zooms the window, and the window keeps its
+titled behavior: it resizes, becomes key, and quits with Command-Q.
 
 ### iOS (in progress)
 

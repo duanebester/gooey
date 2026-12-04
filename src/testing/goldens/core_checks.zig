@@ -2464,6 +2464,7 @@ test "every build opens an atlas frame so the glyph LRU can evict" {
 const CursorState = struct {
     draft: []const u8 = "",
     text: bool = false,
+    pointer: ?internals.geometry.PointF = null,
 
     fn toggle(self: *CursorState) void {
         self.text = !self.text;
@@ -2482,6 +2483,7 @@ const CursorShape = @FieldType(internals.window.Window, "cursor");
 
 fn cursorRender(cx: *Cx) void {
     const state = cx.state(CursorState);
+    state.pointer = cx.pointerPosition();
     const row: ui.Style = .{ .height = .{ .fixed = 40 } };
     const square: ui.Style = .{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 30 } };
     var flip = square;
@@ -2571,13 +2573,15 @@ const DeepBoxes = struct {
 test "the cursor resolves from the hovered record and its ancestors" {
     const app = try testing.allocator.create(CursorApp);
     defer testing.allocator.destroy(app);
-    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 2 });
     defer app.deinitHeadless();
     var now: u64 = 0;
     app.tick(now);
     try testing.expectEqual(CursorShape.default, app.window.cursor);
+    try testing.expectEqual(null, app.state.pointer);
     try testing.expectEqual(CursorShape.pointer, cursorAt(app, &now, 4, 4));
     try testing.expectEqual(CursorShape.text, cursorAt(app, &now, 4, 44));
+    try testing.expectEqual(internals.geometry.PointF{ .x = 4, .y = 44 }, app.state.pointer.?);
     try testing.expectEqual(CursorShape.pointer, cursorAt(app, &now, 10, 90));
     try testing.expectEqual(CursorShape.pointer, cursorAt(app, &now, 2, 82));
     try testing.expectEqual(CursorShape.pointer, cursorAt(app, &now, 10, 130));
@@ -2592,6 +2596,7 @@ test "the cursor resolves from the hovered record and its ancestors" {
     now += 1;
     app.tick(now);
     try testing.expectEqual(CursorShape.default, app.window.cursor);
+    try testing.expectEqual(null, app.state.pointer);
 }
 
 test "clicks fire on release over the pressed control" {
