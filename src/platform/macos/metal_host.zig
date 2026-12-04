@@ -7,9 +7,10 @@
 //! macOS, a `CADisplayLink` class method on iOS), run it on a dedicated thread's run loop,
 //! and draw through `FramePresenter`, so frame pacing and presentation behave the same.
 //!
-//! Resource sketch: one render thread, one display link, and one presenter per window,
-//! all created during initialization. A display-link callback does bounded work: at most
-//! one `presentBuilt` (one command buffer, one drawable) and one main-queue dispatch.
+//! Resource sketch: one render thread, one display link, one deadline timer, and one
+//! presenter per window, all created during initialization. A callback handles at most one
+//! `presentBuilt` (one command buffer, one drawable) or one coalesced main tick request.
+//! A parked window has neither callbacks nor main ticks until an event or deadline.
 
 const std = @import("std");
 const objc = @import("objc");
@@ -21,6 +22,7 @@ const frame_trace = @import("../../core/frame_trace.zig");
 const limits_mod = @import("../../core/limits.zig");
 
 const assert = std.debug.assert;
+const dispatch = std.c.dispatch;
 
 pub const CFRunLoopRef = *opaque {};
 extern "c" fn CFRunLoopGetCurrent() CFRunLoopRef;
@@ -81,6 +83,11 @@ pub const RenderLoop = struct {
     link: objc.Object,
     thread: ?std.Thread,
     run_loop: std.atomic.Value(?CFRunLoopRef),
+    // The main thread owns both the pause state and the one-shot deadline timer.
+    paused: bool,
+    timer: dispatch.source_t,
+    deadline_armed: bool,
+    wake: core_window.WakeService,
 
     /// Creates a display link from `factory` (an `NSView`, or the `CADisplayLink` class)
     /// whose `tick:` runs `tick` with `host` reachable through `hostFromTarget`, then
@@ -89,15 +96,30 @@ pub const RenderLoop = struct {
         self: *RenderLoop,
         factory: anytype,
         comptime target_class_name: [:0]const u8,
-        host: *anyopaque,
+        wake: core_window.WakeService,
         comptime tick: fn (target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void,
     ) !void {
-        assert(@intFromPtr(host) != 0);
+        assert(pthread_main_np() != 0);
+        assert(@intFromPtr(wake.context) != 0);
         self.thread = null;
         self.run_loop = .init(null);
-        self.link = try createLink(factory, target_class_name, host, tick);
+        self.paused = false;
+        self.deadline_armed = false;
+        self.wake = wake;
+        self.link = try createLink(factory, target_class_name, wake.context, tick);
         errdefer self.link.release();
+        self.timer = dispatch.source_create(
+            dispatch.SOURCE_TYPE_TIMER,
+            0,
+            .{ .raw = @bitCast(dispatch.source_timer_flags_t{ .STRICT = true }) },
+            dispatch.get_main_queue(),
+        ) orelse return error.DeadlineTimerUnavailable;
+        errdefer self.timer.as_object().release();
+        self.timer.as_object().set_context(self);
+        self.timer.set_event_handler(deadlineFired);
+        self.timer.set_timer(.FOREVER, dispatch.TIME_FOREVER, 0);
         self.thread = try std.Thread.spawn(.{}, renderThreadMain, .{self});
+        self.timer.as_object().activate();
         // The render thread publishes its run loop right after scheduling the link, so
         // this wait is bounded by one thread start.
         while (self.run_loop.load(.acquire) == null) std.atomic.spinLoopHint();
@@ -106,7 +128,10 @@ pub const RenderLoop = struct {
 
     /// Ends the render thread's run loop, joins it, and releases the link.
     pub fn stop(self: *RenderLoop) void {
+        assert(pthread_main_np() != 0);
         const thread = self.thread orelse return;
+        self.timer.cancel();
+        self.timer.as_object().release();
         CFRunLoopStop(self.run_loop.load(.acquire).?);
         thread.join();
         self.thread = null;
@@ -116,10 +141,56 @@ pub const RenderLoop = struct {
 
     /// Stops or restarts the link's callbacks; the thread stays parked in its run loop,
     /// so pausing and resuming neither creates nor frees anything.
-    pub fn setPaused(self: *RenderLoop, paused: bool) void {
+    fn setPaused(self: *RenderLoop, paused: bool) void {
+        assert(pthread_main_np() != 0);
         assert(self.thread != null);
+        if (self.paused == paused) return;
         self.link.msgSend(void, "setPaused:", .{paused});
+        self.paused = paused;
         assert(self.link.msgSend(bool, "isPaused", .{}) == paused);
+    }
+
+    pub fn park(self: *RenderLoop) void {
+        self.setPaused(true);
+        self.setDeadline(null);
+    }
+
+    /// Only the main thread changes pacing, after it has published or flipped a frame.
+    /// A worker/input wake queues a main tick directly, never by unpausing the link.
+    pub fn updatePacing(self: *RenderLoop, in_flight: bool, options: struct {
+        deadline_ns: ?u64,
+        now_ns: u64,
+    }) void {
+        self.setPaused(!in_flight);
+        // Presentation already wakes the main thread, including when a deadline matures
+        // during an in-flight frame. With no frame, wake once at the requested deadline.
+        const delay_ns = if (!in_flight) blk: {
+            const deadline_ns = options.deadline_ns orelse break :blk null;
+            break :blk deadline_ns -| options.now_ns;
+        } else null;
+        self.setDeadline(delay_ns);
+    }
+
+    fn setDeadline(self: *RenderLoop, delay_ns: ?u64) void {
+        assert(pthread_main_np() != 0);
+        assert(self.thread != null);
+        if (delay_ns) |delay| {
+            assert(delay <= std.math.maxInt(i64));
+            self.timer.set_timer(dispatch.time(.NOW, @intCast(delay)), dispatch.TIME_FOREVER, 0);
+            self.deadline_armed = true;
+        } else if (self.deadline_armed) {
+            self.timer.set_timer(.FOREVER, dispatch.TIME_FOREVER, 0);
+            self.deadline_armed = false;
+        }
+    }
+
+    fn deadlineFired(context: ?*anyopaque) callconv(.c) void {
+        const self: *RenderLoop = @ptrCast(@alignCast(context.?));
+        assert(pthread_main_np() != 0);
+        assert(self.thread != null);
+        if (!self.deadline_armed) return;
+        self.deadline_armed = false;
+        self.wake.wake(self.wake.context);
     }
 
     pub fn running(self: *const RenderLoop) bool {
@@ -139,6 +210,8 @@ pub const RenderLoop = struct {
         assert(self.run_loop.load(.acquire) != null);
     }
 };
+
+extern "c" fn pthread_main_np() c_int;
 
 /// The host pointer a display-link target was created with; null once cleared.
 pub fn hostFromTarget(target: objc.c.id) ?*anyopaque {

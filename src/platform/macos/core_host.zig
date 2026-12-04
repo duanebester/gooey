@@ -294,7 +294,6 @@ pub const Host = struct {
     render: metal_host.RenderLoop,
     frame_presenter: metal_host.FramePresenter,
     tick_scheduled: std.atomic.Value(bool),
-    render_deadline_ns: std.atomic.Value(u64),
     stopping: std.atomic.Value(bool),
     cursor: core_element.CursorShape,
     theme: ?*const core_element.Theme,
@@ -325,7 +324,6 @@ pub const Host = struct {
         self.query = .{ .window = options.core };
         self.frame_presenter = .init(&options.window.renderer, options.core);
         self.tick_scheduled = .init(false);
-        self.render_deadline_ns = .init(core_window.deadline_none);
         self.stopping = .init(false);
         self.cursor = .default;
         self.theme = null;
@@ -337,7 +335,11 @@ pub const Host = struct {
         self.bindWindow();
         errdefer self.unbindWindow();
         assert(self.window.ns_view.value != null);
-        try self.render.start(self.window.ns_view, "GooeyCoreTickTarget", self, displayLinkTick);
+        try self.render.start(self.window.ns_view, "GooeyCoreTickTarget", .{
+            .context = self,
+            .wake = scheduleTickErased,
+        }, displayLinkTick);
+        if (!self.open.load(.acquire)) self.render.park();
         assert(self.render.running());
     }
 
@@ -433,7 +435,6 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
         applyCursor(host);
         applyAppearance(host);
         syncIme(host);
-        host.render_deadline_ns.store(host.core.render_deadline_ns, .release);
         if (host.core.quit_requested) {
             pool.stopAll();
             pool.platform.quit();
@@ -442,6 +443,10 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
         pool.syncHiddenAtlases();
     }
     const in_flight = host.core.frame_in_flight.load(.acquire);
+    host.render.updatePacing(in_flight, .{
+        .deadline_ns = if (host.close_pending) null else host.core.renderDeadlineNs(),
+        .now_ns = host.nowNs(),
+    });
     if (host.close_pending) {
         // The display link presents the last frame and schedules the tick that hides it.
         if (!in_flight) pool.finishClose(host);
@@ -536,12 +541,7 @@ fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) 
     if (host.stopping.load(.acquire)) return;
     // A hidden window has no frame in flight (finishClose waits for it) and draws nothing.
     if (!host.open.load(.acquire)) return;
-    if (!host.core.frame_in_flight.load(.acquire)) {
-        const deadline = host.render_deadline_ns.load(.acquire);
-        if (deadline == core_window.deadline_none) return;
-        if (host.nowNs() >= deadline) host.scheduleTick();
-        return;
-    }
+    if (!host.core.frame_in_flight.load(.acquire)) return;
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
     core_tick.presentBuilt(host.core);
