@@ -67,6 +67,7 @@ const apple_examples = [_]ExampleDefinition{
     .{ .name = "rich-text", .source = "src/examples/rich_text.zig" },
     .{ .name = "shaders", .source = "src/examples/shaders.zig" },
     .{ .name = "shader-button-hover", .source = "src/examples/shader_button_hover.zig" },
+    .{ .name = "video-player", .source = "src/examples/video_player.zig" },
 };
 
 pub fn build(b: *std.Build) void {
