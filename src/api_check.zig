@@ -304,8 +304,9 @@ fn pinExact() void {
             "input",       "text",              "accessibility",     "log",
             "std_options", "testing",           "internals",         "TitleBar",
             "actions",     "keymaps",           "Shader",            "shaders",
-            "MenuItem",    "TextureSlot",
+            "MenuItem",    "TextureSlot",       "media",
         });
+        expectDecls(gooey.media, "gooey.media", &.{ "Video", "Event", "Status", "Seek" });
         expectDecls(gooey.shaders, "gooey.shaders", &.{
             "LinearGradient",        "LinearGradientParams", "Gradient",
             "linearGradient",        "Source",               "time_period_s",

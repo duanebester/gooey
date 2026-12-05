@@ -175,13 +175,25 @@ fn applyFont(window: *Window) void {
     window.render_requested = true;
 }
 
+/// Delivers each announced player's report to its handler; at most one per player.
+fn routeVideos(window: *Window, videos: u16) void {
+    assert(window.phase == .drain);
+    var index: u8 = 0;
+    while (index < window.media.count_max) : (index += 1) {
+        if (videos & (@as(u16, 1) << @intCast(index)) != 0) router.routeVideo(window, index);
+    }
+    assert(videos >> @intCast(window.media.count_max) == 0);
+}
+
 fn drain(window: *Window) bool {
     window.setPhase(.idle, .drain);
+    var videos: u16 = 0;
     window.completions.drainInto(
         &window.queue,
         &window.images.landed,
         &window.job_inbox,
         &window.a11y_actions,
+        &videos,
     );
     if (window.images.landed != null) window.render_requested = true;
     const pending = window.queue.pending();
@@ -191,6 +203,7 @@ fn drain(window: *Window) bool {
     window.job_inbox.count = 0;
     for (window.a11y_actions.constSlice()) |*request| router.routeA11yAction(window, request);
     window.a11y_actions.clear();
+    routeVideos(window, videos);
     window.clipboard.flush();
     window.store.freeRemoved();
     if (window.jobs.runQueued()) window.render_requested = true;

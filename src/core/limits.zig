@@ -423,7 +423,8 @@ pub const ResourceLimits = struct {
 
     fn checkEventRelationships(self: *const ResourceLimits) ?Violation {
         const completion_bound = self.events.dialog_count_max + image_decode_outstanding_max +
-            self.events.job_result_count_max + self.events.job_count_max;
+            self.events.job_result_count_max + self.events.job_count_max +
+            self.media.video_player_count_max;
         if (self.events.completion_count_max < completion_bound) {
             return .{
                 .budget = .events,

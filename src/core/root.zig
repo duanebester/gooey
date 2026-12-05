@@ -28,6 +28,7 @@ pub const shader = @import("shader.zig");
 pub const menu = @import("menu.zig");
 pub const touch = @import("touch.zig");
 pub const texture_slots = @import("texture_slots.zig");
+pub const media = @import("media.zig");
 pub const texture_color = @import("texture_color.zig");
 
 pub const App = app.App;

@@ -49,6 +49,9 @@ pub const TextureSlots = struct {
     count_max: u8,
     width_max: u32,
     height_max: u32,
+    /// Set by the render thread while it pulls frames through handoffs, so `withdraw`
+    /// can wait until no pull still uses a handoff it is taking away.
+    pulling: std.atomic.Value(bool),
 
     const Slot = struct {
         claimed: bool,
@@ -66,6 +69,7 @@ pub const TextureSlots = struct {
         self.count_max = @intCast(limits.slot_count_max);
         self.width_max = limits.frame_width_max;
         self.height_max = limits.frame_height_max;
+        self.pulling = .init(false);
         for (&self.slots) |*slot| {
             slot.claimed = false;
             slot.generation = 0;
@@ -137,12 +141,27 @@ pub const TextureSlots = struct {
         slot.handoff.store(handoff, .release);
     }
 
-    /// Stops the render thread pulling from the slot's producer. A frame being encoded
-    /// may still use the handoff it loaded, so the producer must outlive the next frame.
+    /// Stops the render thread pulling from the slot's producer. Returns once no pull
+    /// still uses the old handoff, so the caller may then free the producer. The wait is
+    /// bounded by one pull (one frame copy per slot), and frames already pulled keep
+    /// their own references.
     pub fn withdraw(self: *TextureSlots, texture: TextureSlot) void {
         const slot = self.slotOf(texture);
         slot.demand.store(.idle, .release);
-        slot.handoff.store(handoff_none, .release);
+        slot.handoff.store(handoff_none, .seq_cst);
+        while (self.pulling.load(.seq_cst)) std.atomic.spinLoopHint();
+        assert(slot.handoff.load(.acquire) == handoff_none);
+    }
+
+    /// Render thread: brackets every read of handoffs that may be withdrawn.
+    pub fn beginPull(self: *TextureSlots) void {
+        assert(!self.pulling.load(.monotonic));
+        self.pulling.store(true, .seq_cst);
+    }
+
+    pub fn endPull(self: *TextureSlots) void {
+        assert(self.pulling.load(.monotonic));
+        self.pulling.store(false, .release);
     }
 
     pub fn setDemand(self: *TextureSlots, texture: TextureSlot, demand: Demand) void {

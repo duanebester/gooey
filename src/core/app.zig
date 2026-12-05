@@ -501,6 +501,7 @@ pub fn App(
                 var effects = Effects.init(null, .root);
                 effects.store = &self.store;
                 effects.jobs = &self.window.jobs;
+                effects.media = &self.window.media;
                 on_init(&self.state, self.process, &effects);
                 assert(effects.file_dialog == null);
                 self.store.freeRemoved();

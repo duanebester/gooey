@@ -1437,6 +1437,19 @@ pub fn routeJob(window: *Window, entry: *const events.JobEntry) void {
     window.render_requested = true;
 }
 
+/// Delivers video player `index`'s latest status to its `on_status` handler.
+pub fn routeVideo(window: *Window, index: u8) void {
+    window.assertPhase(.drain);
+    assert(index < window.media.count_max);
+    const delivery = window.media.take(index) orelse return;
+    assert(delivery.handler.target.isRoot());
+    var effects = handler_mod.Effects.init(null, .root);
+    effects.video = delivery.event;
+    call(window, delivery.handler, &effects);
+    if (effects.click_request) |id| clickRequested(window, id, null);
+    window.render_requested = true;
+}
+
 /// Runs an assistive technology's action the way gpui's `handle_a11y_action` does. A
 /// press runs the node's `on_click` as keyboard activation does; a node with none, such as
 /// a labelled container, gets a click at the center of its bounds, so the control drawn
@@ -1553,6 +1566,7 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     effects.clipboard = &window.clipboard;
     effects.store = window.store;
     effects.jobs = &window.jobs;
+    effects.media = &window.media;
     effects.rendered = window.rendered();
     effects.focused_id = window.focus;
     effects.gesture_idle = window.drag.phase == .idle and window.capture.id == .root;
