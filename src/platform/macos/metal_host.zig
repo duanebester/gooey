@@ -11,6 +11,11 @@
 //! presenter per window, all created during initialization. A callback handles at most one
 //! `presentBuilt` (one command buffer, one drawable) or one coalesced main tick request.
 //! A parked window has neither callbacks nor main ticks until an event or deadline.
+//!
+//! Texture slots. A tick with no built frame in flight but a slot demanding frames (a
+//! playing video) re-presents the last packed frame when a slot got a new frame: one
+//! command buffer and drawable, no rebuild, pack, or atlas upload, and no main-thread
+//! work. The link keeps running while any slot demands frames.
 
 const std = @import("std");
 const objc = @import("objc");
@@ -20,6 +25,9 @@ const core_backend = @import("../../core/backend.zig");
 const records = @import("../../core/records.zig");
 const frame_trace = @import("../../core/frame_trace.zig");
 const limits_mod = @import("../../core/limits.zig");
+const core_tick = @import("../../core/tick.zig");
+const texture_slots = @import("../../core/texture_slots.zig");
+pub const video = @import("video.zig");
 
 const assert = std.debug.assert;
 const dispatch = std.c.dispatch;
@@ -165,8 +173,10 @@ pub const RenderLoop = struct {
     pub fn updatePacing(self: *RenderLoop, in_flight: bool, options: struct {
         deadline_ns: ?u64,
         now_ns: u64,
+        /// A texture slot demands frames, so the link runs without a frame in flight.
+        textures_demanded: bool,
     }) void {
-        self.setPaused(!in_flight);
+        self.setPaused(!in_flight and !options.textures_demanded);
         // Presentation already wakes the main thread, including when a deadline matures
         // during an in-flight frame. With no frame, wake once at the requested deadline.
         const delay_ns = if (!in_flight) blk: {
@@ -267,6 +277,18 @@ pub const FramePresenter = struct {
     core: *core_window.Window,
     viewport_clamp_logged: bool,
     presented: if (frame_trace.enabled) PresentedRing else void,
+    /// The window's video players; their frames fill its texture slots.
+    video: video.Players,
+    /// Render thread: what the last drawn frame was drawn with, for re-presenting it.
+    last: ?Last,
+    /// Render thread: the display time of the tick being drawn, in host seconds.
+    target_time_s: f64,
+    /// Render thread: slots whose frame changed in the last draw.
+    updated_mask: u16,
+
+    const Last = struct { viewport: core_backend.Viewport, clear: records.Color };
+
+    pub const Tick = struct { presented_built: bool, wake_main: bool };
 
     pub fn init(renderer: *metal.Renderer, core: *core_window.Window) FramePresenter {
         assert(renderer.device.value != null);
@@ -276,12 +298,88 @@ pub const FramePresenter = struct {
             .core = core,
             .viewport_clamp_logged = false,
             .presented = if (frame_trace.enabled) .{} else {},
+            .video = undefined,
+            .last = null,
+            .target_time_s = 0,
+            .updated_mask = 0,
         };
     }
 
-    /// Releases the drawables the frame trace kept; call once the render thread stopped.
+    /// Creates the window's budgeted video players. Call once the presenter is at its
+    /// final address: the players' observers point into it.
+    pub fn initVideo(self: *FramePresenter) !void {
+        assert(self.core.media.service == null);
+        try self.video.init(self.core.media.count_max);
+        self.core.media.service = self.video.service();
+        assert(self.video.count == self.core.media.count_max);
+    }
+
+    /// Releases the drawables the frame trace kept and the video players; call once the
+    /// render thread stopped.
     pub fn deinit(self: *FramePresenter) void {
         if (frame_trace.enabled) self.presented.releaseAll();
+        self.core.media.service = null;
+        self.video.deinit();
+    }
+
+    /// Render thread, one display-link callback: presents the built frame when one is in
+    /// flight, otherwise re-presents the last one when a slot demanding frames got a new
+    /// frame. `link` is the CADisplayLink, whose target timestamp picks video frames.
+    pub fn tick(self: *FramePresenter, link: objc.c.id) Tick {
+        assert(link != null);
+        const core = self.core;
+        const in_flight = core.frame_in_flight.load(.acquire);
+        if (!in_flight and !core.texture_slots.demanded()) {
+            return .{ .presented_built = false, .wake_main = false };
+        }
+        const pool = objc.AutoreleasePool.init();
+        defer pool.deinit();
+        const start_s = CACurrentMediaTime();
+        self.target_time_s = objc.Object.fromId(link).msgSend(f64, "targetTimestamp", .{});
+        self.updated_mask = 0;
+        if (in_flight) {
+            core_tick.presentBuilt(core);
+        } else {
+            self.presentTextures();
+        }
+        const once_ended = self.endOnceDemands();
+        const elapsed_ns: u64 = @intFromFloat(@max(CACurrentMediaTime() - start_s, 0) * 1e9);
+        self.video.noteTick(self.target_time_s, elapsed_ns);
+        return .{ .presented_built = in_flight, .wake_main = in_flight or once_ended };
+    }
+
+    /// Re-encodes the last packed frame with the slots' new frames. The packed frame is
+    /// written only by `presentBuilt` on this thread, and no atlas upload ran since it was
+    /// drawn, so it still matches the atlases.
+    fn presentTextures(self: *FramePresenter) void {
+        const last = self.last orelse return;
+        const packed_frame = &self.core.packed_frame;
+        const mask = packed_frame.texture_mask;
+        if (mask == 0) return;
+        self.updated_mask = self.renderer.pullTextures(
+            &self.core.texture_slots,
+            mask,
+            self.video.producer(),
+            self.target_time_s,
+        );
+        if (self.updated_mask == 0) return;
+        assert(last.viewport.size_px.width == self.renderer.size_px.width);
+        assert(last.viewport.size_px.height == self.renderer.size_px.height);
+        self.renderer.draw(packed_frame, last.viewport, last.clear);
+    }
+
+    /// Ends each `once` demand whose frame was shown, or that timed out. Returns true
+    /// when one ended, so the main thread parks the link.
+    fn endOnceDemands(self: *FramePresenter) bool {
+        const slots = &self.core.texture_slots;
+        assert(slots.count_max <= limits_mod.MAX_TEXTURE_SLOTS);
+        var ended = false;
+        var index: u8 = 0;
+        while (index < slots.count_max) : (index += 1) {
+            const shown = self.updated_mask & (@as(u16, 1) << @intCast(index)) != 0;
+            if (slots.tickOnce(index, shown)) ended = true;
+        }
+        return ended;
     }
 
     pub fn draw(
@@ -306,7 +404,16 @@ pub const FramePresenter = struct {
         core_backend.checkCapabilities(renderer.capabilities(), packed_frame);
         const uploads = self.core.resources.atlas_uploads;
         core_backend.uploadPendingAtlases(renderer, uploads, self.core.atlas_consumer_key);
+        if (packed_frame.texture_mask != 0) {
+            self.updated_mask = renderer.pullTextures(
+                &self.core.texture_slots,
+                packed_frame.texture_mask,
+                self.video.producer(),
+                self.target_time_s,
+            );
+        }
         renderer.draw(packed_frame, viewport, clear);
+        self.last = .{ .viewport = viewport, .clear = clear };
         if (frame_trace.enabled) {
             self.presented.push(&self.core.trace, frame.frame_number, renderer.last_drawable);
         }

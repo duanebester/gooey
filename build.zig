@@ -1787,6 +1787,9 @@ fn linkMacosFrameworks(mod: *std.Build.Module) void {
     mod.linkFramework("CoreFoundation", .{});
     mod.linkFramework("CoreText", .{});
     mod.linkFramework("CoreGraphics", .{});
+    mod.linkFramework("CoreVideo", .{});
+    mod.linkFramework("CoreMedia", .{});
+    mod.linkFramework("AVFoundation", .{});
     mod.link_libc = true;
 }
 

@@ -154,7 +154,7 @@ pub const Renderer = struct {
     /// slots whose frame changed.
     pub fn pullTextures(
         self: *Self,
-        slots: *const texture_slots.TextureSlots,
+        slots: *texture_slots.TextureSlots,
         mask: u16,
         producer: texture_planes.Producer,
         host_time_s: f64,

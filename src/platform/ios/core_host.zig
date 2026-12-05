@@ -244,6 +244,8 @@ pub const Host = struct {
         if (play.enabled) self.player.initInPlace(playSink(self));
         self.bindCore();
         errdefer self.unbindCore();
+        try self.frame_presenter.initVideo();
+        errdefer self.frame_presenter.deinit();
         const CADisplayLink = objc.getClass("CADisplayLink") orelse return error.ClassNotFound;
         try self.render.start(CADisplayLink, "GooeyIOSTickTarget", .{
             .context = self,
@@ -317,6 +319,8 @@ pub const Host = struct {
     fn enterBackground(self: *Host) void {
         if (!self.foreground.load(.seq_cst)) return;
         self.foreground.store(false, .seq_cst);
+        // Audio and decoding stop with the scene; the app sees `paused` statuses.
+        self.core.media.pauseAll();
         self.render.park();
         // A callback that saw the gate open finishes one present; later ones return at
         // the gate. The wait is bounded by one `presentBuilt`.
@@ -629,25 +633,23 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
         host.render.updatePacing(in_flight, .{
             .deadline_ns = host.core.renderDeadlineNs(),
             .now_ns = host.nowNs(),
+            .textures_demanded = host.core.texture_slots.demanded(),
         });
     }
     const pending = host.core.render_requested or host.core.queue.count > 0;
     if (pending and !in_flight) host.scheduleTick();
 }
 
-fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.c) void {
     const host: *Host = @ptrCast(@alignCast(metal_host.hostFromTarget(target) orelse return));
     // Announce the callback before reading the gate, and the background transition closes
     // the gate before reading this flag, so one of them always sees the other.
     host.presenting.store(true, .seq_cst);
     defer host.presenting.store(false, .seq_cst);
     if (!host.foreground.load(.seq_cst)) return;
-    if (!host.core.frame_in_flight.load(.acquire)) return;
-    const pool = objc.AutoreleasePool.init();
-    defer pool.deinit();
-    core_tick.presentBuilt(host.core);
-    _ = host.presented_count.fetchAdd(1, .release);
-    host.scheduleTick();
+    const result = host.frame_presenter.tick(link);
+    if (result.presented_built) _ = host.presented_count.fetchAdd(1, .release);
+    if (result.wake_main) host.scheduleTick();
 }
 
 fn draw(

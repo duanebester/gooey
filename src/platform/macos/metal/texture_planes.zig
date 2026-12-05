@@ -167,13 +167,16 @@ pub const TexturePlanes = struct {
     /// `host_time_s`. Returns the mask of slots that got a new frame.
     pub fn pull(
         self: *TexturePlanes,
-        slots: *const texture_slots.TextureSlots,
+        slots: *texture_slots.TextureSlots,
         mask: u16,
         producer: Producer,
         host_time_s: f64,
     ) u16 {
         assert(host_time_s >= 0);
         const cache = self.cache orelse return 0;
+        // A close withdrawing a handoff waits until this pull no longer uses it.
+        slots.beginPull();
+        defer slots.endPull();
         var updated: u16 = 0;
         var index: u8 = 0;
         while (index < self.limits.slot_count_max) : (index += 1) {

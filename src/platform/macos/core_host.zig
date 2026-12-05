@@ -334,6 +334,8 @@ pub const Host = struct {
         self.built_marked_length_utf16 = 0;
         self.bindWindow();
         errdefer self.unbindWindow();
+        try self.frame_presenter.initVideo();
+        errdefer self.frame_presenter.deinit();
         assert(self.window.ns_view.value != null);
         try self.render.start(self.window.ns_view, "GooeyCoreTickTarget", .{
             .context = self,
@@ -446,6 +448,7 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
     host.render.updatePacing(in_flight, .{
         .deadline_ns = if (host.close_pending) null else host.core.renderDeadlineNs(),
         .now_ns = host.nowNs(),
+        .textures_demanded = !host.close_pending and host.core.texture_slots.demanded(),
     });
     if (host.close_pending) {
         // The display link presents the last frame and schedules the tick that hides it.
@@ -536,16 +539,13 @@ fn serviceClose(context: *anyopaque) void {
     host.scheduleTick();
 }
 
-fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.c) void {
     const host: *Host = @ptrCast(@alignCast(metal_host.hostFromTarget(target) orelse return));
     if (host.stopping.load(.acquire)) return;
     // A hidden window has no frame in flight (finishClose waits for it) and draws nothing.
     if (!host.open.load(.acquire)) return;
-    if (!host.core.frame_in_flight.load(.acquire)) return;
-    const pool = objc.AutoreleasePool.init();
-    defer pool.deinit();
-    core_tick.presentBuilt(host.core);
-    host.scheduleTick();
+    const result = host.frame_presenter.tick(link);
+    if (result.wake_main) host.scheduleTick();
 }
 
 fn draw(
