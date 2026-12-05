@@ -1353,6 +1353,12 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "64 in use, 1 requested, frame 1." },
     .{ .mode = "core-capabilities-meshes", .stderr = "Packed frame 1 holds 1 meshes, but " ++
         "its renderer reports Capabilities.meshes = false." },
+    .{ .mode = "core-texture-slots", .stderr = "texture pool 'slots' exhausted: " ++
+        "capacity 2, 2 in use, 1 requested. Raise ResourceLimits.textures.slot_count_max." },
+    .{ .mode = "core-pack-textures", .stderr = "Packed pool 'textures' exhausted: capacity 2 " ++
+        "(ResourceLimits.textures.draw_count_frame_max), 2 in use, 1 requested, frame 1." },
+    .{ .mode = "core-capabilities-textures", .stderr = "Packed frame 1 draws 1 texture " ++
+        "slots, but its renderer reports Capabilities.textures = false." },
     .{ .mode = "chart-points", .stderr = "chart series 'rev' full: capacity 4 points, " ++
         "1 requested. Raise the chart's point_count_max." },
     .{ .mode = "chart-categories", .stderr = "chart series 'sales' full: capacity 2 " ++

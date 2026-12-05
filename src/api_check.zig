@@ -304,7 +304,7 @@ fn pinExact() void {
             "input",       "text",              "accessibility",     "log",
             "std_options", "testing",           "internals",         "TitleBar",
             "actions",     "keymaps",           "Shader",            "shaders",
-            "MenuItem",
+            "MenuItem",    "TextureSlot",
         });
         expectDecls(gooey.shaders, "gooey.shaders", &.{
             "LinearGradient",        "LinearGradientParams", "Gradient",
@@ -312,17 +312,17 @@ fn pinExact() void {
             "GradientInterpolation",
         });
         expectDecls(gooey.ui, "gooey.ui", &.{
-            "box",          "text",          "paint",           "Paint",        "when",
-            "action",       "Box",           "Style",           "Direction",    "Layer",
-            "Anchor",       "Scroll",        "ClipPolicy",      "CursorShape",  "PointerEvents",
-            "KeyContext",   "ActionBinding", "DragSource",      "DropTarget",   "Text",
-            "Sizing",       "Edges",         "Corners",         "Alignment",    "Border",
-            "Shadow",       "ColorToken",    "Color",           "A11y",         "Role",
-            "Orientation",  "HeadingLevel",  "Painter",         "PaintText",    "PaintSvg",
-            "PaintImage",   "ObjectFit",     "Rect",            "ScrollAnchor", "ScrollTarget",
-            "ScrollOffset", "ScrollChild",   "ScrollAlignment", "Grid",         "Track",
-            "Cell",         "Fill",          "rich",            "Span",         "richLabel",
-            "Link",
+            "box",          "text",          "paint",       "Paint",           "when",
+            "action",       "Box",           "Style",       "Direction",       "Layer",
+            "Anchor",       "Scroll",        "ClipPolicy",  "CursorShape",     "PointerEvents",
+            "KeyContext",   "ActionBinding", "DragSource",  "DropTarget",      "Text",
+            "Sizing",       "Edges",         "Corners",     "Alignment",       "Border",
+            "Shadow",       "ColorToken",    "Color",       "A11y",            "Role",
+            "Orientation",  "HeadingLevel",  "Painter",     "PaintText",       "PaintSvg",
+            "PaintImage",   "PaintTexture",  "ObjectFit",   "Rect",            "ScrollAnchor",
+            "ScrollTarget", "ScrollOffset",  "ScrollChild", "ScrollAlignment", "Grid",
+            "Track",        "Cell",          "Fill",        "rich",            "Span",
+            "richLabel",    "Link",
         });
         expectDecls(gooey.Cx, "gooey.Cx", &.{
             "ScrollPosition", "state",           "titleBarInset",      "fontMetrics", "theme",

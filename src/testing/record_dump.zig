@@ -90,6 +90,9 @@ pub fn writePacked(
                 out.print("\n", .{});
                 for (frame.drawRange(draw, .custom)) |*custom| writeCustom(out, frame, custom);
             },
+            .texture => for (frame.drawRange(draw, .texture)) |*texture| {
+                writeTexture(out, texture, clip);
+            },
         }
     }
     glyphs.flush(out);
@@ -129,6 +132,26 @@ fn writeQuad(out: *TextBuffer, quad: *const packed_mod.Quad, clip: packed_mod.Re
             radii[3],
         });
     }
+    writeClip(out, clip);
+    out.print("\n", .{});
+}
+
+fn writeTexture(
+    out: *TextBuffer,
+    texture: *const packed_mod.TextureDraw,
+    clip: packed_mod.Rect,
+) void {
+    assert(texture.opacity > 0);
+    assert(texture.opacity <= 1);
+    out.print("  texture slot={d} {f} uv={d:.3},{d:.3},{d:.3},{d:.3}", .{
+        texture.slot,
+        rect(texture.bounds),
+        texture.uv[0],
+        texture.uv[1],
+        texture.uv[2],
+        texture.uv[3],
+    });
+    if (texture.opacity < 1) out.print(" opacity={d:.2}", .{texture.opacity});
     writeClip(out, clip);
     out.print("\n", .{});
 }

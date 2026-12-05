@@ -178,7 +178,7 @@ pub const Renderer = struct {
     pub fn capabilities(self: *const Renderer) backend.Capabilities {
         assert(self.width_max > 0);
         assert(self.height_max > 0);
-        return .{ .meshes = true, .custom_shaders = false };
+        return .{ .meshes = true, .custom_shaders = false, .textures = false };
     }
 
     pub fn draw(
@@ -240,7 +240,7 @@ const Walk = struct {
             },
             .sprite => self.drawSprites(packed_draw, clip),
             .mesh => self.drawMeshes(packed_draw, clip),
-            .custom => unreachable,
+            .custom, .texture => unreachable,
         }
     }
 
@@ -278,7 +278,7 @@ const Walk = struct {
                 for (sprites) |*sprite| drawImage(self.target, sprite, atlas, clip, self.scale);
                 self.stats.images += count;
             },
-            .quad, .triangles, .strip_expanded, .point_instanced, .custom => unreachable,
+            .quad, .triangles, .strip_expanded, .point_instanced, .custom, .texture => unreachable,
         }
     }
 
@@ -299,7 +299,7 @@ const Walk = struct {
                 for (meshes) |*instance| self.drawPointCloud(instance, clip);
                 self.stats.point_clouds += count;
             },
-            .quad, .glyph, .svg, .image, .custom => unreachable,
+            .quad, .glyph, .svg, .image, .custom, .texture => unreachable,
         }
     }
 
@@ -522,6 +522,7 @@ const test_limits = backend.RenderLimits{
     .window = .{ .framebuffer_width_max = 16, .framebuffer_height_max = 16, .count_max = 1 },
     .frame = limits_mod.FrameLimits.nano,
     .atlas = limits_mod.AtlasLimits.nano,
+    .textures = limits_mod.TextureLimits.none,
     .shaders = &.{},
 };
 
@@ -578,7 +579,7 @@ fn appendMesh(
         .triangles => .triangle_meshes,
         .strip_expanded => .polylines,
         .point_instanced => .point_clouds,
-        .quad, .glyph, .svg, .image, .custom => unreachable,
+        .quad, .glyph, .svg, .image, .custom, .texture => unreachable,
     };
     frame.counts[@backingInt(pool)] += 1;
     frame.meshes[frame.mesh_count] = instance;

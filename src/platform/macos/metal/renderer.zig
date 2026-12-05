@@ -100,7 +100,7 @@ pub const Renderer = struct {
     pub fn capabilities(self: *const Self) backend.Capabilities {
         assert(self.device.value != null);
         assert(self.slots.count > 0);
-        return .{ .meshes = true, .custom_shaders = true };
+        return .{ .meshes = true, .custom_shaders = true, .textures = false };
     }
 
     pub fn resize(self: *Self, size_px: backend.SizePx) void {

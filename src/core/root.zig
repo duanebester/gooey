@@ -27,6 +27,8 @@ pub const keymap = @import("keymap.zig");
 pub const shader = @import("shader.zig");
 pub const menu = @import("menu.zig");
 pub const touch = @import("touch.zig");
+pub const texture_slots = @import("texture_slots.zig");
+pub const texture_color = @import("texture_color.zig");
 
 pub const App = app.App;
 pub const Shader = shader.Shader;
@@ -37,6 +39,7 @@ pub const JobId = jobs.JobId;
 pub const Cx = cx.Cx;
 pub const Handler = handler.Handler;
 pub const Effects = handler.Effects;
+pub const TextureSlot = texture_slots.TextureSlot;
 pub const PathPromptOptions = handler.PathPromptOptions;
 pub const SavePromptOptions = handler.SavePromptOptions;
 pub const Paths = events.Paths;
@@ -107,6 +110,7 @@ pub const ui = struct {
     pub const PaintText = emit.TextStyle;
     pub const PaintSvg = emit.SvgStyle;
     pub const PaintImage = emit.ImageStyle;
+    pub const PaintTexture = emit.TextureStyle;
     pub const ObjectFit = @import("../image/mod.zig").ObjectFit;
     pub const Rect = records.Rect;
 };

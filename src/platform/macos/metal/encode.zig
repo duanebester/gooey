@@ -35,6 +35,9 @@ pub fn encodeDraws(
         });
         switch (draw.pipeline.kind()) {
             .quad, .sprite, .custom => drawInstances(encoder, draw),
+            // Capabilities.textures is false until slot textures bind, so
+            // checkCapabilities stops a frame with texture draws before it gets here.
+            .texture => unreachable,
             .mesh => for (frame.drawRange(draw, .mesh)) |*mesh| {
                 drawMesh(encoder, draw.pipeline, mesh);
             },
@@ -71,7 +74,7 @@ fn drawMesh(encoder: objc.Object, pipeline: Pipeline, mesh: *const packed_frame.
             },
             .strip_expanded => .{ 0, shaders.instance_vertex_count, mesh.count - 1 },
             .point_instanced => .{ 0, shaders.instance_vertex_count, mesh.count },
-            .quad, .glyph, .svg, .image, .custom => unreachable,
+            .quad, .glyph, .svg, .image, .texture, .custom => unreachable,
         };
     assert(instance_count > 0);
     encoder.msgSend(void, "drawPrimitives:vertexStart:vertexCount:instanceCount:", .{
