@@ -247,10 +247,17 @@ pub const Host = struct {
         try self.frame_presenter.initVideo();
         errdefer self.frame_presenter.deinit();
         const CADisplayLink = objc.getClass("CADisplayLink") orelse return error.ClassNotFound;
-        try self.render.start(CADisplayLink, "GooeyIOSTickTarget", .{
-            .context = self,
-            .wake = scheduleTickErased,
-        }, displayLinkTick);
+        try self.render.start(
+            CADisplayLink,
+            "GooeyIOSTickTarget",
+            .{
+                .wake = .{ .context = self, .wake = scheduleTickErased },
+                .now_ns = nowNsErased,
+                .on_poll = pollVideoErased,
+            },
+            displayLinkTick,
+            fallbackTick,
+        );
         // First responder receives hardware keys from launch; with no text field focused
         // its input view is the empty one, so no keyboard shows.
         if (!self.window.view.msgSend(bool, "becomeFirstResponder", .{})) {
@@ -307,6 +314,17 @@ pub const Host = struct {
         self.scheduleTick();
     }
 
+    fn nowNsErased(context: *anyopaque) u64 {
+        const self: *const Host = @ptrCast(@alignCast(context));
+        return self.nowNs();
+    }
+
+    fn pollVideoErased(context: *anyopaque, link_stalled: bool) void {
+        const self: *Host = @ptrCast(@alignCast(context));
+        if (!self.foreground.load(.seq_cst)) return;
+        self.frame_presenter.video.pollPlayback(link_stalled);
+    }
+
     pub fn nowNs(self: *const Host) u64 {
         const elapsed = self.start.durationTo(std.Io.Timestamp.now(self.io, .awake));
         const ns = elapsed.toNanoseconds();
@@ -343,6 +361,7 @@ pub const Host = struct {
         });
         self.foreground.store(true, .seq_cst);
         assert(self.core.phase == .idle);
+        self.render.kickAfterWake();
         self.core.render_requested = true;
         self.scheduleTick();
     }
@@ -628,6 +647,7 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
     assert(host.core.phase == .idle);
     if (host.core.quit_requested) host.ignoreQuit();
     host.syncKeyboard();
+    host.frame_presenter.video.syncSleepIfDirty();
     const in_flight = host.core.frame_in_flight.load(.acquire);
     if (host.foreground.load(.seq_cst)) {
         host.render.updatePacing(in_flight, .{
@@ -647,7 +667,18 @@ fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.
     host.presenting.store(true, .seq_cst);
     defer host.presenting.store(false, .seq_cst);
     if (!host.foreground.load(.seq_cst)) return;
+    host.render.noteLinkTick();
     const result = host.frame_presenter.tick(link);
+    if (result.presented_built) _ = host.presented_count.fetchAdd(1, .release);
+    if (result.wake_main) host.scheduleTick();
+}
+
+fn fallbackTick(context: ?*anyopaque) callconv(.c) void {
+    const host: *Host = @ptrCast(@alignCast(context orelse return));
+    host.presenting.store(true, .seq_cst);
+    defer host.presenting.store(false, .seq_cst);
+    if (!host.foreground.load(.seq_cst)) return;
+    const result = host.frame_presenter.tickFallback();
     if (result.presented_built) _ = host.presented_count.fetchAdd(1, .release);
     if (result.wake_main) host.scheduleTick();
 }

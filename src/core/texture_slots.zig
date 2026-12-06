@@ -33,9 +33,9 @@ pub const Demand = enum(u8) {
     once,
 };
 
-/// Display ticks a `once` demand keeps the link running without a new frame (one second
+/// Display ticks a `once` demand keeps the link running without a new frame (two seconds
 /// at 120 Hz). A seek that never delivers a frame then parks instead of spinning.
-pub const once_tick_max: u32 = 120;
+pub const once_tick_max: u32 = 240;
 
 /// Where a slot's frames come from, interpreted only by the platform renderer: on Apple
 /// platforms, a retained `AVPlayerItemVideoOutput`.

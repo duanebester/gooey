@@ -33,9 +33,39 @@ const assert = std.debug.assert;
 const dispatch = std.c.dispatch;
 
 pub const CFRunLoopRef = *opaque {};
+const CFRunLoopSourceRef = *opaque {};
+const CFRunLoopMode = *const anyopaque;
+const CFRunLoopSourceContext = extern struct {
+    version: c_long = 0,
+    info: ?*anyopaque = null,
+    retain: ?*const anyopaque = null,
+    release: ?*const anyopaque = null,
+    copy_description: ?*const anyopaque = null,
+    equal: ?*const anyopaque = null,
+    hash: ?*const anyopaque = null,
+    schedule: ?*const anyopaque = null,
+    cancel: ?*const anyopaque = null,
+    perform: ?*const fn (info: ?*anyopaque) callconv(.c) void = null,
+};
+
+extern "c" var kCFRunLoopCommonModes: CFRunLoopMode;
 extern "c" fn CFRunLoopGetCurrent() CFRunLoopRef;
 extern "c" fn CFRunLoopRun() void;
 extern "c" fn CFRunLoopStop(loop: CFRunLoopRef) void;
+extern "c" fn CFRunLoopWakeUp(loop: CFRunLoopRef) void;
+extern "c" fn CFRunLoopSourceCreate(
+    allocator: ?*anyopaque,
+    order: c_long,
+    context: *CFRunLoopSourceContext,
+) ?CFRunLoopSourceRef;
+extern "c" fn CFRunLoopAddSource(
+    loop: CFRunLoopRef,
+    source: CFRunLoopSourceRef,
+    mode: CFRunLoopMode,
+) void;
+extern "c" fn CFRunLoopSourceInvalidate(source: CFRunLoopSourceRef) void;
+extern "c" fn CFRunLoopSourceSignal(source: CFRunLoopSourceRef) void;
+extern "c" fn CFRelease(cf: *const anyopaque) void;
 extern "c" fn pthread_set_qos_class_self_np(qos: c_uint, relative_priority: c_int) c_int;
 extern "c" fn dispatch_async_f(
     queue: *anyopaque,
@@ -84,40 +114,184 @@ pub fn dispatchMainAfter(
     dispatch_after_f(when, @ptrCast(&_dispatch_main_q), context, work);
 }
 
+/// How long an in-flight frame waits for a display-link tick before a fallback tick runs
+/// on the render thread: long enough to never fire during a slow 60 Hz frame, short enough
+/// that a hidden window or sleeping display does not wedge `frame_in_flight` or close.
+pub const in_flight_stall_ns: u64 = 250 * std.time.ns_per_ms;
+
+/// Poll period while a texture slot demands frames (e.g. a playing video) and the display
+/// link is silent or producing no frames: 1 Hz keeps playback status current and detects a
+/// wedged player without waking the GPU while asleep.
+pub const texture_stall_poll_ns: u64 = std.time.ns_per_s;
+
+/// Main-thread pacing policy for `RenderLoop`. Decides whether the display link should
+/// run, when the precreated dispatch timer should fire, and what to do if the display link
+/// stops ticking (display sleep, minimized window, or off-display window).
+pub const PacingWatchdog = struct {
+    kind: Kind = .none,
+    armed_link_ticks: u64 = 0,
+    watch_at_ns: u64 = 0,
+    app_deadline_ns: ?u64 = null,
+
+    pub const Kind = enum(u8) { none, in_flight, textures };
+
+    pub const Plan = struct {
+        link_paused: bool,
+        timer_delay_ns: ?u64,
+    };
+
+    pub const Action = enum(u8) {
+        none,
+        wake_main,
+        fallback_present,
+        poll_stalled_textures,
+        check_video_health,
+    };
+
+    pub const TimerResult = struct {
+        action: Action,
+        rearm_delay_ns: ?u64,
+    };
+
+    pub const UpdateOptions = struct {
+        in_flight: bool,
+        textures_demanded: bool,
+        deadline_ns: ?u64,
+        now_ns: u64,
+        link_ticks: u64,
+    };
+
+    pub fn update(self: *PacingWatchdog, options: UpdateOptions) Plan {
+        assert(options.link_ticks >= self.armed_link_ticks);
+        self.app_deadline_ns = options.deadline_ns;
+        if (options.in_flight) {
+            if (self.kind != .in_flight or options.link_ticks != self.armed_link_ticks) {
+                self.kind = .in_flight;
+                self.armed_link_ticks = options.link_ticks;
+                self.watch_at_ns = options.now_ns +| in_flight_stall_ns;
+            }
+            const delay = self.watch_at_ns -| options.now_ns;
+            assert(delay <= in_flight_stall_ns);
+            return .{ .link_paused = false, .timer_delay_ns = delay };
+        }
+        if (options.textures_demanded) {
+            if (self.kind != .textures or options.link_ticks != self.armed_link_ticks) {
+                self.kind = .textures;
+                self.armed_link_ticks = options.link_ticks;
+                self.watch_at_ns = options.now_ns +| texture_stall_poll_ns;
+            }
+            const watch_delay = self.watch_at_ns -| options.now_ns;
+            const delay = minDelay(options.deadline_ns, options.now_ns, watch_delay);
+            assert(delay <= texture_stall_poll_ns);
+            return .{ .link_paused = false, .timer_delay_ns = delay };
+        }
+        self.kind = .none;
+        self.watch_at_ns = 0;
+        const delay = if (options.deadline_ns) |deadline| deadline -| options.now_ns else null;
+        return .{ .link_paused = true, .timer_delay_ns = delay };
+    }
+
+    pub fn park(self: *PacingWatchdog) void {
+        self.kind = .none;
+        self.watch_at_ns = 0;
+        self.app_deadline_ns = null;
+        assert(self.kind == .none);
+        assert(self.app_deadline_ns == null);
+    }
+
+    pub fn onTimer(self: *PacingWatchdog, now_ns: u64, link_ticks: u64) TimerResult {
+        assert(link_ticks >= self.armed_link_ticks);
+        const app_due = if (self.app_deadline_ns) |deadline| now_ns >= deadline else false;
+        const watch_due = self.kind != .none and now_ns >= self.watch_at_ns;
+        if (!watch_due) return .{ .action = .wake_main, .rearm_delay_ns = null };
+        const stalled = link_ticks == self.armed_link_ticks;
+        switch (self.kind) {
+            .in_flight => {
+                self.kind = .none;
+                self.watch_at_ns = 0;
+                if (stalled) return .{ .action = .fallback_present, .rearm_delay_ns = null };
+                return .{ .action = if (app_due) .wake_main else .none, .rearm_delay_ns = null };
+            },
+            .textures => {
+                self.armed_link_ticks = link_ticks;
+                self.watch_at_ns = now_ns +| texture_stall_poll_ns;
+                if (app_due) return .{ .action = .wake_main, .rearm_delay_ns = null };
+                const rearm = minDelay(self.app_deadline_ns, now_ns, texture_stall_poll_ns);
+                assert(rearm <= texture_stall_poll_ns);
+                return .{
+                    .action = if (stalled) .poll_stalled_textures else .check_video_health,
+                    .rearm_delay_ns = rearm,
+                };
+            },
+            .none => unreachable,
+        }
+    }
+
+    fn minDelay(deadline_ns: ?u64, now_ns: u64, watch_delay_ns: u64) u64 {
+        assert(watch_delay_ns <= texture_stall_poll_ns);
+        const deadline = deadline_ns orelse return watch_delay_ns;
+        return @min(deadline -| now_ns, watch_delay_ns);
+    }
+};
+
 /// A CADisplayLink and the thread whose run loop it fires on. The link is created on the
 /// main thread during initialization and fires `tick:` on its target from the render
 /// thread until `stop`.
 pub const RenderLoop = struct {
     link: objc.Object,
+    wake_source: CFRunLoopSourceRef,
     thread: ?std.Thread,
     run_loop: std.atomic.Value(?CFRunLoopRef),
-    // The main thread owns both the pause state and the one-shot deadline timer.
+    link_ticks: std.atomic.Value(u64),
+    // The main thread owns pause state, the one-shot timer, and the stall watchdog.
     paused: bool,
     timer: dispatch.source_t,
     deadline_armed: bool,
+    watchdog: PacingWatchdog,
     wake: core_window.WakeService,
+    now_ns: *const fn (context: *anyopaque) u64,
+    on_poll: *const fn (context: *anyopaque, link_stalled: bool) void,
 
     pub const thread_stack_bytes = std.Thread.SpawnConfig.default_stack_size;
 
+    pub const Callbacks = struct {
+        wake: core_window.WakeService,
+        now_ns: *const fn (context: *anyopaque) u64,
+        on_poll: *const fn (context: *anyopaque, link_stalled: bool) void,
+    };
+
     /// Creates a display link from `factory` (an `NSView`, or the `CADisplayLink` class)
-    /// whose `tick:` runs `tick` with `host` reachable through `hostFromTarget`, then
-    /// starts the render thread and waits until the link is scheduled on its run loop.
+    /// whose `tick:` runs `tick` with `host` reachable through `hostFromTarget`, plus a
+    /// precreated run-loop source for stalled-link fallback ticks, then starts the render
+    /// thread and waits until both are scheduled on its run loop.
     pub fn start(
         self: *RenderLoop,
         factory: anytype,
         comptime target_class_name: [:0]const u8,
-        wake: core_window.WakeService,
+        callbacks: Callbacks,
         comptime tick: fn (target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void,
+        comptime fallback: fn (context: ?*anyopaque) callconv(.c) void,
     ) !void {
         assert(pthread_main_np() != 0);
-        assert(@intFromPtr(wake.context) != 0);
+        assert(@intFromPtr(callbacks.wake.context) != 0);
         self.thread = null;
         self.run_loop = .init(null);
+        self.link_ticks = .init(0);
         self.paused = false;
         self.deadline_armed = false;
-        self.wake = wake;
-        self.link = try createLink(factory, target_class_name, wake.context, tick);
+        self.watchdog = .{};
+        self.wake = callbacks.wake;
+        self.now_ns = callbacks.now_ns;
+        self.on_poll = callbacks.on_poll;
+        self.link = try createLink(factory, target_class_name, callbacks.wake.context, tick);
         errdefer self.link.release();
+        var source_context: CFRunLoopSourceContext = .{
+            .info = callbacks.wake.context,
+            .perform = fallback,
+        };
+        self.wake_source = CFRunLoopSourceCreate(null, 0, &source_context) orelse
+            return error.WakeSourceUnavailable;
+        errdefer CFRelease(self.wake_source);
         self.timer = dispatch.source_create(
             dispatch.SOURCE_TYPE_TIMER,
             0,
@@ -139,7 +313,7 @@ pub const RenderLoop = struct {
         assert(self.thread != null);
     }
 
-    /// Ends the render thread's run loop, joins it, and releases the link.
+    /// Ends the render thread's run loop, joins it, and releases the link and wake source.
     pub fn stop(self: *RenderLoop) void {
         assert(pthread_main_np() != 0);
         const thread = self.thread orelse return;
@@ -148,8 +322,16 @@ pub const RenderLoop = struct {
         CFRunLoopStop(self.run_loop.load(.acquire).?);
         thread.join();
         self.thread = null;
+        CFRelease(self.wake_source);
         self.link.release();
         assert(self.thread == null);
+    }
+
+    /// Render thread: marks that the display link fired, so the watchdog sees it is alive.
+    pub fn noteLinkTick(self: *RenderLoop) void {
+        assert(self.run_loop.load(.acquire) != null);
+        const prev = self.link_ticks.fetchAdd(1, .release);
+        assert(prev < std.math.maxInt(u64));
     }
 
     /// Stops or restarts the link's callbacks; the thread stays parked in its run loop,
@@ -163,7 +345,19 @@ pub const RenderLoop = struct {
         assert(self.link.msgSend(bool, "isPaused", .{}) == paused);
     }
 
+    /// Main thread, after display wake or window return: toggles an active display link so
+    /// AppKit does not leave it silently suspended across sleep/wake.
+    pub fn kickAfterWake(self: *RenderLoop) void {
+        assert(pthread_main_np() != 0);
+        if (self.thread == null) return;
+        if (self.paused) return;
+        self.link.msgSend(void, "setPaused:", .{true});
+        self.link.msgSend(void, "setPaused:", .{false});
+        assert(!self.link.msgSend(bool, "isPaused", .{}));
+    }
+
     pub fn park(self: *RenderLoop) void {
+        self.watchdog.park();
         self.setPaused(true);
         self.setDeadline(null);
     }
@@ -176,14 +370,24 @@ pub const RenderLoop = struct {
         /// A texture slot demands frames, so the link runs without a frame in flight.
         textures_demanded: bool,
     }) void {
-        self.setPaused(!in_flight and !options.textures_demanded);
-        // Presentation already wakes the main thread, including when a deadline matures
-        // during an in-flight frame. With no frame, wake once at the requested deadline.
-        const delay_ns = if (!in_flight) blk: {
-            const deadline_ns = options.deadline_ns orelse break :blk null;
-            break :blk deadline_ns -| options.now_ns;
-        } else null;
-        self.setDeadline(delay_ns);
+        assert(pthread_main_np() != 0);
+        assert(self.thread != null);
+        const plan = self.watchdog.update(.{
+            .in_flight = in_flight,
+            .textures_demanded = options.textures_demanded,
+            .deadline_ns = options.deadline_ns,
+            .now_ns = options.now_ns,
+            .link_ticks = self.link_ticks.load(.acquire),
+        });
+        self.setPaused(plan.link_paused);
+        self.setDeadline(plan.timer_delay_ns);
+    }
+
+    fn wakeRenderThread(self: *RenderLoop) void {
+        assert(pthread_main_np() != 0);
+        const loop = self.run_loop.load(.acquire) orelse return;
+        CFRunLoopSourceSignal(self.wake_source);
+        CFRunLoopWakeUp(loop);
     }
 
     fn setDeadline(self: *RenderLoop, delay_ns: ?u64) void {
@@ -205,7 +409,18 @@ pub const RenderLoop = struct {
         assert(self.thread != null);
         if (!self.deadline_armed) return;
         self.deadline_armed = false;
-        self.wake.wake(self.wake.context);
+        const result = self.watchdog.onTimer(
+            self.now_ns(self.wake.context),
+            self.link_ticks.load(.acquire),
+        );
+        if (result.rearm_delay_ns) |delay| self.setDeadline(delay);
+        switch (result.action) {
+            .none => {},
+            .wake_main => self.wake.wake(self.wake.context),
+            .fallback_present => self.wakeRenderThread(),
+            .poll_stalled_textures => self.on_poll(self.wake.context, true),
+            .check_video_health => self.on_poll(self.wake.context, false),
+        }
     }
 
     pub fn running(self: *const RenderLoop) bool {
@@ -219,8 +434,11 @@ pub const RenderLoop = struct {
         const NSRunLoop = objc.getClass("NSRunLoop").?;
         const loop = NSRunLoop.msgSend(objc.Object, "currentRunLoop", .{});
         self.link.msgSend(void, "addToRunLoop:forMode:", .{ loop.value, NSRunLoopCommonModes });
-        self.run_loop.store(CFRunLoopGetCurrent(), .release);
+        const cf_loop = CFRunLoopGetCurrent();
+        CFRunLoopAddSource(cf_loop, self.wake_source, kCFRunLoopCommonModes);
+        self.run_loop.store(cf_loop, .release);
         CFRunLoopRun();
+        CFRunLoopSourceInvalidate(self.wake_source);
         self.link.msgSend(void, "invalidate", .{});
         assert(self.run_loop.load(.acquire) != null);
     }
@@ -332,13 +550,32 @@ pub const FramePresenter = struct {
         if (!in_flight and !core.texture_slots.demanded()) {
             return .{ .presented_built = false, .wake_main = false };
         }
+        const target = objc.Object.fromId(link).msgSend(f64, "targetTimestamp", .{});
+        return self.tickAt(in_flight, target);
+    }
+
+    /// Render thread, fallback wake when the display link stopped ticking (display sleep
+    /// or hidden window): presents only a built frame in flight so `frame_in_flight`,
+    /// deadlines, and window close never wedge. Does not re-present textures into a
+    /// sleeping display.
+    pub fn tickFallback(self: *FramePresenter) Tick {
+        assert(self.renderer.device.value != null);
+        if (!self.core.frame_in_flight.load(.acquire)) {
+            return .{ .presented_built = false, .wake_main = false };
+        }
+        return self.tickAt(true, CACurrentMediaTime());
+    }
+
+    fn tickAt(self: *FramePresenter, in_flight: bool, target_time_s: f64) Tick {
+        assert(self.renderer.device.value != null);
         const pool = objc.AutoreleasePool.init();
         defer pool.deinit();
         const start_s = CACurrentMediaTime();
-        self.target_time_s = objc.Object.fromId(link).msgSend(f64, "targetTimestamp", .{});
+        const valid_target = std.math.isFinite(target_time_s) and target_time_s > 0;
+        self.target_time_s = if (valid_target) target_time_s else start_s;
         self.updated_mask = 0;
         if (in_flight) {
-            core_tick.presentBuilt(core);
+            core_tick.presentBuilt(self.core);
         } else {
             self.presentTextures();
         }
@@ -543,4 +780,95 @@ test "framebufferViewport keeps the scale within the limits and clamps past them
     }, &window_limits);
     try std.testing.expect(tall.size_px.height <= 1600);
     try std.testing.expect(tall.scale_factor < 1);
+}
+
+test "PacingWatchdog parks when paused and fires fallback when an in-flight frame stalls" {
+    // Models a window going through normal play, display sleep mid-frame, fallback
+    // recovery, and pausing back to zero timer wakeups.
+    var watchdog: PacingWatchdog = .{};
+    const idle = watchdog.update(.{
+        .in_flight = false,
+        .textures_demanded = false,
+        .deadline_ns = null,
+        .now_ns = 1_000,
+        .link_ticks = 0,
+    });
+    try std.testing.expect(idle.link_paused);
+    try std.testing.expectEqual(@as(?u64, null), idle.timer_delay_ns);
+
+    const frame = watchdog.update(.{
+        .in_flight = true,
+        .textures_demanded = false,
+        .deadline_ns = null,
+        .now_ns = 2_000,
+        .link_ticks = 5,
+    });
+    try std.testing.expect(!frame.link_paused);
+    try std.testing.expectEqual(@as(?u64, in_flight_stall_ns), frame.timer_delay_ns);
+
+    // One nanosecond before timeout is not a stall yet; at timeout with unchanged ticks
+    // it fires fallback_present so frame_in_flight cannot wedge during display sleep.
+    const stalled = watchdog.onTimer(2_000 + in_flight_stall_ns, 5);
+    try std.testing.expectEqual(PacingWatchdog.Action.fallback_present, stalled.action);
+    try std.testing.expectEqual(@as(?u64, null), stalled.rearm_delay_ns);
+
+    // If the display link ticked before the timer raced in, no fallback runs.
+    _ = watchdog.update(.{
+        .in_flight = true,
+        .textures_demanded = false,
+        .deadline_ns = null,
+        .now_ns = 5_000,
+        .link_ticks = 5,
+    });
+    const raced = watchdog.onTimer(5_000 + in_flight_stall_ns, 6);
+    try std.testing.expectEqual(PacingWatchdog.Action.none, raced.action);
+}
+
+test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects app deadlines" {
+    var watchdog: PacingWatchdog = .{};
+    const playing = watchdog.update(.{
+        .in_flight = false,
+        .textures_demanded = true,
+        .deadline_ns = null,
+        .now_ns = 10_000,
+        .link_ticks = 10,
+    });
+    try std.testing.expect(!playing.link_paused);
+    try std.testing.expectEqual(@as(?u64, texture_stall_poll_ns), playing.timer_delay_ns);
+
+    // Display asleep: link_ticks stayed 10, so the 1 Hz poll triggers and re-arms at 1 Hz.
+    const asleep = watchdog.onTimer(10_000 + texture_stall_poll_ns, 10);
+    try std.testing.expectEqual(PacingWatchdog.Action.poll_stalled_textures, asleep.action);
+    try std.testing.expectEqual(@as(?u64, texture_stall_poll_ns), asleep.rearm_delay_ns);
+
+    // Display wakes: link_ticks advances, so the next check is healthy video health only.
+    const awake = watchdog.onTimer(10_000 + 2 * texture_stall_poll_ns, 70);
+    try std.testing.expectEqual(PacingWatchdog.Action.check_video_health, awake.action);
+    try std.testing.expectEqual(@as(?u64, texture_stall_poll_ns), awake.rearm_delay_ns);
+
+    // An earlier app deadline fires wake_main without falsely treating the link as stalled.
+    const with_deadline = watchdog.update(.{
+        .in_flight = false,
+        .textures_demanded = true,
+        .deadline_ns = 10_000 + 2 * texture_stall_poll_ns + 50 * std.time.ns_per_ms,
+        .now_ns = 10_000 + 2 * texture_stall_poll_ns,
+        .link_ticks = 71,
+    });
+    try std.testing.expectEqual(@as(?u64, 50 * std.time.ns_per_ms), with_deadline.timer_delay_ns);
+    const early = watchdog.onTimer(
+        10_000 + 2 * texture_stall_poll_ns + 50 * std.time.ns_per_ms,
+        71,
+    );
+    try std.testing.expectEqual(PacingWatchdog.Action.wake_main, early.action);
+
+    // Pausing video parks both link and timer again.
+    const paused = watchdog.update(.{
+        .in_flight = false,
+        .textures_demanded = false,
+        .deadline_ns = null,
+        .now_ns = 10_000 + 3 * texture_stall_poll_ns,
+        .link_ticks = 71,
+    });
+    try std.testing.expect(paused.link_paused);
+    try std.testing.expectEqual(@as(?u64, null), paused.timer_delay_ns);
 }
