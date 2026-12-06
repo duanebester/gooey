@@ -38,28 +38,26 @@ const Packer = struct {
     fn packRecords(self: *Packer, paint: []const records.Record) void {
         assert(self.clip_depth <= self.clip_stack.len);
         const depth_start = self.clip_depth;
+        // Only clip records can change whether this run of paint is visible.
+        var clip_empty = self.currentClipEmpty();
         for (paint) |*record| {
             switch (record.*) {
-                .clip_push => |bounds| self.pushClip(bounds),
-                .clip_pop => self.popClip(),
-                .quad, .sprite, .mesh, .custom, .texture => if (!self.currentClipEmpty()) {
-                    self.packPaint(record);
+                .clip_push => |bounds| {
+                    self.pushClip(bounds);
+                    clip_empty = self.currentClipEmpty();
                 },
+                .clip_pop => {
+                    self.popClip();
+                    clip_empty = self.currentClipEmpty();
+                },
+                .quad => |*quad| if (!clip_empty) self.packQuad(quad),
+                .sprite => |*sprite| if (!clip_empty) self.packSprite(sprite),
+                .mesh => |*mesh| if (!clip_empty) self.packMesh(mesh),
+                .custom => |*custom| if (!clip_empty) self.packCustom(custom),
+                .texture => |*texture| if (!clip_empty) self.packTexture(texture),
             }
         }
         assert(self.clip_depth == depth_start);
-    }
-
-    fn packPaint(self: *Packer, record: *const records.Record) void {
-        assert(!self.currentClipEmpty());
-        switch (record.*) {
-            .quad => |*quad| self.packQuad(quad),
-            .sprite => |*sprite| self.packSprite(sprite),
-            .mesh => |*mesh| self.packMesh(mesh),
-            .custom => |*custom| self.packCustom(custom),
-            .texture => |*texture| self.packTexture(texture),
-            .clip_push, .clip_pop => unreachable,
-        }
     }
 
     fn currentClip(self: *const Packer) u32 {
