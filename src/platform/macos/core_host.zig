@@ -308,7 +308,6 @@ pub const Host = struct {
     ime_owner: ?core_window.ElementId,
     built_frame_number: u64,
     built_marked_length_utf16: c_ulong,
-    /// Precreated observer for display wake and window visibility return.
     wake_observer: ?objc.Object,
 
     pub const Options = struct {

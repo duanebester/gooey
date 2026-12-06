@@ -1044,7 +1044,6 @@ fn coreCapabilitiesMeshes(gpa: std.mem.Allocator) void {
     }, target);
 }
 
-/// Claims every slot of a two-slot budget, then one more.
 fn coreTextureSlots() void {
     const internals = gooey.internals;
     var limits = internals.limits.TextureLimits.video_1080p;
@@ -1057,8 +1056,6 @@ fn coreTextureSlots() void {
     _ = slots.claim();
 }
 
-/// Packs one texture draw more than a two-draw budget holds, or one draw for a renderer
-/// that cannot draw texture slots.
 fn corePackTextures(gpa: std.mem.Allocator, mode: enum { exhaust, capabilities }) void {
     const internals = gooey.internals;
     const records = internals.records;

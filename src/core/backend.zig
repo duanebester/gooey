@@ -99,7 +99,6 @@ pub const RenderLimits = struct {
 pub const Capabilities = struct {
     meshes: bool,
     custom_shaders: bool,
-    /// Draws texture slots (`Painter.texture`) from producer-filled GPU textures.
     textures: bool,
 };
 

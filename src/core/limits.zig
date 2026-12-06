@@ -69,10 +69,8 @@ pub const MAX_TEXTURE_SLOTS: u32 = 16;
 
 pub const MAX_TEXTURE_DRAWS_PER_FRAME: u32 = 256;
 
-/// The 2D texture size every Metal GPU family since Apple3 supports.
 pub const MAX_TEXTURE_FRAME_DIMENSION: u32 = 8192;
 
-/// GPU memory one window's texture slots may keep alive (`TextureLimits.pinnedBytes`).
 pub const MAX_TEXTURE_PINNED_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub const MAX_VIDEO_PLAYERS: u32 = 8;
@@ -112,11 +110,12 @@ pub const ResourceLimits = struct {
     entities: EntityLimits,
     a11y: A11yLimits,
     menu: MenuLimits,
-    /// Defaults to none: the named profiles reserve no texture slots or players.
     textures: TextureLimits = .none,
     media: MediaLimits = .none,
 
-    pub const profile_names = rung_names ++ [_][]const u8{ "embedded", "iphone_standard" };
+    pub const profile_names = rung_names ++ [_][]const u8{
+        "embedded", "iphone_standard", "video_4k",
+    };
 
     pub const rung_names = [_][]const u8{ "nano", "small", "standard", "large", "ceiling" };
 
@@ -141,6 +140,13 @@ pub const ResourceLimits = struct {
     pub const iphone_standard: ResourceLimits = blk: {
         var value = standard;
         value.window = WindowLimits.iphone_standard;
+        break :blk value;
+    };
+
+    pub const video_4k: ResourceLimits = blk: {
+        var value = large;
+        value.textures = .video_4k;
+        value.media = .one_video;
         break :blk value;
     };
 
@@ -350,7 +356,6 @@ pub const ResourceLimits = struct {
         return null;
     }
 
-    /// Texture budgets bounded by the paint records, the frames in flight, and the slots.
     fn checkTextureRelationships(self: *const ResourceLimits) ?Violation {
         const textures = &self.textures;
         const record_count = self.records.paint_record_count_frame_max;
@@ -373,7 +378,6 @@ pub const ResourceLimits = struct {
         if (players > textures.slot_count_max) {
             return relationship(.media, "video_player_count_max", players, textures.slot_count_max);
         }
-        // Players request NV12 from the decoder, its native output.
         if (players > 0 and !textures.formats.nv12) {
             return .{
                 .budget = .textures,
@@ -423,8 +427,7 @@ pub const ResourceLimits = struct {
 
     fn checkEventRelationships(self: *const ResourceLimits) ?Violation {
         const completion_bound = self.events.dialog_count_max + image_decode_outstanding_max +
-            self.events.job_result_count_max + self.events.job_count_max +
-            self.media.video_player_count_max;
+            self.events.job_result_count_max + self.events.job_count_max;
         if (self.events.completion_count_max < completion_bound) {
             return .{
                 .budget = .events,
@@ -830,9 +833,6 @@ pub const FrameLimits = struct {
     }
 };
 
-/// Pixel formats a texture slot may hold. NV12 is the native output of the hardware video
-/// decoders on Apple platforms (two planes: 8-bit luma, then interleaved 8-bit chroma at
-/// half resolution); BGRA8 is what screen capture and app-generated pixels produce.
 pub const TextureFormats = packed struct(u8) {
     bgra8: bool = false,
     nv12: bool = false,
@@ -850,16 +850,9 @@ pub const TextureFormats = packed struct(u8) {
     }
 };
 
-/// Texture slots: a fixed pool of GPU textures per window that an external producer fills,
-/// such as a video player, and that `Painter.texture` samples. Every named profile uses
-/// `none`, so an app that draws no texture slot reserves nothing for them.
 pub const TextureLimits = struct {
-    /// Slots per window. A frame draws a mask of them, so the ceiling is 16.
     slot_count_max: u32,
-    /// `Painter.texture` draws per frame, across all slots.
     draw_count_frame_max: u32,
-    /// The largest frame a slot accepts. A producer whose frames are larger fails when it
-    /// opens, before it pins any decoder memory.
     frame_width_max: u32,
     frame_height_max: u32,
     formats: TextureFormats,
@@ -872,7 +865,6 @@ pub const TextureLimits = struct {
         .formats = .none,
     };
 
-    /// One 1080p video, drawn at most four times per frame.
     pub const video_1080p: TextureLimits = .{
         .slot_count_max = 1,
         .draw_count_frame_max = 4,
@@ -881,17 +873,14 @@ pub const TextureLimits = struct {
         .formats = .all,
     };
 
-    /// Four 4K videos, as a video wall or an editor's preview monitors need.
     pub const video_4k: TextureLimits = .{
-        .slot_count_max = 4,
-        .draw_count_frame_max = 16,
-        .frame_width_max = 3840,
+        .slot_count_max = 1,
+        .draw_count_frame_max = 4,
+        .frame_width_max = 4096,
         .frame_height_max = 2160,
         .formats = .all,
     };
 
-    /// Each field's framework ceiling. Together they exceed `MAX_TEXTURE_PINNED_BYTES`,
-    /// which `ResourceLimits.check` enforces with the window's frames in flight.
     pub const ceiling: TextureLimits = .{
         .slot_count_max = MAX_TEXTURE_SLOTS,
         .draw_count_frame_max = MAX_TEXTURE_DRAWS_PER_FRAME,
@@ -915,8 +904,6 @@ pub const TextureLimits = struct {
         return self.checkUsed();
     }
 
-    /// Without slots every other field is zero, so a budget cannot reserve draws or
-    /// formats that nothing can use.
     fn checkUnused(self: *const TextureLimits) ?Violation {
         assert(self.slot_count_max == 0);
         inline for (.{ "draw_count_frame_max", "frame_width_max", "frame_height_max" }) |name| {
@@ -931,7 +918,6 @@ pub const TextureLimits = struct {
 
     fn checkUsed(self: *const TextureLimits) ?Violation {
         assert(self.slot_count_max > 0);
-        // Every slot can be drawn at least once in a frame.
         if (self.draw_count_frame_max < self.slot_count_max) {
             const draws = self.draw_count_frame_max;
             return textureViolation("draw_count_frame_max", .below_relationship, draws, 1);
@@ -942,8 +928,6 @@ pub const TextureLimits = struct {
         return null;
     }
 
-    /// GPU bytes a window's slots can keep alive: each slot's current frame plus one per
-    /// frame in flight, at four bytes per pixel (BGRA8, the larger format).
     pub fn pinnedBytes(self: *const TextureLimits, in_flight_count: u32) u64 {
         assert(in_flight_count >= MIN_FRAMES_IN_FLIGHT);
         assert(in_flight_count <= MAX_FRAMES_IN_FLIGHT);
@@ -971,8 +955,6 @@ fn textureViolation(
     return .{ .budget = .textures, .field = field, .rule = rule, .value = value, .bound = bound };
 }
 
-/// Media players per window. Each player fills one texture slot, so players never
-/// outnumber slots. Every named profile uses `none`.
 pub const MediaLimits = struct {
     video_player_count_max: u32,
 
@@ -1843,7 +1825,6 @@ fn relationship(
 }
 
 comptime {
-    // Seven profiles' full checks: one is within the default quota, as `gooey.App` needs.
     @setEvalBranchQuota(6_000);
     for (ResourceLimits.profile_names) |name| {
         assert(@field(ResourceLimits, name).check() == null);
@@ -1969,6 +1950,8 @@ pub const FontLimits = struct {
     pub const large: FontLimits = standard;
 
     pub const iphone_standard: FontLimits = standard;
+
+    pub const video_4k: FontLimits = large;
 
     pub const ceiling: FontLimits = .{ .variants = &all_variants };
 
@@ -2689,18 +2672,23 @@ test "check lets link spans raise hits, handlers, and keys past the element budg
     }
 }
 
-test "texture budgets reserve nothing by default and every profile keeps them off" {
+test "only the 4K video profile opts into texture slots and players" {
     inline for (ResourceLimits.profile_names) |name| {
+        if (comptime std.mem.eql(u8, name, "video_4k")) continue;
         const profile = @field(ResourceLimits, name);
         try std.testing.expectEqual(@as(u32, 0), profile.textures.slot_count_max);
         try std.testing.expectEqual(@as(u32, 0), profile.media.video_player_count_max);
         try std.testing.expectEqual(@as(u64, 0), profile.textures.pinnedBytes(2));
     }
+    const profile = ResourceLimits.video_4k;
+    try std.testing.expectEqual(@as(u32, 1), profile.textures.slot_count_max);
+    try std.testing.expectEqual(@as(u32, 1), profile.media.video_player_count_max);
+    try std.testing.expectEqual(@as(u32, 4096), profile.textures.frame_width_max);
+    try std.testing.expectEqual(@as(u32, 2160), profile.textures.frame_height_max);
+    try std.testing.expectEqual(@as(u64, 135 * 1024 * 1024), profile.textures.pinnedBytes(profile.frame.in_flight_count));
 }
 
 test "texture slots and their draws, frame size, and formats are set together" {
-    // Methodology: start from a valid budget, break one relationship at a time, and check
-    // the violation names the field and the bound on each side of the boundary.
     var unused = TextureLimits.none;
     unused.draw_count_frame_max = 1;
     try expectViolation(unused.check(), "draw_count_frame_max", .above_relationship, 0);
@@ -2724,8 +2712,6 @@ test "texture slots and their draws, frame size, and formats are set together" {
 }
 
 test "texture slots pin at most the GPU ceiling across the frames in flight" {
-    // One 8192x8192 BGRA slot is 256 MiB; three frames in flight plus the current frame
-    // pin exactly the 1 GiB ceiling, and a second slot is one slot too many.
     var limits = ResourceLimits.large;
     try std.testing.expectEqual(@as(u32, 3), limits.frame.in_flight_count);
     limits.textures = .{
@@ -2741,10 +2727,6 @@ test "texture slots pin at most the GPU ceiling across the frames in flight" {
     limits.textures.draw_count_frame_max = 2;
     try expectViolation(limits.check(), "slot_count_max", .above_pinned_bytes, 1024);
     try std.testing.expectEqual(@as(u32, 2048), limits.check().?.value);
-    // Two frames in flight pin one frame less: three 4K slots fit where they did not.
-    limits.frame.in_flight_count = 2;
-    limits.textures = TextureLimits.video_4k;
-    try std.testing.expect(limits.check() == null);
 }
 
 test "texture draws, players, and formats follow their related budgets" {
@@ -2752,8 +2734,6 @@ test "texture draws, players, and formats follow their related budgets" {
     limits.textures = .video_1080p;
     limits.media = .one_video;
     try std.testing.expect(limits.check() == null);
-    // Every profile's paint records exceed the draw ceiling, so only an app that lowers
-    // its records below it reaches this relationship; the other budgets are not checked.
     var few_records = limits;
     few_records.records.paint_record_count_frame_max = 8;
     few_records.textures.draw_count_frame_max = 8;

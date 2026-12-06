@@ -38,7 +38,6 @@ const Packer = struct {
     fn packRecords(self: *Packer, paint: []const records.Record) void {
         assert(self.clip_depth <= self.clip_stack.len);
         const depth_start = self.clip_depth;
-        // Only clip records can change whether this run of paint is visible.
         var clip_empty = self.currentClipEmpty();
         for (paint) |*record| {
             switch (record.*) {
@@ -661,9 +660,6 @@ test "pack merges custom fills by shader and clip, culls, and keeps each params 
 }
 
 test "pack merges texture draws by slot and clip, culls, and marks the slots it draws" {
-    // Methodology: interleave two slots under two clips and expect a new draw at every
-    // change of slot or clip, a culled draw and a transparent draw to leave nothing, and
-    // the mask to name exactly the slots that survive (slot 5 is culled, slot 9 is not).
     const testing = std.testing;
     var frame: records.Frame = undefined;
     try frame.initInPlace(testing.allocator, &testFrameCapacity(16, 0));

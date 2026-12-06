@@ -19,3 +19,21 @@ Facts the code depends on that are not visible in it.
   instead of crashing.
 - `src/core/app.zig` and every `src/platform/*/core_host.zig`: the app and host must stay at
   their address after init, because handlers, `Cx`, and bound callbacks capture pointers.
+
+## Apple video
+
+Run the example with `GOOEY_VIDEO=/path/to/clip.mp4 zig build run-video-player`. For iOS,
+place the clip at `video/clip.mp4` under the directory passed to `-Dios-assets` and run
+`zig build ios-sim -Dexample=video-player -Dios-assets=<directory>`.
+
+`ResourceLimits.video_4k` opts into one player and one texture slot up to 4096 × 2160.
+The slot can pin 135 MiB at the BGRA8 ceiling: the current frame plus three GPU submissions.
+Metal wraps IOSurface planes without copying or uploading pixels. Each display tick checks
+for at most one new frame per slot; wrapping it creates at most two OS texture objects.
+Each GPU submission retains those planes until its command buffer completes. Keep fragment
+derivatives ahead of non-uniform discards in the texture shader.
+
+Gooey reserves its own bookkeeping at init. AVFoundation still creates an `AVPlayerItem`
+per open, CoreVideo creates texture wrappers per new frame, and macOS acquires an OS activity
+token while playing to prevent idle display sleep. `TextureSlots.withdraw` waits for an
+active render pull before tearing down its producer; that wait has no time limit.

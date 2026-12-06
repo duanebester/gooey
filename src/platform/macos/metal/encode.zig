@@ -14,7 +14,6 @@ const Pipeline = packed_frame.Pipeline;
 pub const Targets = struct {
     pipelines: *const pipelines_mod.Pipelines,
     planes: *texture_planes.TexturePlanes,
-    /// The frame-in-flight index, whose row keeps sampled slot frames alive.
     row: u32,
 };
 
@@ -40,7 +39,6 @@ pub fn encodeDraws(encoder: objc.Object, frame: *const PackedFrame, targets: Tar
         });
         switch (draw.pipeline.kind()) {
             .quad, .sprite, .custom => drawInstances(encoder, draw),
-            // A slot whose producer has not delivered a frame yet draws nothing.
             .texture => if (targets.planes.bind(encoder, draw.shader, targets.row)) {
                 drawInstances(encoder, draw);
             },

@@ -1,22 +1,3 @@
-//! AVFoundation video players behind `gooey.media`, shared by the macOS and iOS hosts.
-//! AVPlayer decodes, plays audio, and keeps audio and video in sync; an
-//! AVPlayerItemVideoOutput hands decoded NV12 frames to the render thread, which wraps
-//! them as Metal textures without copying (see `metal/texture_planes.zig`).
-//!
-//! Threads. Open, commands, and close run on the main thread. Property observations and
-//! the end-of-item notification may arrive on any thread and only write the core's
-//! `media.Report`. The render thread calls `copyFrame` through a slot's handoff, which is
-//! a pointer to the fixed `Player` below; `TextureSlots.withdraw` keeps it from running
-//! during a close.
-//!
-//! Resource sketch (§2, §7). The AVPlayer, video output, and observer of every budgeted
-//! player are created at init. Each open creates one AVPlayerItem: AVFoundation offers
-//! no way to reuse an item for another file, so this OS allocation happens per open, not
-//! per frame. Frames are decoder-owned IOSurfaces retained, never copied: per new frame
-//! the render thread makes 3 Objective-C calls and no Gooey allocation. A 30 fps video
-//! on a 120 Hz display costs 120 `hasNewPixelBuffer` checks and 30 frame retains per
-//! second.
-
 const std = @import("std");
 const builtin = @import("builtin");
 const objc = @import("objc");
@@ -36,11 +17,9 @@ extern "c" fn CMTimeMakeWithSeconds(seconds: f64, preferred_timescale: i32) CMTi
 extern "c" var kCVPixelBufferPixelFormatTypeKey: objc.c.id;
 extern "c" var kCVPixelBufferMetalCompatibilityKey: objc.c.id;
 extern "c" var AVPlayerItemDidPlayToEndTimeNotification: objc.c.id;
-// Referenced only from iOS code, so the macOS build, which lacks the symbol, links.
 extern "c" var AVAudioSessionCategoryPlayback: objc.c.id;
 
 const time_zero: CMTime = .{ .value = 0, .timescale = 1, .flags = 1, .epoch = 0 };
-/// kCMTimeFlags_Valid | kCMTimeFlags_PositiveInfinity.
 const time_infinity: CMTime = .{ .value = 0, .timescale = 0, .flags = 1 | 4, .epoch = 0 };
 const seek_timescale: i32 = 600;
 
@@ -49,25 +28,15 @@ const item_status_failed: c_long = 2;
 const control_paused: c_long = 0;
 const control_waiting: c_long = 1;
 const control_playing: c_long = 2;
-/// NSKeyValueObservingOptionNew.
 const kvo_new: c_ulong = 0x01;
 
-/// Longest path accepted, in bytes, without its terminator.
 pub const path_bytes_max: u32 = 1023;
 
-/// NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled: keeps the display
-/// awake and App Nap off while a video plays without an AVPlayerLayer.
 const activity_video_playback: u64 = 0x00FFFFFF | (@as(u64, 1) << 20) | (@as(u64, 1) << 40);
 
-/// Seconds a playing AVPlayer's clock must stay frozen before recovery nudges it.
 const stall_recover_threshold_s: u8 = 2;
-/// Minimum seconds between recovery nudges while a player remains stalled (e.g. while
-/// CoreAudio stays suspended during display sleep).
 const stall_recover_cooldown_s: u8 = 5;
 
-/// Tracks whether a playing AVPlayer's clock is making progress, and rate-limits recovery
-/// nudges when CoreAudio or display sleep wedges playback while `timeControlStatus` stays
-/// `.playing`. Pure state, owned by the main thread.
 const StallTracker = struct {
     last_frames_pulled: u32 = 0,
     last_time_ms: u32 = 0,
@@ -79,8 +48,6 @@ const StallTracker = struct {
         self.last_time_ms = 0;
         self.stall_seconds = 0;
         self.cooldown_s = 0;
-        assert(self.stall_seconds == 0);
-        assert(self.cooldown_s == 0);
     }
 
     const Sample = struct {
@@ -90,8 +57,6 @@ const StallTracker = struct {
         at_end: bool,
     };
 
-    /// Called at 1 Hz for a playing player that needs a health check. Returns true when
-    /// playback is wedged and ready for a recovery nudge.
     fn step(self: *StallTracker, sample: Sample) bool {
         assert(self.cooldown_s <= stall_recover_cooldown_s);
         const progressed = sample.frames_pulled != self.last_frames_pulled or
@@ -110,11 +75,9 @@ const StallTracker = struct {
         }
         if (self.stall_seconds < stall_recover_threshold_s) return false;
         self.cooldown_s = stall_recover_cooldown_s;
-        assert(self.cooldown_s == stall_recover_cooldown_s);
         return true;
     }
 
-    /// Returns true on display wake if the player stalled during sleep and needs a nudge.
     fn consumeWakeNudge(self: *StallTracker, playing_status: bool) bool {
         assert(self.cooldown_s <= stall_recover_cooldown_s);
         const needs_nudge = self.stall_seconds > 0 or !playing_status;
@@ -125,39 +88,19 @@ const StallTracker = struct {
     }
 };
 
-/// Render-thread counters for `GOOEY_VIDEO_STATS=1`, logged once per second.
-pub const Stats = struct {
-    enabled: bool = false,
-    ticks: u32 = 0,
-    copies: u32 = 0,
-    present_ns_total: u64 = 0,
-    present_ns_max: u64 = 0,
-    drift_us_max: u64 = 0,
-    window_start_s: f64 = 0,
-};
-
 const Player = struct {
     player: objc.Object,
     output: objc.Object,
     observer: objc.Object,
     item: ?objc.Object,
-    /// The core's report for the open file; null while closed. Main thread writes.
     report: ?*media.Report,
-    /// Set by the end-of-item notification, cleared by play and seek.
     ended: std.atomic.Value(bool),
-    /// Whether `.ready` was reported for the open item; observer callbacks only.
     readied: std.atomic.Value(bool),
-    /// Whole second of the last position reported; written by render or stalled-link poll.
     second_reported: std.atomic.Value(u32),
-    /// Frames copied on the render thread; main thread checks progress at 1 Hz.
     frames_pulled: std.atomic.Value(u32),
-    /// Main thread: true between play and pause/close.
     playing_requested: bool,
-    /// Main thread: suppresses the transient `.paused` KVO inside `nudgeStalledPlayer`.
     recovering: bool,
-    /// Main thread: stall detection and recovery rate limit.
     stall: StallTracker,
-    /// Owning players table, for `itemEnded` to flag display-sleep assertion cleanup.
     owner: *Players,
     index: u8,
 };
@@ -165,19 +108,13 @@ const Player = struct {
 pub const Players = struct {
     players: [limits_mod.MAX_VIDEO_PLAYERS]Player,
     count: u8,
-    stats: Stats,
-    /// Main thread: macOS NSProcessInfo activity preventing display sleep while playing.
     sleep_activity: ?objc.Object,
-    /// Main thread: iOS UIApplication.idleTimerDisabled state while playing.
     idle_timer_disabled: bool,
-    /// Set by `itemEnded` so the main thread releases the sleep assertion on its next tick.
     sleep_dirty: std.atomic.Value(bool),
 
-    /// Creates `count` players. Initialization only: every later open reuses them.
     pub fn init(self: *Players, count: u32) !void {
         assert(count <= limits_mod.MAX_VIDEO_PLAYERS);
         self.count = 0;
-        self.stats = .{ .enabled = statsRequested() };
         self.sleep_activity = null;
         self.idle_timer_disabled = false;
         self.sleep_dirty = .init(false);
@@ -198,7 +135,6 @@ pub const Players = struct {
         assert(self.count == count);
     }
 
-    /// Call once the render thread stopped. A video still open at quit is closed here.
     pub fn deinit(self: *Players) void {
         assert(self.count <= self.players.len);
         for (self.players[0..self.count], 0..) |*player, index| {
@@ -224,31 +160,6 @@ pub const Players = struct {
         return .{ .context = self, .copy_frame = copyFrame };
     }
 
-    /// Render thread, once per display tick that drew or re-presented: logs the
-    /// counters once per second when `GOOEY_VIDEO_STATS=1`.
-    pub fn noteTick(self: *Players, host_time_s: f64, present_ns: u64) void {
-        const stats = &self.stats;
-        if (!stats.enabled) return;
-        stats.ticks += 1;
-        stats.present_ns_total += present_ns;
-        stats.present_ns_max = @max(stats.present_ns_max, present_ns);
-        if (stats.window_start_s == 0) stats.window_start_s = host_time_s;
-        if (host_time_s - stats.window_start_s < 1) return;
-        std.log.info("video stats: {d} ticks, {d} frames, present mean {d} us max {d} us, " ++
-            "frame offset max {d} us", .{
-            stats.ticks,
-            stats.copies,
-            stats.present_ns_total / 1000 / @max(stats.ticks, 1),
-            stats.present_ns_max / 1000,
-            stats.drift_us_max,
-        });
-        stats.* = .{ .enabled = true, .window_start_s = host_time_s };
-    }
-
-    /// Main thread, at most 1 Hz while a slot demands frames: advances position reports
-    /// when the display link is not ticking (display asleep or hidden window) and nudges
-    /// a player whose AVPlayer clock wedged in `.playing` across display sleep or audio
-    /// suspension.
     pub fn pollPlayback(self: *Players, link_stalled: bool) void {
         assert(self.count <= self.players.len);
         for (self.players[0..self.count]) |*player| {
@@ -257,8 +168,6 @@ pub const Players = struct {
         self.syncDisplaySleep(self.anyPlaying());
     }
 
-    /// Main thread, after display wake or window visibility returns: nudges any playing
-    /// player that stalled while asleep, leaving healthy players untouched.
     pub fn recoverAfterWake(self: *Players) void {
         assert(self.count <= self.players.len);
         for (self.players[0..self.count]) |*player| {
@@ -271,8 +180,6 @@ pub const Players = struct {
         }
     }
 
-    /// Main thread, after `tick_main`: releases the display-sleep assertion if a player
-    /// reached end-of-item on a background notification.
     pub fn syncSleepIfDirty(self: *Players) void {
         assert(self.count <= self.players.len);
         if (!self.sleep_dirty.swap(false, .acq_rel)) return;
@@ -288,8 +195,6 @@ pub const Players = struct {
         return false;
     }
 
-    /// Prevents idle display sleep while any video plays (AVPlayer only does this on its
-    /// own when attached to an AVPlayerLayer, not an AVPlayerItemVideoOutput).
     fn syncDisplaySleep(self: *Players, playing: bool) void {
         if (comptime builtin.os.tag == .ios) {
             if (self.idle_timer_disabled == playing) return;
@@ -380,11 +285,10 @@ fn initPlayer(
     const av_player = objc.getClass("AVPlayer").?.msgSend(objc.Object, "new", .{});
     if (av_player.value == null) return error.VideoPlayerUnavailable;
     errdefer av_player.release();
-    // Match AVPlayerView on macOS and iOS's default: keep the display awake while a
-    // video plays; AVFoundation releases the assertion automatically on pause or close.
     av_player.msgSend(void, "setPreventsDisplaySleepDuringVideoPlayback:", .{true});
 
     const observer = observer_class.msgSend(objc.Object, "new", .{});
+    if (observer.value == null) return error.VideoObserverUnavailable;
     observer.setInstanceVariable(player_ivar, objc.Object.fromId(@as(objc.c.id, @ptrCast(player))));
     player.* = .{
         .player = av_player,
@@ -528,8 +432,6 @@ fn close(context: *anyopaque, index: u8) void {
     assert(player.item == null);
 }
 
-/// Render thread: the decoded frame due at `host_time_s`, retained once, or null when the
-/// frame on screen is still the right one.
 fn copyFrame(
     context: *anyopaque,
     handoff: texture_slots.Handoff,
@@ -549,21 +451,10 @@ fn copyFrame(
         .{ item_time, &display_time },
     ) orelse return null;
     _ = player.frames_pulled.fetchAdd(1, .release);
-    const shown_s = CMTimeGetSeconds(display_time);
-    if (self.stats.enabled) {
-        self.stats.copies += 1;
-        const drift_s = @abs(shown_s - CMTimeGetSeconds(item_time));
-        if (std.math.isFinite(drift_s)) {
-            const drift_us: u64 = @intFromFloat(drift_s * 1e6);
-            self.stats.drift_us_max = @max(self.stats.drift_us_max, drift_us);
-        }
-    }
-    reportSecond(player, shown_s);
+    reportSecond(player, CMTimeGetSeconds(display_time));
     return buffer;
 }
 
-/// Announces the playing position once per whole second, so a time readout advances
-/// at 1 Hz without the app rebuilding on every frame.
 fn reportSecond(player: *Player, shown_s: f64) void {
     if (!std.math.isFinite(shown_s)) return;
     if (shown_s < 0) return;
@@ -660,8 +551,6 @@ fn logFailure(player: *const Player, item: objc.Object) void {
     std.log.err("video player {d}: {s}", .{ player.index, text });
 }
 
-/// Asks for bi-planar 4:2:0 frames that Metal can wrap: video range is what H.264 and
-/// HEVC decode to, so AVFoundation hands the decoder's IOSurfaces through unconverted.
 fn outputAttributes() objc.c.id {
     const NSNumber = objc.getClass("NSNumber").?;
     const format = NSNumber.msgSend(objc.c.id, "numberWithUnsignedInt:", .{
@@ -682,8 +571,6 @@ fn outputAttributes() objc.c.id {
     return dictionary;
 }
 
-/// A relative path names a file in the app bundle's resources on iOS, as image paths
-/// do, and a file under the working directory on macOS.
 fn fileURL(ns_path: objc.c.id, absolute: bool) objc.c.id {
     assert(ns_path != null);
     const NSURL = objc.getClass("NSURL").?;
@@ -695,8 +582,6 @@ fn fileURL(ns_path: objc.c.id, absolute: bool) objc.c.id {
     return NSURL.msgSend(objc.c.id, "fileURLWithPath:relativeToURL:", .{ ns_path, resources });
 }
 
-/// Video audio plays with the ringer switch silenced, as users expect from a player.
-/// Failure is logged, not fatal: the default category still plays audio.
 fn setPlaybackSession() void {
     comptime assert(builtin.os.tag == .ios);
     const session = objc.getClass("AVAudioSession").?.msgSend(objc.Object, "sharedInstance", .{});
@@ -719,22 +604,14 @@ fn nsString(comptime text: [:0]const u8) objc.c.id {
     });
 }
 
-fn statsRequested() bool {
-    const value = std.c.getenv("GOOEY_VIDEO_STATS") orelse return false;
-    return value[0] == '1';
-}
-
 test "StallTracker nudges only a wedged playing clock and rate-limits retries" {
-    // Models normal progress, buffering, display-sleep clock freeze, cooldown, and wake.
     var tracker: StallTracker = .{};
-    // Advancing time or frames resets stall count and never nudges.
     try std.testing.expect(!tracker.step(.{
         .frames_pulled = 30,
         .time_ms = 1_000,
         .playing_status = true,
         .at_end = false,
     }));
-    // Frozen clock for 1 s is below threshold; 2nd s triggers one nudge.
     try std.testing.expect(!tracker.step(.{
         .frames_pulled = 30,
         .time_ms = 1_000,
@@ -747,7 +624,6 @@ test "StallTracker nudges only a wedged playing clock and rate-limits retries" {
         .playing_status = true,
         .at_end = false,
     }));
-    // Next `stall_recover_cooldown_s` seconds do not re-nudge; the one after does.
     var tick: u8 = 0;
     while (tick < stall_recover_cooldown_s) : (tick += 1) {
         try std.testing.expect(!tracker.step(.{
@@ -763,7 +639,6 @@ test "StallTracker nudges only a wedged playing clock and rate-limits retries" {
         .playing_status = true,
         .at_end = false,
     }));
-    // Buffering or end-of-clip never triggers a nudge and clears stall state.
     try std.testing.expect(!tracker.step(.{
         .frames_pulled = 30,
         .time_ms = 1_000,
@@ -771,7 +646,6 @@ test "StallTracker nudges only a wedged playing clock and rate-limits retries" {
         .at_end = false,
     }));
     try std.testing.expect(!tracker.consumeWakeNudge(true));
-    // A stalled player gets an immediate wake nudge, and a second wake check does not.
     try std.testing.expect(!tracker.step(.{
         .frames_pulled = 30,
         .time_ms = 1_000,

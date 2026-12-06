@@ -175,8 +175,6 @@ pub const Painter = struct {
         emitImage(paint_target.window, path, bounds, options);
     }
 
-    /// Draws texture `slot`'s current frame fitted into `bounds`. Nothing is drawn until
-    /// the slot's producer reports its content size, as a video does when it opens.
     pub fn texture(self: *Painter, slot: TextureSlot, bounds: Rect, options: TextureStyle) void {
         const paint_target = targetOf(self);
         if (paint_target.culled) return;

@@ -11,11 +11,6 @@
 //! presenter per window, all created during initialization. A callback handles at most one
 //! `presentBuilt` (one command buffer, one drawable) or one coalesced main tick request.
 //! A parked window has neither callbacks nor main ticks until an event or deadline.
-//!
-//! Texture slots. A tick with no built frame in flight but a slot demanding frames (a
-//! playing video) re-presents the last packed frame when a slot got a new frame: one
-//! command buffer and drawable, no rebuild, pack, or atlas upload, and no main-thread
-//! work. The link keeps running while any slot demands frames.
 
 const std = @import("std");
 const objc = @import("objc");
@@ -114,19 +109,10 @@ pub fn dispatchMainAfter(
     dispatch_after_f(when, @ptrCast(&_dispatch_main_q), context, work);
 }
 
-/// How long an in-flight frame waits for a display-link tick before a fallback tick runs
-/// on the render thread: long enough to never fire during a slow 60 Hz frame, short enough
-/// that a hidden window or sleeping display does not wedge `frame_in_flight` or close.
 pub const in_flight_stall_ns: u64 = 250 * std.time.ns_per_ms;
 
-/// Poll period while a texture slot demands frames (e.g. a playing video) and the display
-/// link is silent or producing no frames: 1 Hz keeps playback status current and detects a
-/// wedged player without waking the GPU while asleep.
 pub const texture_stall_poll_ns: u64 = std.time.ns_per_s;
 
-/// Main-thread pacing policy for `RenderLoop`. Decides whether the display link should
-/// run, when the precreated dispatch timer should fire, and what to do if the display link
-/// stops ticking (display sleep, minimized window, or off-display window).
 pub const PacingWatchdog = struct {
     kind: Kind = .none,
     armed_link_ticks: u64 = 0,
@@ -195,8 +181,6 @@ pub const PacingWatchdog = struct {
         self.kind = .none;
         self.watch_at_ns = 0;
         self.app_deadline_ns = null;
-        assert(self.kind == .none);
-        assert(self.app_deadline_ns == null);
     }
 
     pub fn onTimer(self: *PacingWatchdog, now_ns: u64, link_ticks: u64) TimerResult {
@@ -243,7 +227,6 @@ pub const RenderLoop = struct {
     thread: ?std.Thread,
     run_loop: std.atomic.Value(?CFRunLoopRef),
     link_ticks: std.atomic.Value(u64),
-    // The main thread owns pause state, the one-shot timer, and the stall watchdog.
     paused: bool,
     timer: dispatch.source_t,
     deadline_armed: bool,
@@ -261,9 +244,6 @@ pub const RenderLoop = struct {
     };
 
     /// Creates a display link from `factory` (an `NSView`, or the `CADisplayLink` class)
-    /// whose `tick:` runs `tick` with `host` reachable through `hostFromTarget`, plus a
-    /// precreated run-loop source for stalled-link fallback ticks, then starts the render
-    /// thread and waits until both are scheduled on its run loop.
     pub fn start(
         self: *RenderLoop,
         factory: anytype,
@@ -313,7 +293,6 @@ pub const RenderLoop = struct {
         assert(self.thread != null);
     }
 
-    /// Ends the render thread's run loop, joins it, and releases the link and wake source.
     pub fn stop(self: *RenderLoop) void {
         assert(pthread_main_np() != 0);
         const thread = self.thread orelse return;
@@ -327,7 +306,6 @@ pub const RenderLoop = struct {
         assert(self.thread == null);
     }
 
-    /// Render thread: marks that the display link fired, so the watchdog sees it is alive.
     pub fn noteLinkTick(self: *RenderLoop) void {
         assert(self.run_loop.load(.acquire) != null);
         const prev = self.link_ticks.fetchAdd(1, .release);
@@ -345,8 +323,6 @@ pub const RenderLoop = struct {
         assert(self.link.msgSend(bool, "isPaused", .{}) == paused);
     }
 
-    /// Main thread, after display wake or window return: toggles an active display link so
-    /// AppKit does not leave it silently suspended across sleep/wake.
     pub fn kickAfterWake(self: *RenderLoop) void {
         assert(pthread_main_np() != 0);
         if (self.thread == null) return;
@@ -367,7 +343,6 @@ pub const RenderLoop = struct {
     pub fn updatePacing(self: *RenderLoop, in_flight: bool, options: struct {
         deadline_ns: ?u64,
         now_ns: u64,
-        /// A texture slot demands frames, so the link runs without a frame in flight.
         textures_demanded: bool,
     }) void {
         assert(pthread_main_np() != 0);
@@ -495,13 +470,9 @@ pub const FramePresenter = struct {
     core: *core_window.Window,
     viewport_clamp_logged: bool,
     presented: if (frame_trace.enabled) PresentedRing else void,
-    /// The window's video players; their frames fill its texture slots.
     video: video.Players,
-    /// Render thread: what the last drawn frame was drawn with, for re-presenting it.
     last: ?Last,
-    /// Render thread: the display time of the tick being drawn, in host seconds.
     target_time_s: f64,
-    /// Render thread: slots whose frame changed in the last draw.
     updated_mask: u16,
 
     const Last = struct { viewport: core_backend.Viewport, clear: records.Color };
@@ -523,8 +494,6 @@ pub const FramePresenter = struct {
         };
     }
 
-    /// Creates the window's budgeted video players. Call once the presenter is at its
-    /// final address: the players' observers point into it.
     pub fn initVideo(self: *FramePresenter) !void {
         assert(self.core.media.service == null);
         try self.video.init(self.core.media.count_max);
@@ -532,17 +501,12 @@ pub const FramePresenter = struct {
         assert(self.video.count == self.core.media.count_max);
     }
 
-    /// Releases the drawables the frame trace kept and the video players; call once the
-    /// render thread stopped.
     pub fn deinit(self: *FramePresenter) void {
         if (frame_trace.enabled) self.presented.releaseAll();
         self.core.media.service = null;
         self.video.deinit();
     }
 
-    /// Render thread, one display-link callback: presents the built frame when one is in
-    /// flight, otherwise re-presents the last one when a slot demanding frames got a new
-    /// frame. `link` is the CADisplayLink, whose target timestamp picks video frames.
     pub fn tick(self: *FramePresenter, link: objc.c.id) Tick {
         assert(link != null);
         const core = self.core;
@@ -554,10 +518,6 @@ pub const FramePresenter = struct {
         return self.tickAt(in_flight, target);
     }
 
-    /// Render thread, fallback wake when the display link stopped ticking (display sleep
-    /// or hidden window): presents only a built frame in flight so `frame_in_flight`,
-    /// deadlines, and window close never wedge. Does not re-present textures into a
-    /// sleeping display.
     pub fn tickFallback(self: *FramePresenter) Tick {
         assert(self.renderer.device.value != null);
         if (!self.core.frame_in_flight.load(.acquire)) {
@@ -570,9 +530,8 @@ pub const FramePresenter = struct {
         assert(self.renderer.device.value != null);
         const pool = objc.AutoreleasePool.init();
         defer pool.deinit();
-        const start_s = CACurrentMediaTime();
         const valid_target = std.math.isFinite(target_time_s) and target_time_s > 0;
-        self.target_time_s = if (valid_target) target_time_s else start_s;
+        self.target_time_s = if (valid_target) target_time_s else CACurrentMediaTime();
         self.updated_mask = 0;
         if (in_flight) {
             core_tick.presentBuilt(self.core);
@@ -580,14 +539,9 @@ pub const FramePresenter = struct {
             self.presentTextures();
         }
         const once_ended = self.endOnceDemands();
-        const elapsed_ns: u64 = @intFromFloat(@max(CACurrentMediaTime() - start_s, 0) * 1e9);
-        self.video.noteTick(self.target_time_s, elapsed_ns);
         return .{ .presented_built = in_flight, .wake_main = in_flight or once_ended };
     }
 
-    /// Re-encodes the last packed frame with the slots' new frames. The packed frame is
-    /// written only by `presentBuilt` on this thread, and no atlas upload ran since it was
-    /// drawn, so it still matches the atlases.
     fn presentTextures(self: *FramePresenter) void {
         const last = self.last orelse return;
         const packed_frame = &self.core.packed_frame;
@@ -605,8 +559,6 @@ pub const FramePresenter = struct {
         self.renderer.draw(packed_frame, last.viewport, last.clear);
     }
 
-    /// Ends each `once` demand whose frame was shown, or that timed out. Returns true
-    /// when one ended, so the main thread parks the link.
     fn endOnceDemands(self: *FramePresenter) bool {
         const slots = &self.core.texture_slots;
         assert(slots.count_max <= limits_mod.MAX_TEXTURE_SLOTS);
@@ -783,8 +735,6 @@ test "framebufferViewport keeps the scale within the limits and clamps past them
 }
 
 test "PacingWatchdog parks when paused and fires fallback when an in-flight frame stalls" {
-    // Models a window going through normal play, display sleep mid-frame, fallback
-    // recovery, and pausing back to zero timer wakeups.
     var watchdog: PacingWatchdog = .{};
     const idle = watchdog.update(.{
         .in_flight = false,
@@ -806,13 +756,10 @@ test "PacingWatchdog parks when paused and fires fallback when an in-flight fram
     try std.testing.expect(!frame.link_paused);
     try std.testing.expectEqual(@as(?u64, in_flight_stall_ns), frame.timer_delay_ns);
 
-    // One nanosecond before timeout is not a stall yet; at timeout with unchanged ticks
-    // it fires fallback_present so frame_in_flight cannot wedge during display sleep.
     const stalled = watchdog.onTimer(2_000 + in_flight_stall_ns, 5);
     try std.testing.expectEqual(PacingWatchdog.Action.fallback_present, stalled.action);
     try std.testing.expectEqual(@as(?u64, null), stalled.rearm_delay_ns);
 
-    // If the display link ticked before the timer raced in, no fallback runs.
     _ = watchdog.update(.{
         .in_flight = true,
         .textures_demanded = false,
@@ -836,17 +783,14 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
     try std.testing.expect(!playing.link_paused);
     try std.testing.expectEqual(@as(?u64, texture_stall_poll_ns), playing.timer_delay_ns);
 
-    // Display asleep: link_ticks stayed 10, so the 1 Hz poll triggers and re-arms at 1 Hz.
     const asleep = watchdog.onTimer(10_000 + texture_stall_poll_ns, 10);
     try std.testing.expectEqual(PacingWatchdog.Action.poll_stalled_textures, asleep.action);
     try std.testing.expectEqual(@as(?u64, texture_stall_poll_ns), asleep.rearm_delay_ns);
 
-    // Display wakes: link_ticks advances, so the next check is healthy video health only.
     const awake = watchdog.onTimer(10_000 + 2 * texture_stall_poll_ns, 70);
     try std.testing.expectEqual(PacingWatchdog.Action.check_video_health, awake.action);
     try std.testing.expectEqual(@as(?u64, texture_stall_poll_ns), awake.rearm_delay_ns);
 
-    // An earlier app deadline fires wake_main without falsely treating the link as stalled.
     const with_deadline = watchdog.update(.{
         .in_flight = false,
         .textures_demanded = true,
@@ -861,7 +805,6 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
     );
     try std.testing.expectEqual(PacingWatchdog.Action.wake_main, early.action);
 
-    // Pausing video parks both link and timer again.
     const paused = watchdog.update(.{
         .in_flight = false,
         .textures_demanded = false,

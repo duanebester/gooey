@@ -20,7 +20,6 @@ pub const Capacity = struct {
     points: u32,
     triangles: u32,
     customs: u32,
-    /// `ResourceLimits.textures.draw_count_frame_max`; zero creates no texture buffer.
     textures: u32,
     params_bytes: u32,
     staging_bytes: u32,

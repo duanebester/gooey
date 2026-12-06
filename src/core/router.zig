@@ -1437,7 +1437,6 @@ pub fn routeJob(window: *Window, entry: *const events.JobEntry) void {
     window.render_requested = true;
 }
 
-/// Delivers video player `index`'s latest status to its `on_status` handler.
 pub fn routeVideo(window: *Window, index: u8) void {
     window.assertPhase(.drain);
     assert(index < window.media.count_max);

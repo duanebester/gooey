@@ -27,7 +27,5 @@ pub const Sel = selpkg.Sel;
 
 test {
     @import("std").testing.refAllDecls(@This());
-    // Object, Class, and Sel reach msg_send.zig only through generic types, so its tests
-    // need an explicit reference.
     _ = @import("msg_send.zig");
 }

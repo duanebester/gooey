@@ -1,44 +1,21 @@
-//! A window's texture slots: which are claimed, what size their content is, whether the
-//! display must keep running for them, and the handoff that tells the render thread
-//! where a slot's frames come from.
-//!
-//! Threads. The main thread claims, releases, sizes, publishes, and sets demand. The
-//! render thread reads the handoff and demand, and is the only thread that ends a `once`
-//! demand. Each per-slot field the render thread reads is atomic, so no lock is held on
-//! the draw path.
-//!
-//! Resource sketch: at most `MAX_TEXTURE_SLOTS` (16) slots, stored inline (16 x 32 B).
-//! Nothing is allocated; `ResourceLimits.textures.slot_count_max` limits how many slots
-//! a window may claim.
-
 const std = @import("std");
 const limits_mod = @import("limits.zig");
 
 const assert = std.debug.assert;
 
-/// A claimed slot. The generation catches a slot drawn or fed after it was released.
 pub const TextureSlot = packed struct(u16) {
     index: u8,
     generation: u8,
 };
 
-/// Why the display link must run for a slot.
 pub const Demand = enum(u8) {
-    /// Nothing new will arrive: a paused video, or no producer.
     idle,
-    /// New frames keep arriving: a playing video.
     streaming,
-    /// One new frame is due, after an open or a seek while paused. The render thread
-    /// returns the slot to `idle` once it shows that frame or after `once_tick_max` ticks.
     once,
 };
 
-/// Display ticks a `once` demand keeps the link running without a new frame (two seconds
-/// at 120 Hz). A seek that never delivers a frame then parks instead of spinning.
 pub const once_tick_max: u32 = 240;
 
-/// Where a slot's frames come from, interpreted only by the platform renderer: on Apple
-/// platforms, a retained `AVPlayerItemVideoOutput`.
 pub const Handoff = usize;
 pub const handoff_none: Handoff = 0;
 
@@ -49,8 +26,6 @@ pub const TextureSlots = struct {
     count_max: u8,
     width_max: u32,
     height_max: u32,
-    /// Set by the render thread while it pulls frames through handoffs, so `withdraw`
-    /// can wait until no pull still uses a handoff it is taking away.
     pulling: std.atomic.Value(bool),
 
     const Slot = struct {
@@ -82,7 +57,6 @@ pub const TextureSlots = struct {
         assert(self.claimedCount() == 0);
     }
 
-    /// Claims a free slot. Exhaustion is a capacity-planning error, so it panics.
     pub fn claim(self: *TextureSlots) TextureSlot {
         return self.claimChecked() catch std.debug.panic("texture pool 'slots' exhausted: " ++
             "capacity {d}, {d} in use, 1 requested. Raise " ++
@@ -104,8 +78,6 @@ pub const TextureSlots = struct {
         return error.TextureSlotsExhausted;
     }
 
-    /// Frees a slot. Its producer must already have withdrawn, so the render thread no
-    /// longer pulls from it; frames still in flight keep their own references.
     pub fn release(self: *TextureSlots, texture: TextureSlot) void {
         const slot = self.slotOf(texture);
         assert(slot.handoff.load(.acquire) == handoff_none);
@@ -117,7 +89,6 @@ pub const TextureSlots = struct {
         assert(!slot.claimed);
     }
 
-    /// Records the producer's frame size, which `Painter.texture` fits into its bounds.
     pub fn setContentSize(self: *TextureSlots, texture: TextureSlot, width: u32, height: u32) void {
         assert(width <= self.width_max);
         assert(height <= self.height_max);
@@ -126,7 +97,6 @@ pub const TextureSlots = struct {
         slot.content_height = height;
     }
 
-    /// The content size, or null before the producer reported one.
     pub fn contentSize(self: *TextureSlots, texture: TextureSlot) ?[2]u32 {
         const slot = self.slotOf(texture);
         if (slot.content_width == 0) return null;
@@ -141,10 +111,6 @@ pub const TextureSlots = struct {
         slot.handoff.store(handoff, .release);
     }
 
-    /// Stops the render thread pulling from the slot's producer. Returns once no pull
-    /// still uses the old handoff, so the caller may then free the producer. The wait is
-    /// bounded by one pull (one frame copy per slot), and frames already pulled keep
-    /// their own references.
     pub fn withdraw(self: *TextureSlots, texture: TextureSlot) void {
         const slot = self.slotOf(texture);
         slot.demand.store(.idle, .release);
@@ -153,7 +119,6 @@ pub const TextureSlots = struct {
         assert(slot.handoff.load(.acquire) == handoff_none);
     }
 
-    /// Render thread: brackets every read of handoffs that may be withdrawn.
     pub fn beginPull(self: *TextureSlots) void {
         assert(!self.pulling.load(.monotonic));
         self.pulling.store(true, .seq_cst);
@@ -170,7 +135,6 @@ pub const TextureSlots = struct {
         slot.demand.store(demand, .release);
     }
 
-    /// Whether any slot needs the display link running. Main thread, for pacing.
     pub fn demanded(self: *const TextureSlots) bool {
         assert(self.count_max <= self.slots.len);
         for (self.slots[0..self.count_max]) |*slot| {
@@ -179,7 +143,6 @@ pub const TextureSlots = struct {
         return false;
     }
 
-    /// Render thread: the producer of slot `index`, or none.
     pub fn handoffAt(self: *const TextureSlots, index: u8) Handoff {
         assert(index < self.count_max);
         return self.slots[index].handoff.load(.acquire);
@@ -190,8 +153,6 @@ pub const TextureSlots = struct {
         return self.slots[index].demand.load(.acquire);
     }
 
-    /// Render thread, once per display tick for a slot with `once` demand. Returns true
-    /// when the demand ended, so the caller wakes the main thread to park the link.
     pub fn tickOnce(self: *TextureSlots, index: u8, frame_shown: bool) bool {
         assert(index < self.count_max);
         const slot = &self.slots[index];
@@ -203,13 +164,9 @@ pub const TextureSlots = struct {
         assert(slot.once_ticks <= once_tick_max);
         if (!frame_shown and slot.once_ticks < once_tick_max) return false;
         slot.once_ticks = 0;
-        // The main thread may have moved the slot on (to streaming, say) meanwhile; only
-        // the `once` it asked for ends here.
         return slot.demand.cmpxchgStrong(.once, .idle, .acq_rel, .acquire) == null;
     }
 
-    /// Asserts `texture` names a claimed slot of its current generation. A stale handle is
-    /// a programmer error: the slot was released and may already show other content.
     pub fn check(self: *const TextureSlots, texture: TextureSlot) void {
         assert(texture.index < self.count_max);
         const slot = &self.slots[texture.index];
@@ -292,7 +249,6 @@ test "demand keeps the link running and a once demand ends after a frame or a ti
     try std.testing.expect(slots.tickOnce(first.index, true));
     try std.testing.expectEqual(Demand.idle, slots.demandAt(first.index));
     try std.testing.expect(!slots.demanded());
-    // Without a frame the demand lasts exactly once_tick_max ticks.
     slots.setDemand(second, .once);
     var tick: u32 = 1;
     while (tick < once_tick_max) : (tick += 1) {
@@ -300,7 +256,6 @@ test "demand keeps the link running and a once demand ends after a frame or a ti
     }
     try std.testing.expect(slots.tickOnce(second.index, false));
     try std.testing.expect(!slots.demanded());
-    // Streaming is not ended by ticks.
     slots.setDemand(second, .streaming);
     try std.testing.expect(!slots.tickOnce(second.index, true));
     try std.testing.expectEqual(Demand.streaming, slots.demandAt(second.index));

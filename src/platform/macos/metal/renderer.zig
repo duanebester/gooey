@@ -149,9 +149,6 @@ pub const Renderer = struct {
         });
     }
 
-    /// Render thread: refreshes the slots in `mask` with their producer's frame for
-    /// `host_time_s`, the display time of the frame about to be drawn. Returns the mask of
-    /// slots whose frame changed.
     pub fn pullTextures(
         self: *Self,
         slots: *texture_slots.TextureSlots,
@@ -231,7 +228,6 @@ pub const Renderer = struct {
         if (self.command_buffer) |command_buffer| return command_buffer;
         assert(self.blit == null);
         self.slots.acquire();
-        // The index's last command buffer completed, so the slot frames it sampled go.
         self.planes.retireRow(self.slots.index);
         const command_buffer = self.command_queue.msgSend(objc.Object, "commandBuffer", .{})
             .msgSend(objc.Object, "retain", .{});

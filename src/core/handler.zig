@@ -436,9 +436,6 @@ pub const Effects = struct {
         return delivery.id;
     }
 
-    /// Opens a video file in one of the window's `ResourceLimits.media` players, paused.
-    /// Draw its frames with `Painter.texture(video.texture, ...)`. Status, including a
-    /// failure to load, arrives at `on_status`, a root handler that reads `videoEvent`.
     pub fn openVideo(self: *Effects, path: []const u8, on_status: Handler) media.Video {
         assert(path.len > 0);
         assert(on_status.target.isRoot());
@@ -465,7 +462,6 @@ pub const Effects = struct {
         self.players("closeVideo").close(video);
     }
 
-    /// The player status being delivered, inside an `on_status` handler.
     pub fn videoEvent(self: *const Effects) ?media.Event {
         return self.video;
     }

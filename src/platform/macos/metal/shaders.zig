@@ -20,7 +20,6 @@ pub const fragment_buffer_conversion: u32 = 3;
 pub const texture_glyph: u32 = 0;
 pub const texture_svg: u32 = 1;
 pub const texture_image: u32 = 2;
-/// A texture slot's planes: luma (or BGRA) and, for NV12, interleaved chroma.
 pub const texture_plane_first: u32 = 3;
 pub const texture_plane_second: u32 = 4;
 
@@ -469,10 +468,7 @@ const sprite_image =
     \\
 ;
 
-// A texture slot drawn like an image: the same fringe, coverage, corners, and clip, but
-// sampling the slot's own planes and converting YCbCr with the frame's matrix.
 const texture_slot =
-    \\// packed_frame.TextureDraw (64 B).
     \\struct TextureDraw {
     \\    float4 bounds;
     \\    float4 uv;
@@ -483,7 +479,6 @@ const texture_slot =
     \\    float _pad1;
     \\};
     \\
-    \\// texture_color.Conversion (64 B): rgb = rows . (Y, Cb, Cr, 1) unless kind is 0.
     \\struct Conversion {
     \\    float4 rows[3];
     \\    uint kind;
@@ -534,7 +529,6 @@ const texture_slot =
     \\    texture2d<float> plane0 [[texture(3)]],
     \\    texture2d<float> plane1 [[texture(4)]]
     \\) {
-    \\    // Derivatives first: they are undefined after a non-uniform discard.
     \\    float2 pixel = float2(length(float2(dfdx(in.screen_pos.x), dfdy(in.screen_pos.x))),
     \\                          length(float2(dfdx(in.screen_pos.y), dfdy(in.screen_pos.y))));
     \\    float2 rect_pos = in.screen_pos - in.origin;

@@ -50,8 +50,6 @@ pub const Custom = extern struct {
     _pad: [2]f32 = .{ 0, 0 },
 };
 
-/// One draw of a texture slot (64 B). The draw's `shader` byte repeats `slot`, so a
-/// renderer binds the slot's planes once per merged draw.
 pub const TextureDraw = extern struct {
     bounds: Rect,
     uv: [4]f32,
@@ -72,8 +70,6 @@ pub const Pipeline = enum(u8) {
     strip_expanded,
     point_instanced,
     custom,
-    /// After `custom`, like it outside the fixed table every backend builds: only a
-    /// renderer whose `Capabilities.textures` is true draws it.
     texture,
 
     pub fn kind(self: Pipeline) Kind {
@@ -166,7 +162,6 @@ pub const pool_count = @typeInfo(Pool).@"enum".field_names.len;
 pub const Capacity = struct {
     paint: limits_mod.PaintLimits,
     paint_record_count_max: u32,
-    /// `ResourceLimits.textures.draw_count_frame_max`; zero reserves no texture draws.
     texture_draw_count_max: u32 = 0,
 };
 
@@ -184,7 +179,6 @@ pub const PackedFrame = struct {
     custom_count: u32,
     textures: []TextureDraw,
     texture_count: u32,
-    /// Bit n is set when the frame draws texture slot n.
     texture_mask: u16,
     params: []const u8,
     params_stride: u32,

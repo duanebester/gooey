@@ -4,7 +4,6 @@ const clipboard = @import("clipboard.zig");
 const a11y_types = @import("../accessibility/types.zig");
 const FixedArray = @import("fixed_array.zig").FixedArray;
 const Edges = @import("element.zig").Edges;
-const limits_mod = @import("limits.zig");
 
 const assert = std.debug.assert;
 
@@ -415,7 +414,7 @@ pub const CompletionRing = struct {
     io: std.Io,
 
     const Slot = struct {
-        kind: enum(u8) { completion, image, job, video },
+        kind: enum(u8) { completion, image, job },
         request_id: u32,
         tag: std.meta.Tag(Completion.Outcome),
         failure: anyerror,
@@ -423,7 +422,6 @@ pub const CompletionRing = struct {
         path_len: u32,
         image: ImageDecoded,
         job: JobEntry,
-        video_player: u8,
     };
 
     pub const Options = struct {
@@ -525,19 +523,6 @@ pub const CompletionRing = struct {
         self.head.store(head +% 1, .release);
     }
 
-    /// Announces that video player `player` posted status. A player keeps at most one such
-    /// entry in the ring (media.zig coalesces), so `video_player_count_max` entries bound it.
-    pub fn pushVideo(self: *CompletionRing, player: u8) void {
-        assert(player < limits_mod.MAX_VIDEO_PLAYERS);
-        self.producer_mutex.lockUncancelable(self.io);
-        defer self.producer_mutex.unlock(self.io);
-        const head = self.head.load(.monotonic);
-        const slot = self.claim(head);
-        slot.kind = .video;
-        slot.video_player = player;
-        self.head.store(head +% 1, .release);
-    }
-
     /// Returns false, keeping nothing, when `a11y_action_pending_max` actions already wait:
     /// the caller is a platform accessibility call that can report failure.
     pub fn pushA11yAction(self: *CompletionRing, request: a11y_types.ActionRequest) bool {
@@ -584,10 +569,8 @@ pub const CompletionRing = struct {
         image: *?ImageDecoded,
         jobs: *JobInbox,
         actions: *A11yActions,
-        videos: *u16,
     ) void {
         assert(jobs.count == 0);
-        assert(videos.* == 0);
         assert(jobs.entries.len >= self.slots.len);
         assert(actions.len == 0);
         const head = self.head.load(.acquire);
@@ -605,7 +588,6 @@ pub const CompletionRing = struct {
                     .outcome = self.slotOutcome(slot),
                 } }),
                 .job => jobs.add(slot.job),
-                .video => videos.* |= @as(u16, 1) << @intCast(slot.video_player),
             }
         }
         self.tail.store(tail, .release);
@@ -737,9 +719,7 @@ test "completion ring delivers distinct outcomes in order" {
     var job_entries: [8]JobEntry = undefined;
     var jobs: JobInbox = .{ .entries = &job_entries, .count = 0 };
     var actions: A11yActions = .{};
-    var videos: u16 = 0;
-    ring.drainInto(&queue, &image, &jobs, &actions, &videos);
-    try std.testing.expectEqual(@as(u16, 0), videos);
+    ring.drainInto(&queue, &image, &jobs, &actions);
     try std.testing.expectEqual(@as(u32, 0), jobs.count);
     const events = queue.pending();
     try std.testing.expectEqual(@as(usize, 3), events.len);
@@ -786,9 +766,7 @@ test "completion ring holds a selection of exactly the dialog path budget per re
     var job_entries: [8]JobEntry = undefined;
     var jobs: JobInbox = .{ .entries = &job_entries, .count = 0 };
     var actions: A11yActions = .{};
-    var videos: u16 = 0;
-    ring.drainInto(&queue, &image, &jobs, &actions, &videos);
-    try std.testing.expectEqual(@as(u16, 0), videos);
+    ring.drainInto(&queue, &image, &jobs, &actions);
     try std.testing.expectEqual(@as(u32, 0), jobs.count);
     const events = queue.pending();
     try std.testing.expectEqual(@as(usize, 2), events.len);

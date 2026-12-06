@@ -337,7 +337,6 @@ pub const Host = struct {
     fn enterBackground(self: *Host) void {
         if (!self.foreground.load(.seq_cst)) return;
         self.foreground.store(false, .seq_cst);
-        // Audio and decoding stop with the scene; the app sees `paused` statuses.
         self.core.media.pauseAll();
         self.render.park();
         // A callback that saw the gate open finishes one present; later ones return at

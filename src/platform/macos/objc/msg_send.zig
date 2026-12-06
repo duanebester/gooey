@@ -88,11 +88,6 @@ fn unwrapType(comptime T: type) type {
     return T;
 }
 
-/// The handle type a wrapper such as `objc.Object`, `objc.Class`, or `objc.Sel` carries,
-/// or null when `T` is an ordinary argument. A wrapper is an auto-layout struct whose only
-/// field is a pointer-sized `value`. Extern and packed structs are C values passed whole:
-/// `CMTime` also starts with a pointer-sized `value`, and sending only that field handed
-/// AVFoundation its tick count where it expected the struct.
 fn WrappedType(comptime T: type) ?type {
     const info = switch (@typeInfo(T)) {
         .@"struct" => |info| info,
@@ -130,8 +125,6 @@ test "MsgSendFn builds the expected C function type" {
     })));
 }
 
-/// Laid out like CoreMedia's `CMTime`: 24 bytes, not a homogeneous float aggregate, so
-/// arm64 passes it by reference, and its first field is a pointer-sized `value`.
 const TimeLike = extern struct { value: i64, timescale: i32, flags: u32, epoch: i64 };
 
 comptime {
@@ -153,9 +146,6 @@ test "msgSend keeps object, class, and selector wrappers unwrapped to their hand
 }
 
 test "msgSend passes a CMTime-sized extern struct whole, not its value field" {
-    // Methodology: register a class whose method folds every field of the struct into one
-    // number, then send it through msgSend. Sending only `value` (the old wrapper
-    // heuristic) or a truncated struct yields a different number or a crash.
     const class = objc.allocateClassPair(objc.getClass("NSObject"), "GooeyMsgSendTimeLike") orelse
         objc.getClass("GooeyMsgSendTimeLike").?;
     if (class.addMethod("checksum:", timeLikeChecksum)) objc.registerClassPair(class);

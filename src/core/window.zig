@@ -1168,7 +1168,7 @@ fn initRenderTargets(self: *Window, limits: *const ResourceLimits) !void {
         .texture_draw_count_max = limits.textures.draw_count_frame_max,
     });
     self.texture_slots.init(&limits.textures);
-    self.media.init(&limits.media, &self.completions, &self.texture_slots);
+    self.media.init(&limits.media, &self.texture_slots);
     assert(self.packed_frame.draw_count == 0);
     assert(self.packed_frame.clip_count == 1);
 }

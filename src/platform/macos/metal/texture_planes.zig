@@ -1,24 +1,3 @@
-//! The Metal side of texture slots: each slot's current frame as Metal textures that wrap
-//! the producer's CVPixelBuffer, with no CPU copy and no staging.
-//!
-//! Zero-copy. A `CVMetalTextureCache` created at init wraps a pixel buffer's IOSurface
-//! planes as MTLTextures: r8 luma and rg8 chroma for NV12, one bgra8 plane for BGRA.
-//!
-//! Lifetime. A slot's `current` frame holds a retained pixel buffer and its plane
-//! wrappers. When a frame encodes a draw of the slot, the frame-in-flight row at the
-//! renderer's slot index retains the same frame again. `FrameSlots.acquire` waits for that
-//! index's previous command buffer to complete before the index is reused, and `retire`
-//! releases the row right after, so the GPU never samples a released IOSurface. Live
-//! references per slot are at most `in_flight_count + 1`.
-//!
-//! Resource sketch (§2, §7). Gooey's bookkeeping is fixed: `current` and `rows` are
-//! inline arrays of `MAX_TEXTURE_SLOTS` x (`MAX_FRAMES_IN_FLIGHT` + 1) entries of 48 B.
-//! The CVMetalTexture wrappers are OS objects the cache creates per new frame; they
-//! reference decoder-owned IOSurfaces and copy no pixels. At most one new frame per slot
-//! per display tick, so at most 2 x `slot_count_max` wrappers are created per tick and
-//! 2 x `slot_count_max` x (`in_flight_count` + 1) are alive. The cache is flushed once
-//! per frame. A frame larger than the slot budget is refused, not drawn.
-
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -72,16 +51,14 @@ extern "c" fn CFRelease(object: CFTypeRef) void;
 extern "c" var kCVImageBufferYCbCrMatrixKey: CFStringRef;
 extern "c" var kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef;
 
-/// CoreVideo pixel format codes.
-pub const format_bgra: u32 = 0x42475241; // 'BGRA'
-pub const format_nv12_video: u32 = 0x34323076; // '420v'
-pub const format_nv12_full: u32 = 0x34323066; // '420f'
+pub const format_bgra: u32 = 0x42475241;
+pub const format_nv12_video: u32 = 0x34323076;
+pub const format_nv12_full: u32 = 0x34323066;
 
 const plane_count_max: u32 = 2;
 const row_count = limits_mod.MAX_FRAMES_IN_FLIGHT;
 const slot_count_max = limits_mod.MAX_TEXTURE_SLOTS;
 
-/// One frame of a slot, owning one retain of its pixel buffer and plane wrappers.
 const Frame = struct {
     buffer: ?CVPixelBufferRef = null,
     planes: [plane_count_max]?CVMetalTextureRef = .{ null, null },
@@ -107,8 +84,6 @@ const Frame = struct {
     }
 };
 
-/// Pulls a slot's frame for a display time. Called on the render thread only; the
-/// handoff is the producer the main thread published for the slot.
 pub const Producer = struct {
     context: *anyopaque,
     copy_frame: *const fn (
@@ -123,7 +98,6 @@ pub const TexturePlanes = struct {
     limits: limits_mod.TextureLimits,
     current: [slot_count_max]Frame,
     rows: [row_count][slot_count_max]Frame,
-    /// Frames refused because their size or format is outside the budget; logged once.
     refused_count: u32,
 
     pub fn init(
@@ -155,16 +129,12 @@ pub const TexturePlanes = struct {
         self.* = undefined;
     }
 
-    /// Releases the frames row `index` kept alive. Call after `FrameSlots.acquire` waited
-    /// for that index's command buffer, before the row is filled again.
     pub fn retireRow(self: *TexturePlanes, index: u32) void {
         assert(index < row_count);
         for (&self.rows[index]) |*frame| frame.release();
         assert(self.rows[index][0].buffer == null);
     }
 
-    /// Asks `producer` for each slot in `mask` that has a handoff for its frame at
-    /// `host_time_s`. Returns the mask of slots that got a new frame.
     pub fn pull(
         self: *TexturePlanes,
         slots: *texture_slots.TextureSlots,
@@ -174,7 +144,6 @@ pub const TexturePlanes = struct {
     ) u16 {
         assert(host_time_s >= 0);
         const cache = self.cache orelse return 0;
-        // A close withdrawing a handoff waits until this pull no longer uses it.
         slots.beginPull();
         defer slots.endPull();
         var updated: u16 = 0;
@@ -192,7 +161,6 @@ pub const TexturePlanes = struct {
         return updated;
     }
 
-    /// Makes `buffer`, which the caller retained once, slot `index`'s current frame.
     fn replace(
         self: *TexturePlanes,
         cache: CVMetalTextureCacheRef,
@@ -226,7 +194,7 @@ pub const TexturePlanes = struct {
         frame.planes[0] = wrapPlane(cache, buffer, .r8unorm, 0) orelse return false;
         frame.planes[1] = wrapPlane(cache, buffer, .rg8unorm, 1) orelse return false;
         const range: texture_color.Range = if (format == format_nv12_full) .full else .video;
-        frame.conversion = texture_color.ycbcr(matrixOf(buffer, @intCast(height)), range, .sdr);
+        frame.conversion = texture_color.ycbcr(matrixOf(buffer, @intCast(height)), range);
         return true;
     }
 
@@ -254,9 +222,6 @@ pub const TexturePlanes = struct {
         return false;
     }
 
-    /// Binds slot `index`'s planes and conversion for the draws that follow, and keeps its
-    /// frame alive in row `row` until that frame's command buffer completes. Returns false,
-    /// binding nothing, when the slot has no frame yet.
     pub fn bind(self: *TexturePlanes, encoder: objc.Object, index: u8, row: u32) bool {
         assert(index < self.limits.slot_count_max);
         assert(row < row_count);
@@ -322,8 +287,6 @@ fn wrapPlane(
     return texture.?;
 }
 
-/// The buffer's YCbCr matrix attachment: 601 when it says so, otherwise 709 (which SMPTE
-/// 240M approximates), or the size-based fallback when it has none.
 fn matrixOf(buffer: CVPixelBufferRef, height: u32) texture_color.Matrix {
     assert(height > 0);
     const value = CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, null) orelse

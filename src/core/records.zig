@@ -91,8 +91,6 @@ pub const Custom = struct {
     params_slot: u32,
 };
 
-/// A draw of a texture slot (see texture_slots.zig): `uv` selects the part of the slot's
-/// content shown in `bounds`, in 0..1 of the content.
 pub const Texture = struct {
     bounds: Rect,
     uv: Rect,

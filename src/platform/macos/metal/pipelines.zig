@@ -114,7 +114,6 @@ pub const Pipelines = struct {
             assert(shader < self.custom_count);
             return self.custom_states[shader];
         }
-        // A texture draw's shader byte names its slot; one pipeline serves every slot.
         if (pipeline == .texture) return self.texture_state;
         assert(shader == 0);
         assert(index < pipeline_count);

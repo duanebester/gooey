@@ -34,8 +34,6 @@ pub const Drag = core.Drag;
 pub const Theme = core.Theme;
 pub const Painter = core.Painter;
 pub const TextureSlot = core.TextureSlot;
-/// Video players: `Video`, its `Event` and `Status`, and `Seek`. Open one with
-/// `effects.openVideo` in a window whose `ResourceLimits.media` reserves players.
 pub const media = struct {
     pub const Video = core.media.Video;
     pub const Event = core.media.Event;
