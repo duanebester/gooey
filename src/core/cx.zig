@@ -342,6 +342,45 @@ pub const Cx = opaque {
 
     fn buildBox(self: *Cx, box: *const element.Box, children: anytype) void {
         const window = windowOf(self);
+        const depth_before = window.open_depth;
+        const index = openBox(window, box);
+        assert(window.open_depth == depth_before + 1);
+        self.renderChild(children);
+        // Children must leave the stack as they found it, so this pop closes this box.
+        assert(window.open_depth == depth_before + 1);
+        popOpen(window, index);
+    }
+
+    /// Opens a box whose children are only known at run time, such as a tree read from
+    /// data. Everything rendered until the matching `endBox` becomes its children. It
+    /// shares `ui.box`'s path, so layout, input, and accessibility behave the same. A
+    /// runtime tree walks with its own bounded stack, since recursion is forbidden.
+    pub fn beginBox(self: *Cx, box: *const element.Box) void {
+        const window = windowOf(self);
+        window.assertPhase(.build);
+        // The root is open for the whole build, so every runtime box has a parent.
+        assert(window.open_depth >= 1);
+        const depth_before = window.open_depth;
+        // `openBox` fails fast on `ResourceLimits.build.box_depth_max`, as `ui.box` does.
+        const index = openBox(window, box);
+        assert(window.open_depth == depth_before + 1);
+        assert(window.open_stack[window.open_depth - 1] == index);
+    }
+
+    /// Closes the box the last unmatched `beginBox` opened.
+    pub fn endBox(self: *Cx) void {
+        const window = windowOf(self);
+        window.assertPhase(.build);
+        // The root stays open: an `endBox` without its `beginBox` would close it.
+        assert(window.open_depth > 1);
+        const index = window.open_stack[window.open_depth - 1];
+        assert(index > 0);
+        assert(index < window.node_count);
+        assert(window.nodes[index].kind == .box);
+        popOpen(window, index);
+    }
+
+    fn openBox(window: *Window, box: *const element.Box) u32 {
         checkKeyed(window, box);
         const parent_index = window.open_stack[window.open_depth - 1];
         const box_id = resolveId(window, parent_index, box.key);
@@ -391,8 +430,7 @@ pub const Cx = opaque {
         }
         resolveAppearance(window, node, &box.style);
         pushOpen(window, index);
-        self.renderChild(children);
-        popOpen(window, index);
+        return index;
     }
 
     fn buildText(self: *Cx, content: []const u8, style: *const element.Text) void {
@@ -797,7 +835,11 @@ pub fn beginBuild(window: *Window) void {
 
 pub fn endBuild(window: *Window) void {
     window.assertPhase(.build);
-    assert(window.open_depth == 1);
+    if (window.open_depth != 1) {
+        std.debug.panic("build ended with {d} boxes open: a cx.beginBox has no cx.endBox", .{
+            window.open_depth - 1,
+        });
+    }
     popOpen(window, 0);
     assert(window.component_depth == 0);
     if (window.touch.fling.active()) {

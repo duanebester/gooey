@@ -8863,3 +8863,128 @@ test "trackpad momentum scrolls as the OS sends it and never starts a fling of i
     } });
     try testing.expect(!app.window.touch.fling.active());
 }
+
+const ParityState = struct {
+    clicks: u32 = 0,
+
+    pub fn click(self: *ParityState) void {
+        self.clicks += 1;
+    }
+};
+
+const parity_outer: ui.Box = .{ .style = .{ .padding = .all(12), .gap = 8 } };
+const parity_card: ui.Box = .{
+    .key = .{ .name = "card" },
+    .style = .{ .direction = .row, .padding = .all(6), .gap = 4 },
+    .a11y = .{ .role = .group, .label = "Card" },
+};
+
+fn parityButton(cx: *Cx) ui.Box {
+    return .{
+        .key = .{ .name = "go" },
+        .style = .{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 30 } },
+        .on_click = cx.on(ParityState.click, .{}),
+        .focusable = true,
+        .a11y = .{ .role = .button, .label = "Go" },
+    };
+}
+
+fn parityNestedRender(cx: *Cx) void {
+    cx.render(ui.box(parity_outer, .{
+        ui.text("Title", .{ .size = 16 }),
+        ui.box(parity_card, .{
+            ui.text("Left", .{}),
+            ui.box(parityButton(cx), .{ui.text("Go", .{})}),
+        }),
+    }));
+}
+
+fn parityRuntimeRender(cx: *Cx) void {
+    const button = parityButton(cx);
+    cx.beginBox(&parity_outer);
+    cx.render(ui.text("Title", .{ .size = 16 }));
+    cx.beginBox(&parity_card);
+    cx.render(ui.text("Left", .{}));
+    cx.beginBox(&button);
+    cx.render(ui.text("Go", .{}));
+    cx.endBox();
+    cx.endBox();
+    cx.endBox();
+}
+
+const parity_options: gooey.internals.app.Config(ParityState) = .{
+    .title = "Parity",
+    .width = 300,
+    .height = 200,
+    .limits = .small,
+};
+const ParityNestedApp = gooey.App(ParityState, parityNestedRender, parity_options);
+const ParityRuntimeApp = gooey.App(ParityState, parityRuntimeRender, parity_options);
+
+const parity_trace = trace_mod.Trace{
+    .name = "parity",
+    .width = 300,
+    .height = 200,
+    .scale_factor = 1,
+    .steps = &.{},
+};
+
+fn parityRecord(comptime App: type, out: *TextBuffer) !void {
+    const Driver = core_driver.CoreDriver(App);
+    const driver = try testing.allocator.create(Driver);
+    defer testing.allocator.destroy(driver);
+    try driver.initInPlace(testing.allocator, testing.io, &parity_trace);
+    defer driver.deinit();
+    driver.frame();
+    driver.writeRecord(out);
+}
+
+// Goal: a tree opened with cx.beginBox and closed with cx.endBox renders exactly like the
+// same tree written with nested ui.box. Method: build one tree with keys, a handler,
+// focus, and a11y both ways, then compare the full paint, hit, and a11y dumps byte for byte.
+test "beginBox and endBox render the same frame as nested ui.box" {
+    const storage = try testing.allocator.alloc(u8, 2 * 64 * 1024);
+    defer testing.allocator.free(storage);
+    var nested = TextBuffer.init(storage[0 .. 64 * 1024], "nested");
+    var runtime = TextBuffer.init(storage[64 * 1024 ..], "runtime");
+    try parityRecord(ParityNestedApp, &nested);
+    try parityRecord(ParityRuntimeApp, &runtime);
+    try testing.expect(std.mem.indexOf(u8, nested.slice(), "click") != null);
+    try testing.expect(std.mem.indexOf(u8, nested.slice(), "Card") != null);
+    try testing.expectEqualStrings(nested.slice(), runtime.slice());
+}
+
+const deep_runtime_box_count: u32 = DeepRuntimeApp.limits.build.box_depth_max - 1;
+
+fn deepRuntimeRender(cx: *Cx) void {
+    var depth: u32 = 0;
+    while (depth < deep_runtime_box_count) : (depth += 1) {
+        cx.beginBox(&.{ .key = .{ .index = depth }, .style = .{ .padding = .all(1) } });
+    }
+    while (depth > 0) : (depth -= 1) cx.endBox();
+}
+
+const DeepRuntimeApp = gooey.App(ParityState, deepRuntimeRender, .{
+    .title = "Deep runtime boxes",
+    .width = 300,
+    .height = 200,
+    .limits = .small,
+});
+
+// Goal: beginBox fills the open stack exactly. Method: the root takes one slot, so open
+// box_depth_max - 1 keyed boxes in a chain and find the deepest one in the hit records by
+// the ID its key chain gives. One more box panics; the core-begin-box-depth check covers it.
+test "beginBox opens boxes up to the last slot of box_depth_max" {
+    const app = try testing.allocator.create(DeepRuntimeApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    app.tick(0);
+    var deepest = internals.records.ElementId.root;
+    for (0..deep_runtime_box_count) |depth| deepest = deepest.child(.{ .index = depth });
+    const frame = app.window.rendered();
+    var found = false;
+    for (frame.hits[0..frame.hit_count]) |*record| found = found or record.id == deepest;
+    try testing.expect(found);
+    try testing.expectEqual(@as(u32, 0), app.window.open_depth);
+}
