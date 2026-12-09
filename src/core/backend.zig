@@ -149,7 +149,8 @@ pub fn checkCapabilities(capabilities: Capabilities, frame: *const PackedFrame) 
     }
     if (frame.texture_count > 0 and !capabilities.textures) {
         std.debug.panic("Packed frame {d} draws {d} texture slots, but its renderer " ++
-            "reports Capabilities.textures = false. Texture slots draw on Metal only.", .{
+            "reports Capabilities.textures = false. Texture slots draw on Metal and " ++
+            "WebGPU only.", .{
             frame.frame_number,
             frame.texture_count,
         });

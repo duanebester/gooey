@@ -146,6 +146,21 @@ pub extern "env" fn writeAtlasRegion(
 
 pub extern "env" fn createSampler() u32;
 
+pub extern "env" fn createTextureLayout(packed_layout: u32) u32;
+pub extern "env" fn createVideoTexture(width: u32, height: u32) u32;
+pub extern "env" fn createTextureBindGroup(layout: u32, draws: u32, frame: u32, texture: u32) u32;
+
+pub extern "env" fn videoCreatePlayers(count: u32) void;
+pub extern "env" fn videoOpen(player: u32, path_ptr: [*]const u8, path_len: u32) bool;
+pub extern "env" fn videoCommand(player: u32, kind: u32, value: f64) void;
+pub extern "env" fn videoClose(player: u32) void;
+pub extern "env" fn videoCopyFrame(
+    player: u32,
+    texture: u32,
+    out_width: *u32,
+    out_height: *u32,
+) bool;
+
 pub extern "env" fn clipboardWriteText(ptr: [*]const u8, len: u32) void;
 
 pub extern "env" fn isApplePlatform() bool;

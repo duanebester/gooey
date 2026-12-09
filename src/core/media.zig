@@ -154,7 +154,7 @@ pub const Players = struct {
         assert(path.len > 0);
         assert(on_status.target.isRoot());
         const service = self.service orelse std.debug.panic("effects.openVideo: this " ++
-            "platform has no video service (macOS and iOS only).", .{});
+            "platform has no video service (macOS, iOS, and web only).", .{});
         const index = self.freePlayer() orelse return error.VideoPlayersExhausted;
         const player = &self.players[index];
         player.texture = self.textures.claim();
