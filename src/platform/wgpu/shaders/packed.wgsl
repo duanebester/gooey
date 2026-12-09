@@ -526,3 +526,82 @@ fn point_fragment(in: MeshOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(in.color.rgb * result, result);
 }
+
+struct TextureDraw {
+    bounds: vec4<f32>,
+    uv: vec4<f32>,
+    corners: vec4<f32>,
+    opacity: f32,
+    slot: u32,
+    quarter_turns: u32,
+    pad: f32,
+}
+
+struct TextureFrame {
+    uv_scale: vec4<f32>,
+}
+
+@group(1) @binding(0) var<storage, read> texture_draws: array<TextureDraw>;
+@group(1) @binding(1) var<uniform> texture_frame: TextureFrame;
+@group(1) @binding(2) var slot_texture: texture_2d<f32>;
+
+struct TextureOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) tex_coord: vec2<f32>,
+    @location(1) local_pos: vec2<f32>,
+    @location(2) size: vec2<f32>,
+    @location(3) corner_radii: vec4<f32>,
+    @location(4) opacity: f32,
+}
+
+@vertex
+fn texture_vertex(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) instance: u32,
+) -> TextureOut {
+    let unit = unit_vertex(vertex);
+    let d = texture_draws[instance];
+    let origin = d.bounds.xy;
+    let size = d.bounds.zw;
+    let fringe = select(0.0, 1.0, size.x > 0.0 && size.y > 0.0);
+    let local = unit * (size + 2.0 * fringe) - fringe;
+    let t = local / max(size, vec2<f32>(1e-6));
+    var uv = vec2<f32>(mix(d.uv.x, d.uv.z, t.x), mix(d.uv.y, d.uv.w, t.y));
+    let turns = d.quarter_turns & 3u;
+    if (turns == 1u) {
+        uv = vec2<f32>(uv.y, 1.0 - uv.x);
+    }
+    if (turns == 2u) {
+        uv = 1.0 - uv;
+    }
+    if (turns == 3u) {
+        uv = vec2<f32>(1.0 - uv.y, uv.x);
+    }
+    var out: TextureOut;
+    out.position = to_clip_space(origin + local);
+    out.tex_coord = uv * texture_frame.uv_scale.xy;
+    out.local_pos = local;
+    out.size = size;
+    out.corner_radii = d.corners;
+    out.opacity = d.opacity;
+    return out;
+}
+
+@fragment
+fn texture_fragment(in: TextureOut) -> @location(0) vec4<f32> {
+    let coverage = rect_coverage(in.local_pos, in.size, pixel_extent(in.local_pos));
+    let limit = texture_frame.uv_scale.xy - texture_frame.uv_scale.zw;
+    var color = textureSample(slot_texture, atlas_sampler, min(in.tex_coord, limit));
+    var corner_alpha = 1.0;
+    let radii = in.corner_radii;
+    if (max(max(radii.x, radii.y), max(radii.z, radii.w)) > 0.0) {
+        let half_size = in.size * 0.5;
+        let dist = image_rounded_rect_sdf(in.local_pos - half_size, half_size, radii);
+        corner_alpha = 1.0 - smoothstep(-0.5, 0.5, dist);
+    }
+    color.a *= corner_alpha * in.opacity * coverage;
+    if (color.a < 0.001) {
+        discard;
+    }
+    return color;
+}

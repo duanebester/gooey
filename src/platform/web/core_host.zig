@@ -5,6 +5,7 @@ const io_mod = @import("io.zig");
 const platform_mod = @import("platform.zig");
 const window_mod = @import("window.zig");
 const renderer_mod = @import("renderer.zig");
+const video_mod = @import("video.zig");
 const key_events = @import("key_events.zig");
 const mouse_events = @import("mouse_events.zig");
 const scroll_events = @import("scroll_events.zig");
@@ -61,7 +62,26 @@ pub fn Exports(comptime App: type) type {
             const active = host.?;
             const now_ns = active.beginFrame(timestamp_ms);
             self.tick(now_ns);
+            active.presentTextures();
             active.endFrame();
+        }
+
+        fn videoReport(
+            index: u32,
+            status: u32,
+            position_s: f64,
+            duration_s: f64,
+            width: u32,
+            height: u32,
+        ) callconv(.c) void {
+            const active = host orelse return;
+            active.video.report(index, &.{
+                .status = status,
+                .position_s = position_s,
+                .duration_s = duration_s,
+                .width = width,
+                .height = height,
+            });
         }
 
         fn resize(width: u32, height: u32) callconv(.c) void {
@@ -73,6 +93,7 @@ pub fn Exports(comptime App: type) type {
             @export(&init, .{ .name = "init" });
             @export(&frame, .{ .name = "frame" });
             @export(&resize, .{ .name = "resize" });
+            @export(&videoReport, .{ .name = "videoReport" });
         }
     };
 }
@@ -81,6 +102,7 @@ pub const Host = struct {
     platform: WebPlatform,
     window: *WebWindow,
     renderer: *WebRenderer,
+    video: video_mod.Players,
     core: *core_window.Window,
     query: core_router.Query,
     now_ns: u64,
@@ -92,6 +114,9 @@ pub const Host = struct {
     downscaled: bool,
     ime_rect: ?records.Rect,
     cursor: core_element.CursorShape,
+    last_clear: ?records.Color,
+    drew: bool,
+    updated_mask: u16,
 
     pub const Options = struct {
         title: []const u8,
@@ -124,9 +149,13 @@ pub const Host = struct {
             .size_px = self.viewport.size_px,
             .scale_factor = self.viewport.scale_factor,
         }, &render_limits);
+        self.video.init(options.limits.media.video_player_count_max);
         self.now_ns = 0;
         self.ime_rect = null;
         self.cursor = .default;
+        self.last_clear = null;
+        self.drew = false;
+        self.updated_mask = 0;
         assert(self.scale_factor > 0);
         assert(std.meta.eql(self.renderer.size_px, self.viewport.size_px));
     }
@@ -147,6 +176,8 @@ pub const Host = struct {
         });
         core.presenter = .{ .context = self, .draw = draw };
         core.bindScreenReader(null, null);
+        assert(core.media.count_max == self.video.count);
+        core.media.service = self.video.service();
         core_window.useKeymapConvention(core, if (imports.isApplePlatform()) .mac else .pc);
         core.clipboard.service = .{
             .context = self,
@@ -181,6 +212,30 @@ pub const Host = struct {
         assert(self.cursor == self.core.cursor);
         if (self.core.quit_requested) self.platform.quit();
         if (self.platform.isRunning()) imports.requestAnimationFrame();
+    }
+
+    pub fn presentTextures(self: *Host) void {
+        assert(self.core.phase == .idle);
+        const slots = &self.core.texture_slots;
+        const drew = self.drew;
+        self.drew = false;
+        if (!drew) {
+            self.updated_mask = 0;
+            const clear = self.last_clear orelse return;
+            const mask = self.core.packed_frame.texture_mask;
+            if (mask != 0 and slots.demanded()) {
+                self.updated_mask = self.renderer.pullTextures(slots, mask);
+                if (self.updated_mask != 0) {
+                    self.renderer.draw(&self.core.packed_frame, self.viewport, clear);
+                }
+            }
+        }
+        var index: u8 = 0;
+        while (index < slots.count_max) : (index += 1) {
+            const shown = self.updated_mask & (@as(u16, 1) << @intCast(index)) != 0;
+            _ = slots.tickOnce(index, shown);
+        }
+        assert(!self.drew);
     }
 
     fn queueResize(self: *Host) void {
@@ -300,7 +355,14 @@ fn draw(
     const uploads = host.core.resources.atlas_uploads;
     backend.uploadPendingAtlases(renderer, uploads, host.core.atlas_consumer_key);
     backend.checkCapabilities(renderer.capabilities(), packed_frame);
+    host.updated_mask = 0;
+    if (packed_frame.texture_mask != 0) {
+        const slots = &host.core.texture_slots;
+        host.updated_mask = renderer.pullTextures(slots, packed_frame.texture_mask);
+    }
     renderer.draw(packed_frame, host.viewport, clear);
+    host.last_clear = clear;
+    host.drew = true;
 }
 
 fn clipboardRead(_: *anyopaque, out: []u8) u32 {

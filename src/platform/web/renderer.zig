@@ -3,6 +3,8 @@ const imports = @import("imports.zig");
 const backend = @import("../../core/backend.zig");
 const packed_mod = @import("../../core/packed_frame.zig");
 const limits_mod = @import("../../core/limits.zig");
+const texture_slots = @import("../../core/texture_slots.zig");
+const video = @import("video.zig");
 const mesh_edges = @import("../mesh_edges.zig");
 const scissor = @import("../scissor.zig");
 
@@ -12,7 +14,7 @@ const PackedFrame = packed_mod.PackedFrame;
 const Pipeline = packed_mod.Pipeline;
 const BuiltinPipeline = packed_mod.BuiltinPipeline;
 
-const pipeline_count: u32 = packed_mod.builtin_pipeline_count;
+const pipeline_count: u32 = @typeInfo(Pipeline).@"enum".field_names.len;
 
 const FrameBuffer = enum(u8) { quads, sprites, meshes, mesh_points, edge_modes, viewport };
 
@@ -32,6 +34,19 @@ const Viewport = extern struct {
     width: f32,
     height: f32,
     _pad: [2]f32 = .{ 0, 0 },
+};
+
+const TextureFrame = extern struct {
+    uv_scale: [4]f32,
+};
+
+const SlotTexture = struct {
+    texture: u32,
+    frame: u32,
+    bind_group: u32,
+    publish_count: u32,
+    width: u32,
+    height: u32,
 };
 
 const shader_source = @embedFile("packed_wgsl");
@@ -64,6 +79,12 @@ const entry_points = std.EnumArray(BuiltinPipeline, EntryPoints).init(.{
     },
 });
 
+const texture_entry_points: EntryPoints = .{
+    .vertex = "texture_vertex",
+    .fragment = "texture_fragment",
+    .premultiplied = false,
+};
+
 comptime {
     assert(@sizeOf(packed_mod.Quad) == 96);
     assert(@offsetOf(packed_mod.Quad, "offset") == 80);
@@ -73,6 +94,9 @@ comptime {
     assert(@offsetOf(packed_mod.Mesh, "edge_first") == 28);
     assert(@sizeOf(packed_mod.MeshPoint) == 8);
     assert(@sizeOf(Viewport) == 16);
+    assert(@sizeOf(TextureFrame) == 16);
+    assert(@sizeOf(packed_mod.TextureDraw) == 64);
+    assert(@offsetOf(packed_mod.TextureDraw, "quarter_turns") == 56);
     assert(mesh_edges.triangle_draw_vertex_count == 21);
 }
 
@@ -83,6 +107,10 @@ pub const WebRenderer = struct {
     capacity: [frame_buffer_count]u32,
     atlases: [atlas_count]u32,
     atlas_sizes: [atlas_count]u32,
+    texture_draws: u32,
+    texture_draw_count_max: u32,
+    slots: [limits_mod.MAX_TEXTURE_SLOTS]SlotTexture,
+    slot_count: u8,
     size_px: backend.SizePx,
     limits: backend.RenderLimits,
     frame_number: u64,
@@ -108,10 +136,10 @@ pub const WebRenderer = struct {
             render_limits.atlas.svg_size,
             render_limits.atlas.image_size,
         };
-        try checkDevice(&self.capacity, &self.atlas_sizes, &render_limits.window);
+        try checkDevice(&self.capacity, &self.atlas_sizes, render_limits);
         const layout = imports.createPackedLayout();
         assert(layout != 0);
-        self.initPipelines(layout);
+        const module = self.initPipelines(layout);
         self.initBuffers();
         self.initAtlases();
         const sampler = imports.createSampler();
@@ -126,6 +154,7 @@ pub const WebRenderer = struct {
         );
         assert(self.bind_group != 0);
         self.limits = render_limits.*;
+        self.initTextures(layout, module);
         self.frame_number = 0;
         self.frame_skip_logged = false;
         self.size_px = .{ .width = 0, .height = 0 };
@@ -133,24 +162,58 @@ pub const WebRenderer = struct {
         assert(std.meta.eql(self.size_px, surface.size_px));
     }
 
-    fn initPipelines(self: *Self, layout: u32) void {
+    fn initPipelines(self: *Self, layout: u32) u32 {
         assert(layout != 0);
         const module = imports.createShaderModule(shader_source.ptr, shader_source.len);
         assert(module != 0);
+        self.pipelines = @splat(0);
         for (std.enums.values(BuiltinPipeline)) |builtin_pipeline| {
-            const entry = entry_points.get(builtin_pipeline);
             const pipeline: Pipeline = @fromBackingInt(@backingInt(builtin_pipeline));
-            const handle = imports.createPackedPipeline(
-                layout,
-                module,
-                entry.vertex.ptr,
-                @intCast(entry.vertex.len),
-                entry.fragment.ptr,
-                @intCast(entry.fragment.len),
-                entry.premultiplied,
+            const entry = entry_points.get(builtin_pipeline);
+            self.pipelines[@backingInt(pipeline)] = createPipeline(layout, module, &entry);
+        }
+        assert(self.pipelines[@backingInt(Pipeline.texture)] == 0);
+        return module;
+    }
+
+    fn initTextures(self: *Self, layout: u32, module: u32) void {
+        const textures = &self.limits.textures;
+        assert(textures.check() == null);
+        assert(module != 0);
+        self.slot_count = @intCast(textures.slot_count_max);
+        self.slots = @splat(.{
+            .texture = 0,
+            .frame = 0,
+            .bind_group = 0,
+            .publish_count = 0,
+            .width = 0,
+            .height = 0,
+        });
+        self.texture_draw_count_max = textures.draw_count_frame_max;
+        self.texture_draws = 0;
+        if (self.slot_count == 0) return;
+        const texture_layout = imports.createTextureLayout(layout);
+        assert(texture_layout != 0);
+        const texture_pipeline = createPipeline(texture_layout, module, &texture_entry_points);
+        self.pipelines[@backingInt(Pipeline.texture)] = texture_pipeline;
+        const draw_bytes = @sizeOf(packed_mod.TextureDraw);
+        const draws_bytes = @as(u64, textures.draw_count_frame_max) * draw_bytes;
+        const draws_usage = usage_storage | usage_copy_dst;
+        self.texture_draws = imports.createBuffer(@intCast(draws_bytes), draws_usage);
+        assert(self.texture_draws != 0);
+        for (self.slots[0..self.slot_count]) |*slot| {
+            const width = textures.frame_width_max;
+            slot.texture = imports.createVideoTexture(width, textures.frame_height_max);
+            const frame_usage = usage_uniform | usage_copy_dst;
+            slot.frame = imports.createBuffer(@sizeOf(TextureFrame), frame_usage);
+            slot.bind_group = imports.createTextureBindGroup(
+                texture_layout,
+                self.texture_draws,
+                slot.frame,
+                slot.texture,
             );
-            assert(handle != 0);
-            self.pipelines[@backingInt(pipeline)] = handle;
+            assert(slot.texture != 0);
+            assert(slot.bind_group != 0);
         }
     }
 
@@ -188,7 +251,7 @@ pub const WebRenderer = struct {
     pub fn capabilities(self: *const Self) backend.Capabilities {
         assert(self.bind_group != 0);
         assert(self.pipelines[@backingInt(Pipeline.triangles)] != 0);
-        return .{ .meshes = true, .custom_shaders = false, .textures = false };
+        return .{ .meshes = true, .custom_shaders = false, .textures = true };
     }
 
     pub fn resize(self: *Self, size_px: backend.SizePx) void {
@@ -236,6 +299,56 @@ pub const WebRenderer = struct {
         );
     }
 
+    pub fn pullTextures(self: *Self, slots: *texture_slots.TextureSlots, mask: u16) u16 {
+        assert(slots.count_max == self.slot_count);
+        assert(mask >> @intCast(self.slot_count) == 0);
+        slots.beginPull();
+        defer slots.endPull();
+        var updated: u16 = 0;
+        var index: u8 = 0;
+        while (index < self.slot_count) : (index += 1) {
+            const bit = @as(u16, 1) << @intCast(index);
+            if (mask & bit == 0) continue;
+            const handoff = slots.handoffAt(index);
+            if (handoff == texture_slots.handoff_none) continue;
+            const slot = &self.slots[index];
+            const publish_count = slots.publishCountAt(index);
+            if (slot.publish_count != publish_count) {
+                slot.publish_count = publish_count;
+                slot.width = 0;
+                slot.height = 0;
+            }
+            if (self.copyFrame(slot, video.playerOf(handoff))) updated |= bit;
+        }
+        assert(updated & ~mask == 0);
+        return updated;
+    }
+
+    fn copyFrame(self: *const Self, slot: *SlotTexture, player: u32) bool {
+        assert(slot.texture != 0);
+        var width: u32 = 0;
+        var height: u32 = 0;
+        if (!imports.videoCopyFrame(player, slot.texture, &width, &height)) return false;
+        const textures = &self.limits.textures;
+        assert(width > 0);
+        assert(width <= textures.frame_width_max);
+        assert(height > 0);
+        assert(height <= textures.frame_height_max);
+        if (width == slot.width and height == slot.height) return true;
+        const width_max: f32 = @floatFromInt(textures.frame_width_max);
+        const height_max: f32 = @floatFromInt(textures.frame_height_max);
+        const frame: TextureFrame = .{ .uv_scale = .{
+            @as(f32, @floatFromInt(width)) / width_max,
+            @as(f32, @floatFromInt(height)) / height_max,
+            0.5 / width_max,
+            0.5 / height_max,
+        } };
+        imports.writeBuffer(slot.frame, 0, std.mem.asBytes(&frame).ptr, @sizeOf(TextureFrame));
+        slot.width = width;
+        slot.height = height;
+        return true;
+    }
+
     pub fn draw(
         self: *Self,
         frame: *const PackedFrame,
@@ -264,7 +377,7 @@ pub const WebRenderer = struct {
             return;
         }
         imports.setBindGroup(0, self.bind_group);
-        recordDraws(&self.pipelines, frame, .{
+        recordDraws(&self.pipelines, self.slots[0..self.slot_count], frame, .{
             .size_px = size_px,
             .scale_x = @as(f32, @floatFromInt(size_px.width)) / logical.width,
             .scale_y = @as(f32, @floatFromInt(size_px.height)) / logical.height,
@@ -296,6 +409,23 @@ pub const WebRenderer = struct {
             const handle = self.buffers[@backingInt(buffer)];
             imports.writeBuffer(handle, 0, source.ptr, @intCast(source.len));
         }
+        self.writeTextureDraws(frame);
+    }
+
+    fn writeTextureDraws(self: *const Self, frame: *const PackedFrame) void {
+        const draws = frame.textureList();
+        if (draws.len == 0) return;
+        assert(self.texture_draws != 0);
+        if (draws.len > self.texture_draw_count_max) {
+            std.debug.panic("WebGPU texture draws cannot hold frame {d}: capacity {d}, {d} " ++
+                "requested. Raise ResourceLimits.textures.draw_count_frame_max.", .{
+                frame.frame_number,
+                self.texture_draw_count_max,
+                draws.len,
+            });
+        }
+        const bytes = std.mem.sliceAsBytes(draws);
+        imports.writeBuffer(self.texture_draws, 0, bytes.ptr, @intCast(bytes.len));
     }
 };
 
@@ -307,6 +437,7 @@ const Target = struct {
 
 fn recordDraws(
     pipelines: *const [pipeline_count]u32,
+    slots: []const SlotTexture,
     frame: *const PackedFrame,
     target: Target,
 ) void {
@@ -314,9 +445,14 @@ fn recordDraws(
     assert(target.scale_y > 0);
     var bound_pipeline: ?Pipeline = null;
     var bound_clip: ?u32 = null;
+    var bound_slot: ?u32 = null;
     for (frame.drawList()) |*packed_draw| {
         assert(packed_draw.count > 0);
         assert(packed_draw.clip < frame.clip_count);
+        if (packed_draw.pipeline == .texture) {
+            assert(packed_draw.shader < slots.len);
+            if (slots[packed_draw.shader].width == 0) continue;
+        }
         const clip = frame.clips[packed_draw.clip];
         assert(clip[2] > 0);
         assert(clip[3] > 0);
@@ -338,9 +474,32 @@ fn recordDraws(
                 packed_draw.first,
             ),
             .mesh => recordMeshes(frame, packed_draw),
-            .custom, .texture => unreachable,
+            .texture => {
+                if (bound_slot != packed_draw.shader) {
+                    imports.setBindGroup(1, slots[packed_draw.shader].bind_group);
+                    bound_slot = packed_draw.shader;
+                }
+                imports.draw(instance_vertex_count, packed_draw.count, 0, packed_draw.first);
+            },
+            .custom => unreachable,
         }
     }
+}
+
+fn createPipeline(layout: u32, module: u32, entry: *const EntryPoints) u32 {
+    assert(layout != 0);
+    assert(module != 0);
+    const handle = imports.createPackedPipeline(
+        layout,
+        module,
+        entry.vertex.ptr,
+        @intCast(entry.vertex.len),
+        entry.fragment.ptr,
+        @intCast(entry.fragment.len),
+        entry.premultiplied,
+    );
+    assert(handle != 0);
+    return handle;
 }
 
 fn recordMeshes(frame: *const PackedFrame, packed_draw: *const packed_mod.Draw) void {
@@ -407,16 +566,21 @@ fn atlasBytesPerPixel(atlas: Atlas) u32 {
 fn checkDevice(
     capacity: *const [frame_buffer_count]u32,
     atlas_sizes: *const [atlas_count]u32,
-    window: *const limits_mod.WindowLimits,
+    render_limits: *const backend.RenderLimits,
 ) !void {
+    const window = &render_limits.window;
+    const textures = &render_limits.textures;
     const dimension_max = imports.deviceMaxTextureDimension2D();
     const binding_bytes_max = imports.deviceMaxStorageBufferBindingSize();
     assert(dimension_max > 0);
     assert(binding_bytes_max > 0);
     const framebuffer_side_max = @max(window.framebuffer_width_max, window.framebuffer_height_max);
-    const side_max = @max(framebuffer_side_max, std.mem.max(u32, atlas_sizes));
+    const frame_side_max = @max(textures.frame_width_max, textures.frame_height_max);
+    const atlas_side_max = @max(std.mem.max(u32, atlas_sizes), frame_side_max);
+    const side_max = @max(framebuffer_side_max, atlas_side_max);
     if (side_max > dimension_max) {
-        imports.err("WebGPU: a {d} px texture side (ResourceLimits.window or .atlas) is past " ++
+        imports.err("WebGPU: a {d} px texture side (ResourceLimits.window, .atlas, or " ++
+            ".textures) is past " ++
             "the device's maxTextureDimension2D of {d}", .{ side_max, dimension_max });
         return error.DeviceLimitExceeded;
     }

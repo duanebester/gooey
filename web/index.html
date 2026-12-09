@@ -895,6 +895,90 @@
         },
       };
 
+      const videoStatus = {
+        opening: 0,
+        ready: 1,
+        playing: 2,
+        paused: 3,
+        buffering: 4,
+        ended: 5,
+        failed: 6,
+      };
+      const videoCommand = { play: 0, pause: 1, seek: 2, seekExact: 3, volume: 4 };
+      const videoEvents = [
+        "loadedmetadata",
+        "loadeddata",
+        "durationchange",
+        "playing",
+        "pause",
+        "waiting",
+        "seeked",
+        "timeupdate",
+        "ended",
+        "error",
+      ];
+      const videoPlayers = [];
+
+      function videoStatusOf(player) {
+        const video = player.video;
+        if (video.error) return videoStatus.failed;
+        if (video.ended) return videoStatus.ended;
+        if (video.readyState < HTMLMediaElement.HAVE_METADATA) return videoStatus.opening;
+        if (!video.paused) {
+          if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return videoStatus.buffering;
+          return videoStatus.playing;
+        }
+        return player.played ? videoStatus.paused : videoStatus.ready;
+      }
+
+      function videoReport(index) {
+        const player = videoPlayers[index];
+        if (!player.open) return;
+        const video = player.video;
+        if (video.error && !player.errorLogged) {
+          player.errorLogged = true;
+          console.error(`[Gooey] video ${index}: ${video.error.message || video.error.code}`);
+        }
+        const duration = Number.isFinite(video.duration) ? video.duration : 0;
+        wasmInstance.exports.videoReport(
+          index,
+          videoStatusOf(player),
+          video.currentTime,
+          duration,
+          video.videoWidth,
+          video.videoHeight,
+        );
+      }
+
+      function videoWatchFrames(player) {
+        if (!("requestVideoFrameCallback" in player.video)) return;
+        player.frameCallback = player.video.requestVideoFrameCallback(() => {
+          player.fresh = true;
+          if (player.open) videoWatchFrames(player);
+        });
+      }
+
+      function createVideoPlayer(index) {
+        const video = document.createElement("video");
+        video.preload = "auto";
+        video.playsInline = true;
+        video.crossOrigin = "anonymous";
+        const player = {
+          video,
+          open: false,
+          played: false,
+          fresh: false,
+          errorLogged: false,
+          copyLogged: false,
+          frameCallback: 0,
+        };
+        for (const name of videoEvents) video.addEventListener(name, () => videoReport(index));
+        video.addEventListener("loadeddata", () => (player.fresh = true));
+        video.addEventListener("seeked", () => (player.fresh = true));
+        video.addEventListener("play", () => (player.played = true));
+        return player;
+      }
+
       const env = {
         consoleLog: (ptr, len) => console.log("[WASM]", getString(ptr, len)),
         consoleError: (ptr, len) =>
@@ -1288,6 +1372,120 @@
             { bytesPerRow: width * bytesPerPixel },
             { width, height },
           );
+        },
+
+        createTextureLayout: (packedLayoutHandle) => {
+          const packed = handles.layouts.get(packedLayoutHandle);
+          const vertex = GPUShaderStage.VERTEX;
+          const fragment = GPUShaderStage.FRAGMENT;
+          const bindGroupLayout = device.createBindGroupLayout({
+            entries: [
+              { binding: 0, visibility: vertex, buffer: { type: "read-only-storage" } },
+              { binding: 1, visibility: vertex | fragment, buffer: { type: "uniform" } },
+              { binding: 2, visibility: fragment, texture: { sampleType: "float" } },
+            ],
+          });
+          const pipelineLayout = device.createPipelineLayout({
+            bindGroupLayouts: [packed.bindGroupLayout, bindGroupLayout],
+          });
+          return allocHandle(handles.layouts, { bindGroupLayout, pipelineLayout });
+        },
+
+        createVideoTexture: (width, height) => {
+          const texture = device.createTexture({
+            size: { width, height },
+            format: "rgba8unorm",
+            usage:
+              GPUTextureUsage.TEXTURE_BINDING |
+              GPUTextureUsage.COPY_DST |
+              GPUTextureUsage.RENDER_ATTACHMENT,
+          });
+          return allocHandle(handles.textures, texture);
+        },
+
+        createTextureBindGroup: (layoutHandle, drawsHandle, frameHandle, textureHandle) => {
+          const bindGroup = device.createBindGroup({
+            layout: handles.layouts.get(layoutHandle).bindGroupLayout,
+            entries: [
+              { binding: 0, resource: { buffer: handles.buffers.get(drawsHandle) } },
+              { binding: 1, resource: { buffer: handles.buffers.get(frameHandle) } },
+              { binding: 2, resource: handles.textures.get(textureHandle).createView() },
+            ],
+          });
+          return allocHandle(handles.bindGroups, bindGroup);
+        },
+
+        videoCreatePlayers: (count) => {
+          for (let index = 0; index < count; index++) {
+            videoPlayers.push(createVideoPlayer(index));
+          }
+        },
+
+        videoOpen: (index, pathPtr, pathLen) => {
+          const player = videoPlayers[index];
+          player.open = true;
+          player.played = false;
+          player.fresh = false;
+          player.errorLogged = false;
+          player.video.src = getString(pathPtr, pathLen);
+          player.video.load();
+          videoWatchFrames(player);
+          return true;
+        },
+
+        videoCommand: (index, kind, value) => {
+          const player = videoPlayers[index];
+          const video = player.video;
+          if (kind === videoCommand.play) {
+            video.play().catch((err) => {
+              console.warn(`[Gooey] video ${index}: play() was refused:`, err.message);
+              videoReport(index);
+            });
+          } else if (kind === videoCommand.pause) {
+            video.pause();
+          } else if (kind === videoCommand.seek && video.fastSeek) {
+            video.fastSeek(value);
+          } else if (kind === videoCommand.seek || kind === videoCommand.seekExact) {
+            video.currentTime = value;
+          } else if (kind === videoCommand.volume) {
+            video.volume = value;
+          }
+        },
+
+        videoClose: (index) => {
+          const player = videoPlayers[index];
+          player.open = false;
+          player.fresh = false;
+          if (player.frameCallback) player.video.cancelVideoFrameCallback(player.frameCallback);
+          player.frameCallback = 0;
+          player.video.pause();
+          player.video.removeAttribute("src");
+          player.video.load();
+        },
+
+        videoCopyFrame: (index, textureHandle, outWidth, outHeight) => {
+          const player = videoPlayers[index];
+          const video = player.video;
+          if (!player.open) return false;
+          if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return false;
+          const watched = "requestVideoFrameCallback" in video;
+          if (!player.fresh && (watched || video.paused)) return false;
+          const texture = handles.textures.get(textureHandle);
+          const width = video.videoWidth;
+          const height = video.videoHeight;
+          if (width === 0 || width > texture.width || height > texture.height) return false;
+          try {
+            queue.copyExternalImageToTexture({ source: video }, { texture }, { width, height });
+          } catch (err) {
+            if (!player.copyLogged) console.error(`[Gooey] video ${index}: copy failed:`, err);
+            player.copyLogged = true;
+            return false;
+          }
+          player.fresh = false;
+          const view = new DataView(wasmInstance.exports.memory.buffer);
+          view.setUint32(outWidth, width, true);
+          view.setUint32(outHeight, height, true);
+          return true;
         },
 
         createSampler: () => {
