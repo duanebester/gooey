@@ -56,7 +56,8 @@ pub const TextureDraw = extern struct {
     corners: [4]f32,
     opacity: f32,
     slot: u32,
-    _pad: [2]f32 = .{ 0, 0 },
+    quarter_turns: u32,
+    _pad: f32 = 0,
 };
 
 pub const EdgeModes = u32;
@@ -464,6 +465,7 @@ comptime {
     assert(@sizeOf(TextureDraw) == 64);
     assert(@offsetOf(TextureDraw, "opacity") == 48);
     assert(@offsetOf(TextureDraw, "slot") == 52);
+    assert(@offsetOf(TextureDraw, "quarter_turns") == 56);
     assert(limits_mod.MAX_TEXTURE_SLOTS <= @bitSizeOf(@FieldType(PackedFrame, "texture_mask")));
     assert(limits_mod.MAX_TEXTURE_SLOTS <= std.math.maxInt(@FieldType(Draw, "shader")) + 1);
     assert(limits_mod.MAX_SHADERS <= std.math.maxInt(@FieldType(Draw, "shader")) + 1);

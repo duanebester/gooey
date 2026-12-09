@@ -42,6 +42,7 @@ comptime {
     assert(@sizeOf(ShadeFrame) == 16);
     assert(@sizeOf(packed_frame.TextureDraw) == 64);
     assert(@offsetOf(packed_frame.TextureDraw, "opacity") == 48);
+    assert(@offsetOf(packed_frame.TextureDraw, "quarter_turns") == 56);
     assert(@sizeOf(texture_color.Conversion) == 64);
     assert(@offsetOf(texture_color.Conversion, "kind") == 48);
     assert(texture_color.Conversion.kind_rgb == 0);
@@ -475,8 +476,8 @@ const texture_slot =
     \\    float4 corners;
     \\    float opacity;
     \\    uint slot;
+    \\    uint quarter_turns;
     \\    float _pad0;
-    \\    float _pad1;
     \\};
     \\
     \\struct Conversion {
@@ -513,7 +514,12 @@ const texture_slot =
     \\    float2 t = local / max(size, float2(1e-6));
     \\    TextureOut out;
     \\    out.position = to_clip_space(pos, viewport);
-    \\    out.tex_coord = float2(mix(draw.uv.x, draw.uv.z, t.x), mix(draw.uv.y, draw.uv.w, t.y));
+    \\    float2 uv = float2(mix(draw.uv.x, draw.uv.z, t.x), mix(draw.uv.y, draw.uv.w, t.y));
+    \\    uint turns = draw.quarter_turns & 3u;
+    \\    if (turns == 1u) uv = float2(uv.y, 1.0 - uv.x);
+    \\    if (turns == 2u) uv = 1.0 - uv;
+    \\    if (turns == 3u) uv = float2(1.0 - uv.y, uv.x);
+    \\    out.tex_coord = uv;
     \\    out.screen_pos = pos;
     \\    out.origin = origin;
     \\    out.size = size;

@@ -2685,7 +2685,8 @@ test "only the 4K video profile opts into texture slots and players" {
     try std.testing.expectEqual(@as(u32, 1), profile.media.video_player_count_max);
     try std.testing.expectEqual(@as(u32, 4096), profile.textures.frame_width_max);
     try std.testing.expectEqual(@as(u32, 2160), profile.textures.frame_height_max);
-    try std.testing.expectEqual(@as(u64, 135 * 1024 * 1024), profile.textures.pinnedBytes(profile.frame.in_flight_count));
+    const pinned_bytes = profile.textures.pinnedBytes(profile.frame.in_flight_count);
+    try std.testing.expectEqual(@as(u64, 135 * 1024 * 1024), pinned_bytes);
 }
 
 test "texture slots and their draws, frame size, and formats are set together" {

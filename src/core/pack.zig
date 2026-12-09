@@ -234,6 +234,7 @@ const Packer = struct {
             .corners = .{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left },
             .opacity = texture.opacity,
             .slot = texture.slot,
+            .quarter_turns = texture.quarter_turns,
         };
         target.texture_mask |= @as(u16, 1) << @intCast(texture.slot);
         self.appendDraw(.texture, texture.slot, target.texture_count);
@@ -717,6 +718,7 @@ fn testTexture(x: f32, slot: u8, opacity: f32) records.Texture {
         .corners = .zero,
         .opacity = opacity,
         .slot = slot,
+        .quarter_turns = 0,
     };
 }
 

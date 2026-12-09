@@ -85,8 +85,8 @@ pub const Renderer = struct {
         assert(self.device.value != null);
         if (self.command_buffer != null) self.commitWithoutDrawing();
         assert(self.command_buffer == null);
-        self.planes.deinit();
         self.slots.deinit();
+        self.planes.deinit();
         self.atlas.deinit();
         self.pipelines.deinit();
         self.command_queue.release();

@@ -14,12 +14,19 @@ pub const Demand = enum(u8) {
     once,
 };
 
+pub const DemandState = packed struct(u32) {
+    demand: Demand,
+    once_serial: u24,
+};
+
 pub const once_tick_max: u32 = 240;
 
 pub const Handoff = usize;
 pub const handoff_none: Handoff = 0;
 
 pub const Error = error{TextureSlotsExhausted};
+
+const withdraw_spin_count_max: u32 = 1 << 30;
 
 pub const TextureSlots = struct {
     slots: [limits_mod.MAX_TEXTURE_SLOTS]Slot,
@@ -33,9 +40,13 @@ pub const TextureSlots = struct {
         generation: u8,
         content_width: u32,
         content_height: u32,
-        demand: std.atomic.Value(Demand),
+        quarter_turns: u2,
+        demand: std.atomic.Value(DemandState),
         handoff: std.atomic.Value(Handoff),
+        publish_count: std.atomic.Value(u32),
         once_ticks: u32,
+        once_serial_pulled: u24,
+        once_serial_ticked: u24,
     };
 
     pub fn init(self: *TextureSlots, limits: *const limits_mod.TextureLimits) void {
@@ -50,9 +61,13 @@ pub const TextureSlots = struct {
             slot.generation = 0;
             slot.content_width = 0;
             slot.content_height = 0;
-            slot.demand = .init(.idle);
+            slot.quarter_turns = 0;
+            slot.demand = .init(.{ .demand = .idle, .once_serial = 0 });
             slot.handoff = .init(handoff_none);
+            slot.publish_count = .init(0);
             slot.once_ticks = 0;
+            slot.once_serial_pulled = 0;
+            slot.once_serial_ticked = 0;
         }
         assert(self.claimedCount() == 0);
     }
@@ -68,10 +83,11 @@ pub const TextureSlots = struct {
         for (self.slots[0..self.count_max], 0..) |*slot, index| {
             if (slot.claimed) continue;
             assert(slot.handoff.load(.acquire) == handoff_none);
-            assert(slot.demand.load(.acquire) == .idle);
+            assert(slot.demand.load(.acquire).demand == .idle);
             slot.claimed = true;
             slot.content_width = 0;
             slot.content_height = 0;
+            slot.quarter_turns = 0;
             return .{ .index = @intCast(index), .generation = slot.generation };
         }
         assert(self.claimedCount() == self.count_max);
@@ -81,20 +97,35 @@ pub const TextureSlots = struct {
     pub fn release(self: *TextureSlots, texture: TextureSlot) void {
         const slot = self.slotOf(texture);
         assert(slot.handoff.load(.acquire) == handoff_none);
-        slot.demand.store(.idle, .release);
+        storeDemand(slot, .idle);
         slot.claimed = false;
         slot.generation +%= 1;
         slot.content_width = 0;
         slot.content_height = 0;
+        slot.quarter_turns = 0;
         assert(!slot.claimed);
     }
 
-    pub fn setContentSize(self: *TextureSlots, texture: TextureSlot, width: u32, height: u32) void {
-        assert(width <= self.width_max);
-        assert(height <= self.height_max);
+    pub fn setContentSize(
+        self: *TextureSlots,
+        texture: TextureSlot,
+        width: u32,
+        height: u32,
+        quarter_turns: u2,
+    ) void {
+        const odd = quarter_turns & 1 == 1;
+        assert((if (odd) height else width) <= self.width_max);
+        assert((if (odd) width else height) <= self.height_max);
         const slot = self.slotOf(texture);
         slot.content_width = width;
         slot.content_height = height;
+        slot.quarter_turns = quarter_turns;
+    }
+
+    pub fn quarterTurns(self: *TextureSlots, texture: TextureSlot) u2 {
+        const slot = self.slotOf(texture);
+        if (slot.quarter_turns != 0) assert(slot.content_width > 0);
+        return slot.quarter_turns;
     }
 
     pub fn contentSize(self: *TextureSlots, texture: TextureSlot) ?[2]u32 {
@@ -108,20 +139,33 @@ pub const TextureSlots = struct {
         assert(handoff != handoff_none);
         const slot = self.slotOf(texture);
         assert(slot.handoff.load(.acquire) == handoff_none);
-        slot.handoff.store(handoff, .release);
+        _ = slot.publish_count.fetchAdd(1, .monotonic);
+        slot.handoff.store(handoff, .seq_cst);
+        assert(slot.handoff.load(.monotonic) == handoff);
     }
 
     pub fn withdraw(self: *TextureSlots, texture: TextureSlot) void {
         const slot = self.slotOf(texture);
-        slot.demand.store(.idle, .release);
+        storeDemand(slot, .idle);
         slot.handoff.store(handoff_none, .seq_cst);
-        while (self.pulling.load(.seq_cst)) std.atomic.spinLoopHint();
+        var spin_count: u32 = 0;
+        while (self.pulling.load(.seq_cst)) : (spin_count += 1) {
+            if (spin_count == withdraw_spin_count_max) {
+                std.debug.panic("texture slot {d} withdraw waited {d} spins for the " ++
+                    "render thread's pull to end.", .{ texture.index, spin_count });
+            }
+            std.atomic.spinLoopHint();
+        }
         assert(slot.handoff.load(.acquire) == handoff_none);
     }
 
     pub fn beginPull(self: *TextureSlots) void {
         assert(!self.pulling.load(.monotonic));
         self.pulling.store(true, .seq_cst);
+        for (self.slots[0..self.count_max]) |*slot| {
+            slot.once_serial_pulled = slot.demand.load(.seq_cst).once_serial;
+        }
+        assert(self.pulling.load(.monotonic));
     }
 
     pub fn endPull(self: *TextureSlots) void {
@@ -132,39 +176,51 @@ pub const TextureSlots = struct {
     pub fn setDemand(self: *TextureSlots, texture: TextureSlot, demand: Demand) void {
         const slot = self.slotOf(texture);
         if (demand != .idle) assert(slot.handoff.load(.acquire) != handoff_none);
-        slot.demand.store(demand, .release);
+        storeDemand(slot, demand);
     }
 
     pub fn demanded(self: *const TextureSlots) bool {
         assert(self.count_max <= self.slots.len);
         for (self.slots[0..self.count_max]) |*slot| {
-            if (slot.demand.load(.acquire) != .idle) return true;
+            if (slot.demand.load(.acquire).demand != .idle) return true;
         }
         return false;
     }
 
     pub fn handoffAt(self: *const TextureSlots, index: u8) Handoff {
         assert(index < self.count_max);
-        return self.slots[index].handoff.load(.acquire);
+        return self.slots[index].handoff.load(.seq_cst);
+    }
+
+    pub fn publishCountAt(self: *const TextureSlots, index: u8) u32 {
+        assert(index < self.count_max);
+        return self.slots[index].publish_count.load(.monotonic);
     }
 
     pub fn demandAt(self: *const TextureSlots, index: u8) Demand {
         assert(index < self.count_max);
-        return self.slots[index].demand.load(.acquire);
+        return self.slots[index].demand.load(.acquire).demand;
     }
 
     pub fn tickOnce(self: *TextureSlots, index: u8, frame_shown: bool) bool {
         assert(index < self.count_max);
         const slot = &self.slots[index];
-        if (slot.demand.load(.acquire) != .once) {
+        const state = slot.demand.load(.acquire);
+        if (state.demand != .once) {
             slot.once_ticks = 0;
             return false;
         }
+        if (state.once_serial != slot.once_serial_ticked) {
+            slot.once_serial_ticked = state.once_serial;
+            slot.once_ticks = 0;
+        }
         slot.once_ticks += 1;
         assert(slot.once_ticks <= once_tick_max);
-        if (!frame_shown and slot.once_ticks < once_tick_max) return false;
+        const shown = frame_shown and state.once_serial == slot.once_serial_pulled;
+        if (!shown and slot.once_ticks < once_tick_max) return false;
         slot.once_ticks = 0;
-        return slot.demand.cmpxchgStrong(.once, .idle, .acq_rel, .acquire) == null;
+        const ended: DemandState = .{ .demand = .idle, .once_serial = state.once_serial };
+        return slot.demand.cmpxchgStrong(state, ended, .acq_rel, .acquire) == null;
     }
 
     pub fn check(self: *const TextureSlots, texture: TextureSlot) void {
@@ -179,6 +235,13 @@ pub const TextureSlots = struct {
                 slot.generation,
             });
         }
+    }
+
+    fn storeDemand(slot: *Slot, demand: Demand) void {
+        const previous = slot.demand.load(.acquire);
+        const serial = previous.once_serial +% @intFromBool(demand == .once);
+        slot.demand.store(.{ .demand = demand, .once_serial = serial }, .seq_cst);
+        assert(slot.demand.load(.monotonic).demand == demand);
     }
 
     fn slotOf(self: *TextureSlots, texture: TextureSlot) *Slot {
@@ -226,7 +289,7 @@ test "content size starts unknown and resets when the slot is released" {
     slots.init(&limits_mod.TextureLimits.video_1080p);
     const texture = slots.claim();
     try std.testing.expect(slots.contentSize(texture) == null);
-    slots.setContentSize(texture, 1920, 1080);
+    slots.setContentSize(texture, 1920, 1080, 0);
     try std.testing.expectEqual([2]u32{ 1920, 1080 }, slots.contentSize(texture).?);
     slots.release(texture);
     const next = slots.claim();
@@ -246,6 +309,8 @@ test "demand keeps the link running and a once demand ends after a frame or a ti
     slots.setDemand(first, .once);
     try std.testing.expect(slots.demanded());
     try std.testing.expect(!slots.tickOnce(first.index, false));
+    slots.beginPull();
+    slots.endPull();
     try std.testing.expect(slots.tickOnce(first.index, true));
     try std.testing.expectEqual(Demand.idle, slots.demandAt(first.index));
     try std.testing.expect(!slots.demanded());
@@ -262,4 +327,35 @@ test "demand keeps the link running and a once demand ends after a frame or a ti
     slots.withdraw(second);
     try std.testing.expectEqual(handoff_none, slots.handoffAt(second.index));
     try std.testing.expect(!slots.demanded());
+}
+
+test "a frame pulled before a newer once demand does not end it" {
+    var slots: TextureSlots = undefined;
+    slots.init(&limits_mod.TextureLimits.video_1080p);
+    const texture = slots.claim();
+    slots.publish(texture, 0x1000);
+    slots.setDemand(texture, .once);
+    slots.beginPull();
+    slots.endPull();
+    slots.setDemand(texture, .once);
+    try std.testing.expect(!slots.tickOnce(texture.index, true));
+    try std.testing.expectEqual(Demand.once, slots.demandAt(texture.index));
+    slots.beginPull();
+    slots.endPull();
+    try std.testing.expect(slots.tickOnce(texture.index, true));
+    try std.testing.expect(!slots.demanded());
+}
+
+test "each publish counts so a reused slot can drop the previous owner's frame" {
+    var slots: TextureSlots = undefined;
+    slots.init(&limits_mod.TextureLimits.video_1080p);
+    const first = slots.claim();
+    slots.publish(first, 0x1000);
+    const first_count = slots.publishCountAt(first.index);
+    slots.withdraw(first);
+    slots.release(first);
+    const second = slots.claim();
+    try std.testing.expectEqual(first.index, second.index);
+    slots.publish(second, 0x1000);
+    try std.testing.expect(slots.publishCountAt(second.index) != first_count);
 }

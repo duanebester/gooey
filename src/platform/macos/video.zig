@@ -10,6 +10,7 @@ const assert = std.debug.assert;
 
 pub const CMTime = extern struct { value: i64, timescale: i32, flags: u32, epoch: i64 };
 const CGSize = extern struct { width: f64, height: f64 };
+const CGAffineTransform = extern struct { a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64 };
 const CVPixelBufferRef = texture_planes.CVPixelBufferRef;
 
 extern "c" fn CMTimeGetSeconds(time: CMTime) f64;
@@ -18,6 +19,7 @@ extern "c" var kCVPixelBufferPixelFormatTypeKey: objc.c.id;
 extern "c" var kCVPixelBufferMetalCompatibilityKey: objc.c.id;
 extern "c" var AVPlayerItemDidPlayToEndTimeNotification: objc.c.id;
 extern "c" var AVAudioSessionCategoryPlayback: objc.c.id;
+extern "c" var AVMediaTypeVideo: objc.c.id;
 
 const time_zero: CMTime = .{ .value = 0, .timescale = 1, .flags = 1, .epoch = 0 };
 const time_infinity: CMTime = .{ .value = 0, .timescale = 0, .flags = 1 | 4, .epoch = 0 };
@@ -515,12 +517,40 @@ fn observeValue(
     }
     const duration_s = CMTimeGetSeconds(item.msgSend(CMTime, "duration", .{}));
     if (std.math.isFinite(duration_s)) report.setDuration(duration_s);
-    const size = item.msgSend(CGSize, "presentationSize", .{});
-    report.setSize(@intFromFloat(@max(size.width, 0)), @intFromFloat(@max(size.height, 0)));
+    reportSize(report, item);
     report.setPosition(CMTimeGetSeconds(player.player.msgSend(CMTime, "currentTime", .{})));
     const status = statusOf(player);
     report.setStatus(if (status == .paused) .ready else status);
     report.notify();
+}
+
+fn reportSize(report: *media.Report, item: objc.Object) void {
+    assert(item.value != null);
+    const asset = item.msgSend(objc.Object, "asset", .{});
+    const tracks = asset.msgSend(objc.Object, "tracksWithMediaType:", .{AVMediaTypeVideo});
+    const track = tracks.msgSend(objc.Object, "firstObject", .{});
+    if (track.value == null) {
+        const size = item.msgSend(CGSize, "presentationSize", .{});
+        report.setSize(dimensionOf(size.width), dimensionOf(size.height), 0);
+        return;
+    }
+    const size = track.msgSend(CGSize, "naturalSize", .{});
+    const transform = track.msgSend(CGAffineTransform, "preferredTransform", .{});
+    report.setSize(dimensionOf(size.width), dimensionOf(size.height), quarterTurnsOf(transform));
+}
+
+fn dimensionOf(points: f64) u32 {
+    if (!std.math.isFinite(points)) return 0;
+    const clamped = std.math.clamp(@abs(points), 0, @as(f64, std.math.maxInt(u16)));
+    assert(clamped >= 0);
+    return @intFromFloat(clamped);
+}
+
+fn quarterTurnsOf(transform: CGAffineTransform) u2 {
+    if (transform.b > 0.5) return 1;
+    if (transform.a < -0.5) return 2;
+    if (transform.b < -0.5) return 3;
+    return 0;
 }
 
 fn statusOf(player: *const Player) media.Status {

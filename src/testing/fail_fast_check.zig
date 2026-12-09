@@ -77,6 +77,11 @@ pub fn main(init: std.process.Init) !void {
 
     const mode = std.meta.stringToEnum(Mode, std.mem.span(args[1])) orelse
         return error.UnknownMode;
+    runMode(init, mode);
+    std.debug.print("unreachable: {s} did not panic\n", .{@tagName(mode)});
+}
+
+fn runMode(init: std.process.Init, mode: Mode) void {
     switch (mode) {
         .@"font-variant" => fontVariant(init.gpa, init.io),
         .@"atlas-item" => atlasItem(init.gpa, init.io),
@@ -144,7 +149,6 @@ pub fn main(init: std.process.Init) !void {
         .@"chart-categories" => chartCategories(),
         .@"chart-slices" => chartSlices(),
     }
-    std.debug.print("unreachable: {s} did not panic\n", .{@tagName(mode)});
 }
 
 fn fontVariant(gpa: std.mem.Allocator, io: std.Io) void {
@@ -1095,6 +1099,7 @@ fn corePackTextures(gpa: std.mem.Allocator, mode: enum { exhaust, capabilities }
             .corners = .zero,
             .opacity = 1,
             .slot = 0,
+            .quarter_turns = 0,
         } });
     }
     internals.pack.pack(frame, target);

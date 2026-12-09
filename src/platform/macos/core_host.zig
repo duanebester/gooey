@@ -251,7 +251,8 @@ pub const Pool = struct {
         assert(!host.core.frame_in_flight.load(.acquire));
         assert(self.open_count > 1);
         host.close_pending = false;
-        host.open.store(false, .release);
+        host.open.store(false, .seq_cst);
+        waitPresentEnded(host);
         self.open_count -= 1;
         host.window.hide();
         host.ime_owner = null;
@@ -293,6 +294,7 @@ pub const Host = struct {
     core: *core_window.Window,
     /// Shown and ticking; the render thread reads it, so it is atomic.
     open: std.atomic.Value(bool),
+    presenting: std.atomic.Value(bool),
     /// `effects.closeWindow` ran; the window hides once its frame in flight presents.
     close_pending: bool,
     io: std.Io,
@@ -326,6 +328,7 @@ pub const Host = struct {
         self.window = options.window;
         self.core = options.core;
         self.open = .init(options.index == 0);
+        self.presenting = .init(false);
         self.close_pending = false;
         self.io = options.io;
         self.start = std.Io.Timestamp.now(options.io, .awake);
@@ -636,8 +639,10 @@ fn serviceClose(context: *anyopaque) void {
 fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.c) void {
     const host: *Host = @ptrCast(@alignCast(metal_host.hostFromTarget(target) orelse return));
     if (host.stopping.load(.acquire)) return;
+    host.presenting.store(true, .seq_cst);
+    defer host.presenting.store(false, .seq_cst);
     // A hidden window has no frame in flight (finishClose waits for it) and draws nothing.
-    if (!host.open.load(.acquire)) return;
+    if (!host.open.load(.seq_cst)) return;
     host.render.noteLinkTick();
     const result = host.frame_presenter.tick(link);
     if (result.wake_main) host.scheduleTick();
@@ -646,9 +651,26 @@ fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.
 fn fallbackTick(context: ?*anyopaque) callconv(.c) void {
     const host: *Host = @ptrCast(@alignCast(context orelse return));
     if (host.stopping.load(.acquire)) return;
-    if (!host.open.load(.acquire)) return;
+    host.presenting.store(true, .seq_cst);
+    defer host.presenting.store(false, .seq_cst);
+    if (!host.open.load(.seq_cst)) return;
     const result = host.frame_presenter.tickFallback();
     if (result.wake_main) host.scheduleTick();
+}
+
+const present_wait_spin_count_max: u32 = 1 << 30;
+
+fn waitPresentEnded(host: *Host) void {
+    assert(!host.open.load(.seq_cst));
+    var spin_count: u32 = 0;
+    while (host.presenting.load(.seq_cst)) : (spin_count += 1) {
+        if (spin_count == present_wait_spin_count_max) {
+            std.debug.panic("window {d}: a render callback did not finish within {d} " ++
+                "spins of closing.", .{ host.index, present_wait_spin_count_max });
+        }
+        std.atomic.spinLoopHint();
+    }
+    assert(!host.presenting.load(.seq_cst));
 }
 
 fn wakeObserverClass() !objc.Class {

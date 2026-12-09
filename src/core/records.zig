@@ -97,6 +97,7 @@ pub const Texture = struct {
     corners: Corners,
     opacity: f32,
     slot: u8,
+    quarter_turns: u2,
 };
 
 pub const Quad = struct {

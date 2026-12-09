@@ -33,6 +33,7 @@ pub const Event = struct {
     duration_s: f64,
     width: u32,
     height: u32,
+    quarter_turns: u2,
 };
 
 pub const Seek = struct {
@@ -82,11 +83,11 @@ pub const Report = struct {
         self.duration_ms.store(millisecondsOf(duration_s), .release);
     }
 
-    pub fn setSize(self: *Report, width: u32, height: u32) void {
-        comptime assert(limits_mod.MAX_TEXTURE_FRAME_DIMENSION < (1 << 16));
-        const width_kept: u32 = @min(width, 0xffff);
-        const height_kept: u32 = @min(height, 0xffff);
-        self.size.store(width_kept << 16 | height_kept, .release);
+    pub fn setSize(self: *Report, width: u32, height: u32, quarter_turns: u2) void {
+        comptime assert(limits_mod.MAX_TEXTURE_FRAME_DIMENSION < size_dimension_max);
+        const width_kept: u32 = @min(width, size_dimension_max);
+        const height_kept: u32 = @min(height, size_dimension_max);
+        self.size.store(width_kept << 17 | height_kept << 2 | quarter_turns, .release);
     }
 
     pub fn notify(self: *Report) void {
@@ -99,6 +100,8 @@ pub const Report = struct {
 };
 
 pub const Error = error{VideoPlayersExhausted};
+
+const size_dimension_max: u32 = 0x7fff;
 
 pub const Players = struct {
     players: [limits_mod.MAX_VIDEO_PLAYERS]Player,
@@ -193,12 +196,15 @@ pub const Players = struct {
         if (self.service == null) return;
         for (self.players[0..self.count_max], 0..) |*player, index| {
             if (!player.open) continue;
-            if (!player.playing) continue;
-            self.pause(.{
-                .player = @intCast(index),
-                .generation = player.generation,
-                .texture = player.texture,
-            });
+            if (player.playing) {
+                self.pause(.{
+                    .player = @intCast(index),
+                    .generation = player.generation,
+                    .texture = player.texture,
+                });
+            } else {
+                self.setDemand(player, .idle);
+            }
         }
         assert(!self.textures.demanded());
     }
@@ -262,6 +268,10 @@ pub const Players = struct {
         assert(player.open);
         const report = &player.report;
         const size = report.size.load(.acquire);
+        const quarter_turns: u2 = @truncate(size);
+        const encoded_width = size >> 17;
+        const encoded_height = (size >> 2) & size_dimension_max;
+        const odd = quarter_turns & 1 == 1;
         return .{
             .video = .{
                 .player = index,
@@ -271,8 +281,9 @@ pub const Players = struct {
             .status = report.status.load(.acquire),
             .position_s = @as(f64, @floatFromInt(report.position_ms.load(.acquire))) / 1000,
             .duration_s = @as(f64, @floatFromInt(report.duration_ms.load(.acquire))) / 1000,
-            .width = size >> 16,
-            .height = size & 0xffff,
+            .width = if (odd) encoded_height else encoded_width,
+            .height = if (odd) encoded_width else encoded_height,
+            .quarter_turns = quarter_turns,
         };
     }
 
@@ -280,15 +291,18 @@ pub const Players = struct {
         assert(event.width > 0);
         if (event.height == 0) return event.status;
         const textures = self.textures;
-        if (event.width <= textures.width_max and event.height <= textures.height_max) {
-            self.textures.setContentSize(player.texture, event.width, event.height);
+        const odd = event.quarter_turns & 1 == 1;
+        const encoded_width = if (odd) event.height else event.width;
+        const encoded_height = if (odd) event.width else event.height;
+        if (encoded_width <= textures.width_max and encoded_height <= textures.height_max) {
+            textures.setContentSize(player.texture, event.width, event.height, event.quarter_turns);
             return event.status;
         }
         std.log.warn("video player {d}: frames are {d}x{d}, above ResourceLimits.textures " ++
             "frame_width_max x frame_height_max ({d}x{d}); the video fails.", .{
             event.video.player,
-            event.width,
-            event.height,
+            encoded_width,
+            encoded_height,
             textures.width_max,
             textures.height_max,
         });
@@ -463,7 +477,7 @@ test "player state drives texture demand and frame size admission" {
     const report = &window.players.players[video.player].report;
     try std.testing.expect(!window.textures.demanded());
     report.setStatus(.ready);
-    report.setSize(4096, 2160);
+    report.setSize(4096, 2160, 0);
     report.notify();
     _ = window.players.take(video.player).?;
     try std.testing.expectEqual(texture_slots_mod.Demand.once, window.textures.demandAt(0));
@@ -475,11 +489,15 @@ test "player state drives texture demand and frame size admission" {
     window.players.pauseAll();
     try std.testing.expect(window.fake.last.? == .pause);
     try std.testing.expect(!window.textures.demanded());
+    window.players.seek(video, .{ .position_s = 1, .exact = true });
+    try std.testing.expectEqual(texture_slots_mod.Demand.once, window.textures.demandAt(0));
+    window.players.pauseAll();
+    try std.testing.expect(!window.textures.demanded());
     for ([_][2]u32{ .{ 4097, 2160 }, .{ 4096, 2161 } }) |size| {
         window.players.seek(video, .{ .position_s = 2, .exact = true });
         try std.testing.expectEqual(texture_slots_mod.Demand.once, window.textures.demandAt(0));
         report.setStatus(.playing);
-        report.setSize(size[0], size[1]);
+        report.setSize(size[0], size[1], 0);
         report.notify();
         const delivery = window.players.take(video.player).?;
         try std.testing.expectEqual(Status.failed, delivery.event.status);
@@ -505,4 +523,20 @@ test "millisecondsOf clamps non-finite, negative, and huge positions" {
     try std.testing.expectEqual(@as(u32, 0), millisecondsOf(-1));
     try std.testing.expectEqual(@as(u32, 1_500), millisecondsOf(1.5));
     try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), millisecondsOf(1e12));
+}
+
+test "a rotated video is admitted by its encoded size and reports its display size" {
+    var window: TestWindow = undefined;
+    window.init(.{ .player_count = 1, .slot_count = 1 });
+    const video = window.players.open("portrait.mp4", test_handler);
+    const report = &window.players.players[video.player].report;
+    report.setStatus(.ready);
+    report.setSize(1920, 1080, 1);
+    report.notify();
+    const delivery = window.players.take(video.player).?;
+    try std.testing.expectEqual(Status.ready, delivery.event.status);
+    try std.testing.expectEqual(@as(u32, 1080), delivery.event.width);
+    try std.testing.expectEqual(@as(u32, 1920), delivery.event.height);
+    try std.testing.expectEqual([2]u32{ 1080, 1920 }, window.textures.contentSize(video.texture).?);
+    try std.testing.expectEqual(@as(u2, 1), window.textures.quarterTurns(video.texture));
 }

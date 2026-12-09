@@ -97,8 +97,10 @@ pub const TexturePlanes = struct {
     cache: ?CVMetalTextureCacheRef,
     limits: limits_mod.TextureLimits,
     current: [slot_count_max]Frame,
+    current_publish_count: [slot_count_max]u32,
     rows: [row_count][slot_count_max]Frame,
     refused_count: u32,
+    wrap_failed_count: u32,
 
     pub fn init(
         self: *TexturePlanes,
@@ -109,8 +111,10 @@ pub const TexturePlanes = struct {
         assert(device.value != null);
         self.limits = limits.*;
         self.current = @splat(.{});
+        self.current_publish_count = @splat(0);
         self.rows = @splat(@splat(.{}));
         self.refused_count = 0;
+        self.wrap_failed_count = 0;
         self.cache = null;
         if (limits.slot_count_max == 0) return;
         var cache: ?CVMetalTextureCacheRef = null;
@@ -152,6 +156,7 @@ pub const TexturePlanes = struct {
             if (mask & (@as(u16, 1) << @intCast(index)) == 0) continue;
             const handoff = slots.handoffAt(index);
             if (handoff == texture_slots.handoff_none) continue;
+            self.dropStale(index, slots.publishCountAt(index));
             const buffer = producer.copy_frame(producer.context, handoff, host_time_s) orelse
                 continue;
             if (self.replace(cache, index, buffer)) updated |= @as(u16, 1) << @intCast(index);
@@ -159,6 +164,14 @@ pub const TexturePlanes = struct {
         CVMetalTextureCacheFlush(cache, 0);
         assert(updated & ~mask == 0);
         return updated;
+    }
+
+    fn dropStale(self: *TexturePlanes, index: u8, publish_count: u32) void {
+        assert(index < self.limits.slot_count_max);
+        if (self.current_publish_count[index] == publish_count) return;
+        self.current[index].release();
+        self.current_publish_count[index] = publish_count;
+        assert(self.current[index].buffer == null);
     }
 
     fn replace(
@@ -187,12 +200,12 @@ pub const TexturePlanes = struct {
         assert(width > 0);
         assert(height > 0);
         if (format == format_bgra) {
-            frame.planes[0] = wrapPlane(cache, buffer, .bgra8unorm, 0) orelse return false;
+            frame.planes[0] = self.wrapPlane(cache, buffer, .bgra8unorm, 0) orelse return false;
             frame.conversion = .rgb;
             return true;
         }
-        frame.planes[0] = wrapPlane(cache, buffer, .r8unorm, 0) orelse return false;
-        frame.planes[1] = wrapPlane(cache, buffer, .rg8unorm, 1) orelse return false;
+        frame.planes[0] = self.wrapPlane(cache, buffer, .r8unorm, 0) orelse return false;
+        frame.planes[1] = self.wrapPlane(cache, buffer, .rg8unorm, 1) orelse return false;
         const range: texture_color.Range = if (format == format_nv12_full) .full else .video;
         frame.conversion = texture_color.ycbcr(matrixOf(buffer, @intCast(height)), range);
         return true;
@@ -250,42 +263,47 @@ pub const TexturePlanes = struct {
         assert(self.rows[row][index].buffer == frame.buffer);
         return true;
     }
-};
 
-fn wrapPlane(
-    cache: CVMetalTextureCacheRef,
-    buffer: CVPixelBufferRef,
-    format: mtl.MTLPixelFormat,
-    plane: usize,
-) ?CVMetalTextureRef {
-    assert(plane < plane_count_max);
-    const planar = format != .bgra8unorm;
-    var width = CVPixelBufferGetWidth(buffer);
-    var height = CVPixelBufferGetHeight(buffer);
-    if (planar) {
-        width = CVPixelBufferGetWidthOfPlane(buffer, plane);
-        height = CVPixelBufferGetHeightOfPlane(buffer, plane);
+    fn wrapPlane(
+        self: *TexturePlanes,
+        cache: CVMetalTextureCacheRef,
+        buffer: CVPixelBufferRef,
+        format: mtl.MTLPixelFormat,
+        plane: usize,
+    ) ?CVMetalTextureRef {
+        assert(plane < plane_count_max);
+        const planar = format != .bgra8unorm;
+        var width = CVPixelBufferGetWidth(buffer);
+        var height = CVPixelBufferGetHeight(buffer);
+        if (planar) {
+            width = CVPixelBufferGetWidthOfPlane(buffer, plane);
+            height = CVPixelBufferGetHeightOfPlane(buffer, plane);
+        }
+        assert(width > 0);
+        assert(height > 0);
+        var texture: ?CVMetalTextureRef = null;
+        const status = CVMetalTextureCacheCreateTextureFromImage(
+            null,
+            cache,
+            buffer,
+            null,
+            @backingInt(format),
+            width,
+            height,
+            plane,
+            &texture,
+        );
+        if (status != 0) {
+            if (self.wrap_failed_count == 0) {
+                std.log.err("CVMetalTextureCacheCreateTextureFromImage failed: {d}. Later " ++
+                    "failures are counted, not logged.", .{status});
+            }
+            self.wrap_failed_count +|= 1;
+            return null;
+        }
+        return texture.?;
     }
-    assert(width > 0);
-    assert(height > 0);
-    var texture: ?CVMetalTextureRef = null;
-    const status = CVMetalTextureCacheCreateTextureFromImage(
-        null,
-        cache,
-        buffer,
-        null,
-        @backingInt(format),
-        width,
-        height,
-        plane,
-        &texture,
-    );
-    if (status != 0) {
-        std.log.err("CVMetalTextureCacheCreateTextureFromImage failed: {d}", .{status});
-        return null;
-    }
-    return texture.?;
-}
+};
 
 fn matrixOf(buffer: CVPixelBufferRef, height: u32) texture_color.Matrix {
     assert(height > 0);

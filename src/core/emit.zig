@@ -1973,6 +1973,7 @@ fn emitTexture(window: *Window, slot: TextureSlot, bounds: Rect, options: Textur
         .corners = options.corners,
         .opacity = options.opacity,
         .slot = slot.index,
+        .quarter_turns = window.texture_slots.quarterTurns(slot),
     } });
 }
 
