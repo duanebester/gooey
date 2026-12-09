@@ -5,6 +5,8 @@ const records = @import("records.zig");
 const handler_mod = @import("handler.zig");
 const events = @import("events.zig");
 const images_mod = @import("images.zig");
+const texture_slots_mod = @import("texture_slots.zig");
+const media_mod = @import("media.zig");
 const jobs_mod = @import("jobs.zig");
 const retained_mod = @import("retained.zig");
 const text_engine = @import("text_engine.zig");
@@ -585,6 +587,8 @@ pub const Window = struct {
     clipboard_bytes: []u8,
     dialog_request_bytes: []u8,
     packed_frame: PackedFrame,
+    texture_slots: texture_slots_mod.TextureSlots,
+    media: media_mod.Players,
     text_scratch: []u8,
     text_scratch_allocator: std.heap.FixedBufferAllocator,
     presenter: ?Presenter,
@@ -752,6 +756,7 @@ pub const Window = struct {
     pub fn bindWake(self: *Window, service: ?images_mod.WakeService) void {
         self.images.bindWake(service);
         self.jobs.bindWake(service);
+        self.media.wake = service;
         if (service == null) assert(self.jobs.wake == null);
     }
 
@@ -1160,7 +1165,10 @@ fn initRenderTargets(self: *Window, limits: *const ResourceLimits) !void {
     try self.packed_frame.initInPlace(&.{
         .paint = reserved.paint,
         .paint_record_count_max = reserved.records.paint_record_count_frame_max,
+        .texture_draw_count_max = limits.textures.draw_count_frame_max,
     });
+    self.texture_slots.init(&limits.textures);
+    self.media.init(&limits.media, &self.texture_slots);
     assert(self.packed_frame.draw_count == 0);
     assert(self.packed_frame.clip_count == 1);
 }

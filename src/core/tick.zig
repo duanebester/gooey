@@ -175,8 +175,18 @@ fn applyFont(window: *Window) void {
     window.render_requested = true;
 }
 
+fn routeVideos(window: *Window, videos: u16) void {
+    assert(window.phase == .drain);
+    var index: u8 = 0;
+    while (index < window.media.count_max) : (index += 1) {
+        if (videos & (@as(u16, 1) << @intCast(index)) != 0) router.routeVideo(window, index);
+    }
+    assert(videos >> @intCast(window.media.count_max) == 0);
+}
+
 fn drain(window: *Window) bool {
     window.setPhase(.idle, .drain);
+    const videos = if (window.media.count_max > 0) window.media.pending_mask.load(.acquire) else 0;
     window.completions.drainInto(
         &window.queue,
         &window.images.landed,
@@ -191,6 +201,7 @@ fn drain(window: *Window) bool {
     window.job_inbox.count = 0;
     for (window.a11y_actions.constSlice()) |*request| router.routeA11yAction(window, request);
     window.a11y_actions.clear();
+    routeVideos(window, videos);
     window.clipboard.flush();
     window.store.freeRemoved();
     if (window.jobs.runQueued()) window.render_requested = true;

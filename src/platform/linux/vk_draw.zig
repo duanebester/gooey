@@ -104,7 +104,7 @@ pub fn recordDraws(target: *const Target, frame: *const PackedFrame) u32 {
                 draw_calls += 1;
             },
             .mesh => draw_calls += recordMeshes(target, frame, draw),
-            .custom => unreachable,
+            .custom, .texture => unreachable,
         }
     }
     return draw_calls;
@@ -143,7 +143,7 @@ fn recordMeshes(
             .point_instanced => {
                 vk.vkCmdDraw(target.command, instance_vertex_count, mesh.count, 0, 0);
             },
-            .quad, .glyph, .svg, .image, .custom => unreachable,
+            .quad, .glyph, .svg, .image, .custom, .texture => unreachable,
         }
     }
     return draw.count;

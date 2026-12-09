@@ -67,6 +67,7 @@ const apple_examples = [_]ExampleDefinition{
     .{ .name = "rich-text", .source = "src/examples/rich_text.zig" },
     .{ .name = "shaders", .source = "src/examples/shaders.zig" },
     .{ .name = "shader-button-hover", .source = "src/examples/shader_button_hover.zig" },
+    .{ .name = "video-player", .source = "src/examples/video_player.zig" },
 };
 
 pub fn build(b: *std.Build) void {
@@ -253,6 +254,9 @@ pub fn build(b: *std.Build) void {
         });
         const run_charts_tests = b.addRunArtifact(charts_tests);
 
+        const objc_tests = b.addTest(.{ .root_module = objc_mod });
+        const run_objc_tests = b.addRunArtifact(objc_tests);
+
         const test_step = b.step("test", "Run tests");
         test_step.dependOn(&run_mod_tests.step);
         test_step.dependOn(&run_components_tests.step);
@@ -260,6 +264,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_exe_tests.step);
         addGoldens(b, target, optimize, .{ .objc = objc_mod }, test_step);
         test_step.dependOn(&run_charts_tests.step);
+        test_step.dependOn(&run_objc_tests.step);
         test_step.dependOn(&run_compare_tests.step);
         test_step.dependOn(&run_bench_tests.step);
         test_step.dependOn(&run_trace_report_tests.step);
@@ -1347,6 +1352,12 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "64 in use, 1 requested, frame 1." },
     .{ .mode = "core-capabilities-meshes", .stderr = "Packed frame 1 holds 1 meshes, but " ++
         "its renderer reports Capabilities.meshes = false." },
+    .{ .mode = "core-texture-slots", .stderr = "texture pool 'slots' exhausted: " ++
+        "capacity 2, 2 in use, 1 requested. Raise ResourceLimits.textures.slot_count_max." },
+    .{ .mode = "core-pack-textures", .stderr = "Packed pool 'textures' exhausted: capacity 2 " ++
+        "(ResourceLimits.textures.draw_count_frame_max), 2 in use, 1 requested, frame 1." },
+    .{ .mode = "core-capabilities-textures", .stderr = "Packed frame 1 draws 1 texture " ++
+        "slots, but its renderer reports Capabilities.textures = false." },
     .{ .mode = "chart-points", .stderr = "chart series 'rev' full: capacity 4 points, " ++
         "1 requested. Raise the chart's point_count_max." },
     .{ .mode = "chart-categories", .stderr = "chart series 'sales' full: capacity 2 " ++
@@ -1775,6 +1786,9 @@ fn linkMacosFrameworks(mod: *std.Build.Module) void {
     mod.linkFramework("CoreFoundation", .{});
     mod.linkFramework("CoreText", .{});
     mod.linkFramework("CoreGraphics", .{});
+    mod.linkFramework("CoreVideo", .{});
+    mod.linkFramework("CoreMedia", .{});
+    mod.linkFramework("AVFoundation", .{});
     mod.link_libc = true;
 }
 

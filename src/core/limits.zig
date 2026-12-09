@@ -65,6 +65,16 @@ pub const MAX_IMAGE_ENTRIES: u32 = 4_096;
 
 pub const MAX_IMAGE_PATH_BYTES: u32 = 4_096;
 
+pub const MAX_TEXTURE_SLOTS: u32 = 16;
+
+pub const MAX_TEXTURE_DRAWS_PER_FRAME: u32 = 256;
+
+pub const MAX_TEXTURE_FRAME_DIMENSION: u32 = 8192;
+
+pub const MAX_TEXTURE_PINNED_BYTES: u64 = 1024 * 1024 * 1024;
+
+pub const MAX_VIDEO_PLAYERS: u32 = 8;
+
 pub const atlas_open_frame_count_max: u32 = 1;
 
 /// The most windows an app can open at once (`ResourceLimits.window.count_max`).
@@ -100,8 +110,12 @@ pub const ResourceLimits = struct {
     entities: EntityLimits,
     a11y: A11yLimits,
     menu: MenuLimits,
+    textures: TextureLimits = .none,
+    media: MediaLimits = .none,
 
-    pub const profile_names = rung_names ++ [_][]const u8{ "embedded", "iphone_standard" };
+    pub const profile_names = rung_names ++ [_][]const u8{
+        "embedded", "iphone_standard", "video_4k",
+    };
 
     pub const rung_names = [_][]const u8{ "nano", "small", "standard", "large", "ceiling" };
 
@@ -126,6 +140,13 @@ pub const ResourceLimits = struct {
     pub const iphone_standard: ResourceLimits = blk: {
         var value = standard;
         value.window = WindowLimits.iphone_standard;
+        break :blk value;
+    };
+
+    pub const video_4k: ResourceLimits = blk: {
+        var value = large;
+        value.textures = .video_4k;
+        value.media = .one_video;
         break :blk value;
     };
 
@@ -217,6 +238,9 @@ pub const ResourceLimits = struct {
         if (checkCeilings(EntityLimits, .entities, &self.entities)) |violation| return violation;
         if (checkCeilings(A11yLimits, .a11y, &self.a11y)) |violation| return violation;
         if (self.menu.check()) |violation| return violation;
+        if (self.textures.check()) |violation| return violation;
+        if (self.media.check()) |violation| return violation;
+        if (self.checkTextureRelationships()) |violation| return violation;
         return self.checkCoreRelationships();
     }
 
@@ -327,6 +351,40 @@ pub const ResourceLimits = struct {
                 .rule = .below_relationship,
                 .value = record_count,
                 .bound = self.build.element_count_frame_max,
+            };
+        }
+        return null;
+    }
+
+    fn checkTextureRelationships(self: *const ResourceLimits) ?Violation {
+        const textures = &self.textures;
+        const record_count = self.records.paint_record_count_frame_max;
+        if (textures.draw_count_frame_max > record_count) {
+            const draws = textures.draw_count_frame_max;
+            return relationship(.textures, "draw_count_frame_max", draws, record_count);
+        }
+        const pinned_bytes = textures.pinnedBytes(self.frame.in_flight_count);
+        if (pinned_bytes > MAX_TEXTURE_PINNED_BYTES) {
+            const mib = 1024 * 1024;
+            return .{
+                .budget = .textures,
+                .field = "slot_count_max",
+                .rule = .above_pinned_bytes,
+                .value = @intCast(std.math.divCeil(u64, pinned_bytes, mib) catch unreachable),
+                .bound = @intCast(@divExact(MAX_TEXTURE_PINNED_BYTES, mib)),
+            };
+        }
+        const players = self.media.video_player_count_max;
+        if (players > textures.slot_count_max) {
+            return relationship(.media, "video_player_count_max", players, textures.slot_count_max);
+        }
+        if (players > 0 and !textures.formats.nv12) {
+            return .{
+                .budget = .textures,
+                .field = "formats",
+                .rule = .missing_nv12,
+                .value = textures.formats.bits(),
+                .bound = (TextureFormats{ .nv12 = true }).bits(),
             };
         }
         return null;
@@ -772,6 +830,155 @@ pub const FrameLimits = struct {
         assert(standard.check() == null);
         assert(large.check() == null);
         assert(ceiling.check() == null);
+    }
+};
+
+pub const TextureFormats = packed struct(u8) {
+    bgra8: bool = false,
+    nv12: bool = false,
+    _reserved: u6 = 0,
+
+    pub const none: TextureFormats = .{};
+    pub const all: TextureFormats = .{ .bgra8 = true, .nv12 = true };
+
+    pub fn isEmpty(self: TextureFormats) bool {
+        return !self.bgra8 and !self.nv12;
+    }
+
+    pub fn bits(self: TextureFormats) u32 {
+        return @as(u8, @bitCast(self));
+    }
+};
+
+pub const TextureLimits = struct {
+    slot_count_max: u32,
+    draw_count_frame_max: u32,
+    frame_width_max: u32,
+    frame_height_max: u32,
+    formats: TextureFormats,
+
+    pub const none: TextureLimits = .{
+        .slot_count_max = 0,
+        .draw_count_frame_max = 0,
+        .frame_width_max = 0,
+        .frame_height_max = 0,
+        .formats = .none,
+    };
+
+    pub const video_1080p: TextureLimits = .{
+        .slot_count_max = 1,
+        .draw_count_frame_max = 4,
+        .frame_width_max = 1920,
+        .frame_height_max = 1080,
+        .formats = .all,
+    };
+
+    pub const video_4k: TextureLimits = .{
+        .slot_count_max = 1,
+        .draw_count_frame_max = 4,
+        .frame_width_max = 4096,
+        .frame_height_max = 2160,
+        .formats = .all,
+    };
+
+    pub const ceiling: TextureLimits = .{
+        .slot_count_max = MAX_TEXTURE_SLOTS,
+        .draw_count_frame_max = MAX_TEXTURE_DRAWS_PER_FRAME,
+        .frame_width_max = MAX_TEXTURE_FRAME_DIMENSION,
+        .frame_height_max = MAX_TEXTURE_FRAME_DIMENSION,
+        .formats = .all,
+    };
+
+    pub fn check(self: *const TextureLimits) ?Violation {
+        inline for (.{
+            "slot_count_max",
+            "draw_count_frame_max",
+            "frame_width_max",
+            "frame_height_max",
+        }) |field_name| {
+            const value: u32 = @field(self, field_name);
+            const bound: u32 = @field(ceiling, field_name);
+            if (value > bound) return textureViolation(field_name, .above_ceiling, value, bound);
+        }
+        if (self.slot_count_max == 0) return self.checkUnused();
+        return self.checkUsed();
+    }
+
+    fn checkUnused(self: *const TextureLimits) ?Violation {
+        assert(self.slot_count_max == 0);
+        inline for (.{ "draw_count_frame_max", "frame_width_max", "frame_height_max" }) |name| {
+            const value: u32 = @field(self, name);
+            if (value > 0) return textureViolation(name, .above_relationship, value, 0);
+        }
+        if (!self.formats.isEmpty()) {
+            return textureViolation("formats", .above_relationship, self.formats.bits(), 0);
+        }
+        return null;
+    }
+
+    fn checkUsed(self: *const TextureLimits) ?Violation {
+        assert(self.slot_count_max > 0);
+        if (self.draw_count_frame_max < self.slot_count_max) {
+            const draws = self.draw_count_frame_max;
+            return textureViolation("draw_count_frame_max", .below_relationship, draws, 1);
+        }
+        if (self.frame_width_max == 0) return textureViolation("frame_width_max", .zero, 0, 1);
+        if (self.frame_height_max == 0) return textureViolation("frame_height_max", .zero, 0, 1);
+        if (self.formats.isEmpty()) return textureViolation("formats", .zero, 0, 1);
+        return null;
+    }
+
+    pub fn pinnedBytes(self: *const TextureLimits, in_flight_count: u32) u64 {
+        assert(in_flight_count >= MIN_FRAMES_IN_FLIGHT);
+        assert(in_flight_count <= MAX_FRAMES_IN_FLIGHT);
+        const frame_bytes = @as(u64, self.frame_width_max) * self.frame_height_max * 4;
+        const bytes = @as(u64, self.slot_count_max) * (in_flight_count + 1) * frame_bytes;
+        if (self.slot_count_max > 0) assert(bytes >= frame_bytes);
+        return bytes;
+    }
+
+    comptime {
+        assert(none.check() == null);
+        assert(video_1080p.check() == null);
+        assert(video_4k.check() == null);
+        assert(ceiling.check() == null);
+        assert(MAX_TEXTURE_SLOTS <= 16);
+    }
+};
+
+fn textureViolation(
+    comptime field: []const u8,
+    rule: Violation.Rule,
+    value: u32,
+    bound: u32,
+) Violation {
+    return .{ .budget = .textures, .field = field, .rule = rule, .value = value, .bound = bound };
+}
+
+pub const MediaLimits = struct {
+    video_player_count_max: u32,
+
+    pub const none: MediaLimits = .{ .video_player_count_max = 0 };
+    pub const one_video: MediaLimits = .{ .video_player_count_max = 1 };
+    pub const ceiling: MediaLimits = .{ .video_player_count_max = MAX_VIDEO_PLAYERS };
+
+    pub fn check(self: *const MediaLimits) ?Violation {
+        if (self.video_player_count_max > MAX_VIDEO_PLAYERS) {
+            return .{
+                .budget = .media,
+                .field = "video_player_count_max",
+                .rule = .above_ceiling,
+                .value = self.video_player_count_max,
+                .bound = MAX_VIDEO_PLAYERS,
+            };
+        }
+        return null;
+    }
+
+    comptime {
+        assert(none.check() == null);
+        assert(ceiling.check() == null);
+        assert(MAX_VIDEO_PLAYERS <= MAX_TEXTURE_SLOTS);
     }
 };
 
@@ -1618,7 +1825,6 @@ fn relationship(
 }
 
 comptime {
-    // Seven profiles' full checks: one is within the default quota, as `gooey.App` needs.
     @setEvalBranchQuota(6_000);
     for (ResourceLimits.profile_names) |name| {
         assert(@field(ResourceLimits, name).check() == null);
@@ -1647,6 +1853,8 @@ pub const Violation = struct {
         entities,
         a11y,
         menu,
+        textures,
+        media,
     };
     pub const Rule = enum {
         zero,
@@ -1658,6 +1866,8 @@ pub const Violation = struct {
         not_power_of_two,
         duplicate,
         missing_regular,
+        above_pinned_bytes,
+        missing_nv12,
     };
 
     pub fn describe(comptime self: Violation) []const u8 {
@@ -1707,6 +1917,16 @@ pub const Violation = struct {
                 "ResourceLimits.{t}.{s} lacks .regular, which supplies line metrics",
                 .{ self.budget, self.field },
             ),
+            .above_pinned_bytes => std.fmt.comptimePrint(
+                "ResourceLimits.{t} can pin {d} MiB of GPU frames per window (slot_count_max " ++
+                    "x (frame.in_flight_count + 1) x frame_width_max x frame_height_max x 4 " ++
+                    "B), above the framework ceiling of {d} MiB",
+                .{ self.budget, self.value, self.bound },
+            ),
+            .missing_nv12 => std.fmt.comptimePrint(
+                "ResourceLimits.{t}.{s} lacks .nv12, which video players decode to",
+                .{ self.budget, self.field },
+            ),
         };
     }
 };
@@ -1730,6 +1950,8 @@ pub const FontLimits = struct {
     pub const large: FontLimits = standard;
 
     pub const iphone_standard: FontLimits = standard;
+
+    pub const video_4k: FontLimits = large;
 
     pub const ceiling: FontLimits = .{ .variants = &all_variants };
 
@@ -2448,4 +2670,94 @@ test "check lets link spans raise hits, handlers, and keys past the element budg
         try std.testing.expectEqual(Violation.Rule.above_relationship, violation.rule);
         try std.testing.expectEqual(case.bound, violation.bound);
     }
+}
+
+test "only the 4K video profile opts into texture slots and players" {
+    inline for (ResourceLimits.profile_names) |name| {
+        if (comptime std.mem.eql(u8, name, "video_4k")) continue;
+        const profile = @field(ResourceLimits, name);
+        try std.testing.expectEqual(@as(u32, 0), profile.textures.slot_count_max);
+        try std.testing.expectEqual(@as(u32, 0), profile.media.video_player_count_max);
+        try std.testing.expectEqual(@as(u64, 0), profile.textures.pinnedBytes(2));
+    }
+    const profile = ResourceLimits.video_4k;
+    try std.testing.expectEqual(@as(u32, 1), profile.textures.slot_count_max);
+    try std.testing.expectEqual(@as(u32, 1), profile.media.video_player_count_max);
+    try std.testing.expectEqual(@as(u32, 4096), profile.textures.frame_width_max);
+    try std.testing.expectEqual(@as(u32, 2160), profile.textures.frame_height_max);
+    const pinned_bytes = profile.textures.pinnedBytes(profile.frame.in_flight_count);
+    try std.testing.expectEqual(@as(u64, 135 * 1024 * 1024), pinned_bytes);
+}
+
+test "texture slots and their draws, frame size, and formats are set together" {
+    var unused = TextureLimits.none;
+    unused.draw_count_frame_max = 1;
+    try expectViolation(unused.check(), "draw_count_frame_max", .above_relationship, 0);
+    unused = .none;
+    unused.formats = .{ .bgra8 = true };
+    try expectViolation(unused.check(), "formats", .above_relationship, 0);
+    var used = TextureLimits.video_1080p;
+    used.draw_count_frame_max = used.slot_count_max;
+    try std.testing.expect(used.check() == null);
+    used.draw_count_frame_max -= 1;
+    try expectViolation(used.check(), "draw_count_frame_max", .below_relationship, 1);
+    used = .video_1080p;
+    used.formats = .none;
+    try expectViolation(used.check(), "formats", .zero, 1);
+    used = .video_1080p;
+    used.frame_height_max = 0;
+    try expectViolation(used.check(), "frame_height_max", .zero, 1);
+    used = .ceiling;
+    used.frame_width_max = MAX_TEXTURE_FRAME_DIMENSION + 1;
+    try expectViolation(used.check(), "frame_width_max", .above_ceiling, 8192);
+}
+
+test "texture slots pin at most the GPU ceiling across the frames in flight" {
+    var limits = ResourceLimits.large;
+    try std.testing.expectEqual(@as(u32, 3), limits.frame.in_flight_count);
+    limits.textures = .{
+        .slot_count_max = 1,
+        .draw_count_frame_max = 1,
+        .frame_width_max = 8192,
+        .frame_height_max = 8192,
+        .formats = .all,
+    };
+    try std.testing.expectEqual(MAX_TEXTURE_PINNED_BYTES, limits.textures.pinnedBytes(3));
+    try std.testing.expect(limits.check() == null);
+    limits.textures.slot_count_max = 2;
+    limits.textures.draw_count_frame_max = 2;
+    try expectViolation(limits.check(), "slot_count_max", .above_pinned_bytes, 1024);
+    try std.testing.expectEqual(@as(u32, 2048), limits.check().?.value);
+}
+
+test "texture draws, players, and formats follow their related budgets" {
+    var limits = ResourceLimits.nano;
+    limits.textures = .video_1080p;
+    limits.media = .one_video;
+    try std.testing.expect(limits.check() == null);
+    var few_records = limits;
+    few_records.records.paint_record_count_frame_max = 8;
+    few_records.textures.draw_count_frame_max = 8;
+    try std.testing.expect(few_records.checkTextureRelationships() == null);
+    few_records.textures.draw_count_frame_max = 9;
+    const violation = few_records.checkTextureRelationships();
+    try expectViolation(violation, "draw_count_frame_max", .above_relationship, 8);
+    limits.textures = .video_1080p;
+    limits.media.video_player_count_max = 2;
+    try expectViolation(limits.check(), "video_player_count_max", .above_relationship, 1);
+    limits.media = .one_video;
+    limits.textures.formats = .{ .bgra8 = true };
+    try expectViolation(limits.check(), "formats", .missing_nv12, 2);
+}
+
+fn expectViolation(
+    violation: ?Violation,
+    field: []const u8,
+    rule: Violation.Rule,
+    bound: u32,
+) !void {
+    const found = violation orelse return error.TestExpectedViolation;
+    try std.testing.expectEqualStrings(field, found.field);
+    try std.testing.expectEqual(rule, found.rule);
+    try std.testing.expectEqual(bound, found.bound);
 }

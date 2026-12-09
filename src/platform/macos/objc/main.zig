@@ -27,4 +27,5 @@ pub const Sel = selpkg.Sel;
 
 test {
     @import("std").testing.refAllDecls(@This());
+    _ = @import("msg_send.zig");
 }

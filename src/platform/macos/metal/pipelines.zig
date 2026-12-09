@@ -50,10 +50,17 @@ const specs = std.EnumArray(BuiltinPipeline, Spec).init(.{
     },
 });
 
+const texture_spec: Spec = .{
+    .vertex = "texture_vertex",
+    .fragment = "texture_fragment",
+    .blend = .straight,
+};
+
 pub const Options = custom_library.Options;
 
 pub const Pipelines = struct {
     states: [pipeline_count]objc.Object,
+    texture_state: objc.Object,
     custom_states: [custom_count_max]objc.Object,
     custom_count: u32,
 
@@ -65,6 +72,7 @@ pub const Pipelines = struct {
 
         var result: Pipelines = .{
             .states = undefined,
+            .texture_state = undefined,
             .custom_states = undefined,
             .custom_count = 0,
         };
@@ -74,6 +82,8 @@ pub const Pipelines = struct {
             const pipeline: BuiltinPipeline = @fromBackingInt(@intCast(created));
             result.states[created] = try createState(device, library, specs.get(pipeline));
         }
+        result.texture_state = try createState(device, library, texture_spec);
+        errdefer result.texture_state.release();
         errdefer for (result.custom_states[0..result.custom_count]) |state_| state_.release();
         for (options.shaders) |spec| {
             var name_buffer: [64]u8 = undefined;
@@ -93,6 +103,7 @@ pub const Pipelines = struct {
     pub fn deinit(self: *Pipelines) void {
         assert(self.custom_count <= custom_count_max);
         for (self.states) |pipeline_state| pipeline_state.release();
+        self.texture_state.release();
         for (self.custom_states[0..self.custom_count]) |pipeline_state| pipeline_state.release();
         self.* = undefined;
     }
@@ -103,6 +114,7 @@ pub const Pipelines = struct {
             assert(shader < self.custom_count);
             return self.custom_states[shader];
         }
+        if (pipeline == .texture) return self.texture_state;
         assert(shader == 0);
         assert(index < pipeline_count);
         return self.states[index];

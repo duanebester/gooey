@@ -6,15 +6,19 @@ const mtl = @import("api.zig");
 const shaders = @import("shaders.zig");
 const pipelines_mod = @import("pipelines.zig");
 const packed_frame = @import("../../../core/packed_frame.zig");
+const texture_planes = @import("texture_planes.zig");
 
 const PackedFrame = packed_frame.PackedFrame;
 const Pipeline = packed_frame.Pipeline;
 
-pub fn encodeDraws(
-    encoder: objc.Object,
-    frame: *const PackedFrame,
+pub const Targets = struct {
     pipelines: *const pipelines_mod.Pipelines,
-) void {
+    planes: *texture_planes.TexturePlanes,
+    row: u32,
+};
+
+pub fn encodeDraws(encoder: objc.Object, frame: *const PackedFrame, targets: Targets) void {
+    const pipelines = targets.pipelines;
     assert(frame.clip_count >= 1);
     assert(frame.draw_count <= frame.draws.len);
     var bound: ?Bound = null;
@@ -35,6 +39,9 @@ pub fn encodeDraws(
         });
         switch (draw.pipeline.kind()) {
             .quad, .sprite, .custom => drawInstances(encoder, draw),
+            .texture => if (targets.planes.bind(encoder, draw.shader, targets.row)) {
+                drawInstances(encoder, draw);
+            },
             .mesh => for (frame.drawRange(draw, .mesh)) |*mesh| {
                 drawMesh(encoder, draw.pipeline, mesh);
             },
@@ -71,7 +78,7 @@ fn drawMesh(encoder: objc.Object, pipeline: Pipeline, mesh: *const packed_frame.
             },
             .strip_expanded => .{ 0, shaders.instance_vertex_count, mesh.count - 1 },
             .point_instanced => .{ 0, shaders.instance_vertex_count, mesh.count },
-            .quad, .glyph, .svg, .image, .custom => unreachable,
+            .quad, .glyph, .svg, .image, .texture, .custom => unreachable,
         };
     assert(instance_count > 0);
     encoder.msgSend(void, "drawPrimitives:vertexStart:vertexCount:instanceCount:", .{
@@ -102,6 +109,7 @@ pub fn bindFrame(encoder: objc.Object, bindings: struct {
     points: objc.Object,
     edge_modes: objc.Object,
     customs: objc.Object,
+    texture_draws: ?objc.Object,
     params: objc.Object,
     shade_frame: shaders.ShadeFrame,
     textures: [3]objc.Object,
@@ -121,6 +129,13 @@ pub fn bindFrame(encoder: objc.Object, bindings: struct {
             entry[0].value,
             @as(c_ulong, 0),
             @as(c_ulong, entry[1]),
+        });
+    }
+    if (bindings.texture_draws) |texture_draws| {
+        encoder.msgSend(void, "setVertexBuffer:offset:atIndex:", .{
+            texture_draws.value,
+            @as(c_ulong, 0),
+            @as(c_ulong, shaders.buffer_textures),
         });
     }
     setBytes(encoder, "setVertexBytes:length:atIndex:", .{

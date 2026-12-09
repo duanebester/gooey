@@ -11,6 +11,7 @@ const a11y_types = @import("../accessibility/types.zig");
 const layout_mod = @import("../layout/layout.zig");
 const image_mod = @import("../image/mod.zig");
 const images_mod = @import("images.zig");
+const TextureSlot = @import("texture_slots.zig").TextureSlot;
 
 const assert = std.debug.assert;
 
@@ -174,6 +175,12 @@ pub const Painter = struct {
         emitImage(paint_target.window, path, bounds, options);
     }
 
+    pub fn texture(self: *Painter, slot: TextureSlot, bounds: Rect, options: TextureStyle) void {
+        const paint_target = targetOf(self);
+        if (paint_target.culled) return;
+        emitTexture(paint_target.window, slot, bounds, options);
+    }
+
     pub fn imeCursor(self: *Painter, ime: records.Ime) void {
         assert(ime.owner.isKeyed());
         assert(ime.selected_start <= ime.selected_end);
@@ -214,6 +221,12 @@ pub const ImageStyle = struct {
     corners: records.Corners = .zero,
     tint: ?Color = null,
     grayscale: f32 = 0,
+    opacity: f32 = 1,
+};
+
+pub const TextureStyle = struct {
+    fit: ObjectFit,
+    corners: records.Corners = .zero,
     opacity: f32 = 1,
 };
 
@@ -1925,6 +1938,42 @@ fn emitImage(window: *Window, path: []const u8, bounds: Rect, options: ImageStyl
         .corners = options.corners,
         .grayscale = options.grayscale,
         .opacity = options.opacity,
+    } });
+}
+
+fn emitTexture(window: *Window, slot: TextureSlot, bounds: Rect, options: TextureStyle) void {
+    assert(options.opacity >= 0);
+    assert(options.opacity <= 1);
+    window.texture_slots.check(slot);
+    if (bounds.width <= 0 or bounds.height <= 0) return;
+    const size = window.texture_slots.contentSize(slot) orelse return;
+    const fit = ImageAtlas.calculateFitResult(
+        @floatFromInt(size[0]),
+        @floatFromInt(size[1]),
+        bounds.width,
+        bounds.height,
+        options.fit,
+    );
+    assert(fit.uv_left <= fit.uv_right);
+    assert(fit.uv_top <= fit.uv_bottom);
+    const scale = window.scale_factor;
+    window.built().appendPaint(.{ .texture = .{
+        .bounds = .{
+            .x = @floor((bounds.x + fit.offset_x) * scale) / scale,
+            .y = @floor((bounds.y + fit.offset_y) * scale) / scale,
+            .width = fit.width,
+            .height = fit.height,
+        },
+        .uv = .{
+            .x = fit.uv_left,
+            .y = fit.uv_top,
+            .width = fit.uv_right - fit.uv_left,
+            .height = fit.uv_bottom - fit.uv_top,
+        },
+        .corners = options.corners,
+        .opacity = options.opacity,
+        .slot = slot.index,
+        .quarter_turns = window.texture_slots.quarterTurns(slot),
     } });
 }
 

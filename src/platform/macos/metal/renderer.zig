@@ -12,6 +12,8 @@ const render_pass = @import("render_pass.zig");
 const encode = @import("encode.zig");
 const atlas_textures = @import("atlas_textures.zig");
 const frame_slots = @import("frame_slots.zig");
+pub const texture_planes = @import("texture_planes.zig");
+const texture_slots = @import("../../../core/texture_slots.zig");
 
 pub const Renderer = struct {
     device: objc.Object,
@@ -20,6 +22,7 @@ pub const Renderer = struct {
     pipelines: pipelines_mod.Pipelines,
     atlas: atlas_textures.AtlasTextures,
     slots: frame_slots.FrameSlots,
+    planes: texture_planes.TexturePlanes,
     command_buffer: ?objc.Object,
     blit: ?objc.Object,
     staging_used_bytes: u32,
@@ -63,6 +66,8 @@ pub const Renderer = struct {
         self.atlas = try atlas_textures.AtlasTextures.init(device, &render_limits.atlas);
         errdefer self.atlas.deinit();
         try self.slots.init(device, render_limits);
+        errdefer self.slots.deinit();
+        try self.planes.init(device, &render_limits.textures);
         self.device = device;
         self.command_queue = command_queue;
         self.layer = layer;
@@ -81,6 +86,7 @@ pub const Renderer = struct {
         if (self.command_buffer != null) self.commitWithoutDrawing();
         assert(self.command_buffer == null);
         self.slots.deinit();
+        self.planes.deinit();
         self.atlas.deinit();
         self.pipelines.deinit();
         self.command_queue.release();
@@ -100,7 +106,7 @@ pub const Renderer = struct {
     pub fn capabilities(self: *const Self) backend.Capabilities {
         assert(self.device.value != null);
         assert(self.slots.count > 0);
-        return .{ .meshes = true, .custom_shaders = true };
+        return .{ .meshes = true, .custom_shaders = true, .textures = true };
     }
 
     pub fn resize(self: *Self, size_px: backend.SizePx) void {
@@ -143,6 +149,19 @@ pub const Renderer = struct {
         });
     }
 
+    pub fn pullTextures(
+        self: *Self,
+        slots: *texture_slots.TextureSlots,
+        mask: u16,
+        producer: texture_planes.Producer,
+        host_time_s: f64,
+    ) u16 {
+        assert(self.device.value != null);
+        assert(host_time_s >= 0);
+        if (mask == 0) return 0;
+        return self.planes.pull(slots, mask, producer, host_time_s);
+    }
+
     pub fn draw(
         self: *Self,
         frame: *const backend.PackedFrame,
@@ -167,7 +186,11 @@ pub const Renderer = struct {
         };
         render_pass.setViewport(pass.encoder, viewport.size_px);
         self.bindFrame(pass.encoder, viewport, frame.shader_time_s);
-        encode.encodeDraws(pass.encoder, frame, &self.pipelines);
+        encode.encodeDraws(pass.encoder, frame, .{
+            .pipelines = &self.pipelines,
+            .planes = &self.planes,
+            .row = self.slots.index,
+        });
         render_pass.finishAndPresent(pass.encoder, command_buffer, pass.drawable);
         self.last_drawable = pass.drawable;
         self.retireFrame(command_buffer);
@@ -190,6 +213,7 @@ pub const Renderer = struct {
             .points = self.slots.points.at(index),
             .edge_modes = self.slots.edge_modes.at(index),
             .customs = self.slots.customs.at(index),
+            .texture_draws = if (self.slots.textures) |draws| draws.at(index) else null,
             .params = self.slots.params.at(index),
             .shade_frame = .{ .time_s = shader_time_s, .scale = scale },
             .textures = .{ self.atlas.glyph, self.atlas.svg, self.atlas.image },
@@ -204,6 +228,7 @@ pub const Renderer = struct {
         if (self.command_buffer) |command_buffer| return command_buffer;
         assert(self.blit == null);
         self.slots.acquire();
+        self.planes.retireRow(self.slots.index);
         const command_buffer = self.command_queue.msgSend(objc.Object, "commandBuffer", .{})
             .msgSend(objc.Object, "retain", .{});
         self.command_buffer = command_buffer;

@@ -24,6 +24,13 @@ const MacPlatform = platform_mod.MacPlatform;
 const PlatformWindow = window_mod.Window;
 const Outcome = core_events.Completion.Outcome;
 
+extern "c" var NSWorkspaceScreensDidWakeNotification: objc.c.id;
+extern "c" var NSWindowDidDeminiaturizeNotification: objc.c.id;
+extern "c" var NSWindowDidChangeOcclusionStateNotification: objc.c.id;
+
+const ns_window_occlusion_visible: c_ulong = 1 << 1;
+const wake_host_ivar = "_gooeyWakeHost";
+
 /// The running app's window hosts, for the platform's loop-turn callback; null once every
 /// host stopped, which ends the event loop.
 var active_pool: std.atomic.Value(?*Pool) = .init(null);
@@ -244,7 +251,8 @@ pub const Pool = struct {
         assert(!host.core.frame_in_flight.load(.acquire));
         assert(self.open_count > 1);
         host.close_pending = false;
-        host.open.store(false, .release);
+        host.open.store(false, .seq_cst);
+        waitPresentEnded(host);
         self.open_count -= 1;
         host.window.hide();
         host.ime_owner = null;
@@ -286,6 +294,7 @@ pub const Host = struct {
     core: *core_window.Window,
     /// Shown and ticking; the render thread reads it, so it is atomic.
     open: std.atomic.Value(bool),
+    presenting: std.atomic.Value(bool),
     /// `effects.closeWindow` ran; the window hides once its frame in flight presents.
     close_pending: bool,
     io: std.Io,
@@ -301,6 +310,7 @@ pub const Host = struct {
     ime_owner: ?core_window.ElementId,
     built_frame_number: u64,
     built_marked_length_utf16: c_ulong,
+    wake_observer: ?objc.Object,
 
     pub const Options = struct {
         pool: *Pool,
@@ -318,6 +328,7 @@ pub const Host = struct {
         self.window = options.window;
         self.core = options.core;
         self.open = .init(options.index == 0);
+        self.presenting = .init(false);
         self.close_pending = false;
         self.io = options.io;
         self.start = std.Io.Timestamp.now(options.io, .awake);
@@ -332,13 +343,25 @@ pub const Host = struct {
         self.ime_owner = null;
         self.built_frame_number = 0;
         self.built_marked_length_utf16 = 0;
+        self.wake_observer = null;
         self.bindWindow();
         errdefer self.unbindWindow();
+        try self.frame_presenter.initVideo();
+        errdefer self.frame_presenter.deinit();
         assert(self.window.ns_view.value != null);
-        try self.render.start(self.window.ns_view, "GooeyCoreTickTarget", .{
-            .context = self,
-            .wake = scheduleTickErased,
-        }, displayLinkTick);
+        try self.render.start(
+            self.window.ns_view,
+            "GooeyCoreTickTarget",
+            .{
+                .wake = .{ .context = self, .wake = scheduleTickErased },
+                .now_ns = nowNsErased,
+                .on_poll = pollVideoErased,
+            },
+            displayLinkTick,
+            fallbackTick,
+        );
+        errdefer self.render.stop();
+        try self.registerWakeObserver();
         if (!self.open.load(.acquire)) self.render.park();
         assert(self.render.running());
     }
@@ -397,10 +420,73 @@ pub const Host = struct {
 
     pub fn stop(self: *Host) void {
         if (self.stopping.swap(true, .acq_rel)) return;
+        self.unregisterWakeObserver();
         if (!self.render.running()) return;
         self.render.stop();
         self.frame_presenter.deinit();
         assert(!self.render.running());
+    }
+
+    fn registerWakeObserver(self: *Host) !void {
+        assert(self.wake_observer == null);
+        assert(self.window.ns_window.value != null);
+        const class = try wakeObserverClass();
+        const observer = class.msgSend(objc.Object, "new", .{});
+        observer.setInstanceVariable(
+            wake_host_ivar,
+            objc.Object.fromId(@as(objc.c.id, @ptrCast(self))),
+        );
+        const workspace = objc.getClass("NSWorkspace").?.msgSend(
+            objc.Object,
+            "sharedWorkspace",
+            .{},
+        );
+        const ws_center = workspace.msgSend(objc.Object, "notificationCenter", .{});
+        ws_center.msgSend(void, "addObserver:selector:name:object:", .{
+            observer.value,
+            objc.sel("screensDidWake:").value,
+            NSWorkspaceScreensDidWakeNotification,
+            @as(?*anyopaque, null),
+        });
+        const center = objc.getClass("NSNotificationCenter").?.msgSend(
+            objc.Object,
+            "defaultCenter",
+            .{},
+        );
+        center.msgSend(void, "addObserver:selector:name:object:", .{
+            observer.value,
+            objc.sel("windowDidReturn:").value,
+            NSWindowDidDeminiaturizeNotification,
+            self.window.ns_window.value,
+        });
+        center.msgSend(void, "addObserver:selector:name:object:", .{
+            observer.value,
+            objc.sel("occlusionDidChange:").value,
+            NSWindowDidChangeOcclusionStateNotification,
+            self.window.ns_window.value,
+        });
+        self.wake_observer = observer;
+        assert(self.wake_observer != null);
+    }
+
+    fn unregisterWakeObserver(self: *Host) void {
+        const observer = self.wake_observer orelse return;
+        self.wake_observer = null;
+        const workspace = objc.getClass("NSWorkspace").?.msgSend(
+            objc.Object,
+            "sharedWorkspace",
+            .{},
+        );
+        const ws_center = workspace.msgSend(objc.Object, "notificationCenter", .{});
+        ws_center.msgSend(void, "removeObserver:", .{observer.value});
+        const center = objc.getClass("NSNotificationCenter").?.msgSend(
+            objc.Object,
+            "defaultCenter",
+            .{},
+        );
+        center.msgSend(void, "removeObserver:", .{observer.value});
+        observer.release();
+        assert(self.wake_observer == null);
     }
 
     pub fn scheduleTick(self: *Host) void {
@@ -411,6 +497,18 @@ pub const Host = struct {
     fn scheduleTickErased(context: *anyopaque) void {
         const self: *Host = @ptrCast(@alignCast(context));
         self.scheduleTick();
+    }
+
+    fn nowNsErased(context: *anyopaque) u64 {
+        const self: *const Host = @ptrCast(@alignCast(context));
+        return self.nowNs();
+    }
+
+    fn pollVideoErased(context: *anyopaque, link_stalled: bool) void {
+        const self: *Host = @ptrCast(@alignCast(context));
+        if (self.stopping.load(.acquire)) return;
+        if (!self.open.load(.acquire)) return;
+        self.frame_presenter.video.pollPlayback(link_stalled);
     }
 
     fn nowNs(self: *const Host) u64 {
@@ -441,11 +539,13 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
             return;
         }
         pool.syncHiddenAtlases();
+        host.frame_presenter.video.syncSleepIfDirty();
     }
     const in_flight = host.core.frame_in_flight.load(.acquire);
     host.render.updatePacing(in_flight, .{
         .deadline_ns = if (host.close_pending) null else host.core.renderDeadlineNs(),
         .now_ns = host.nowNs(),
+        .textures_demanded = !host.close_pending and host.core.texture_slots.demanded(),
     });
     if (host.close_pending) {
         // The display link presents the last frame and schedules the tick that hides it.
@@ -536,16 +636,86 @@ fn serviceClose(context: *anyopaque) void {
     host.scheduleTick();
 }
 
-fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.c) void {
     const host: *Host = @ptrCast(@alignCast(metal_host.hostFromTarget(target) orelse return));
     if (host.stopping.load(.acquire)) return;
+    host.presenting.store(true, .seq_cst);
+    defer host.presenting.store(false, .seq_cst);
     // A hidden window has no frame in flight (finishClose waits for it) and draws nothing.
+    if (!host.open.load(.seq_cst)) return;
+    host.render.noteLinkTick();
+    const result = host.frame_presenter.tick(link);
+    if (result.wake_main) host.scheduleTick();
+}
+
+fn fallbackTick(context: ?*anyopaque) callconv(.c) void {
+    const host: *Host = @ptrCast(@alignCast(context orelse return));
+    if (host.stopping.load(.acquire)) return;
+    host.presenting.store(true, .seq_cst);
+    defer host.presenting.store(false, .seq_cst);
+    if (!host.open.load(.seq_cst)) return;
+    const result = host.frame_presenter.tickFallback();
+    if (result.wake_main) host.scheduleTick();
+}
+
+const present_wait_spin_count_max: u32 = 1 << 30;
+
+fn waitPresentEnded(host: *Host) void {
+    assert(!host.open.load(.seq_cst));
+    var spin_count: u32 = 0;
+    while (host.presenting.load(.seq_cst)) : (spin_count += 1) {
+        if (spin_count == present_wait_spin_count_max) {
+            std.debug.panic("window {d}: a render callback did not finish within {d} " ++
+                "spins of closing.", .{ host.index, present_wait_spin_count_max });
+        }
+        std.atomic.spinLoopHint();
+    }
+    assert(!host.presenting.load(.seq_cst));
+}
+
+fn wakeObserverClass() !objc.Class {
+    if (objc.getClass("GooeyWakeObserver")) |class| return class;
+    const NSObject = objc.getClass("NSObject") orelse return error.ClassNotFound;
+    const class = objc.allocateClassPair(NSObject, "GooeyWakeObserver") orelse
+        return error.ClassAllocationFailed;
+    if (!class.addIvar(wake_host_ivar)) return error.IvarAddFailed;
+    if (!class.addMethod("screensDidWake:", screensDidWake)) return error.MethodAddFailed;
+    if (!class.addMethod("windowDidReturn:", windowDidReturn)) return error.MethodAddFailed;
+    if (!class.addMethod("occlusionDidChange:", occlusionDidChange)) return error.MethodAddFailed;
+    objc.registerClassPair(class);
+    return class;
+}
+
+fn hostFromWakeObserver(observer: objc.c.id) ?*Host {
+    assert(observer != null);
+    const pointer = objc.Object.fromId(observer).getInstanceVariable(wake_host_ivar);
+    const raw = pointer.value orelse return null;
+    return @ptrCast(@alignCast(raw));
+}
+
+fn recoverHostOnWake(host: *Host) void {
+    if (host.stopping.load(.acquire)) return;
     if (!host.open.load(.acquire)) return;
-    if (!host.core.frame_in_flight.load(.acquire)) return;
-    const pool = objc.AutoreleasePool.init();
-    defer pool.deinit();
-    core_tick.presentBuilt(host.core);
+    host.render.kickAfterWake();
+    host.frame_presenter.video.recoverAfterWake();
     host.scheduleTick();
+}
+
+fn screensDidWake(observer: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+    const host = hostFromWakeObserver(observer) orelse return;
+    recoverHostOnWake(host);
+}
+
+fn windowDidReturn(observer: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+    const host = hostFromWakeObserver(observer) orelse return;
+    recoverHostOnWake(host);
+}
+
+fn occlusionDidChange(observer: objc.c.id, _: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+    const host = hostFromWakeObserver(observer) orelse return;
+    const state = host.window.ns_window.msgSend(c_ulong, "occlusionState", .{});
+    if ((state & ns_window_occlusion_visible) == 0) return;
+    recoverHostOnWake(host);
 }
 
 fn draw(

@@ -64,15 +64,7 @@ fn UnwrappedArgs(comptime Args: type) type {
 
 fn unwrapType(comptime T: type) type {
     if (T == objc.Object) return c.id;
-
-    if (@typeInfo(T) == .@"struct") {
-        const info = @typeInfo(T).@"struct";
-        for (info.field_names, info.field_types) |field_name, field_type| {
-            if (std.mem.eql(u8, field_name, "value") and @sizeOf(field_type) == @sizeOf(c.id)) {
-                return field_type;
-            }
-        }
-    }
+    if (WrappedType(T)) |Wrapped| return Wrapped;
 
     switch (@typeInfo(T)) {
         .int, .float, .bool, .void => {},
@@ -94,6 +86,19 @@ fn unwrapType(comptime T: type) type {
     }
 
     return T;
+}
+
+fn WrappedType(comptime T: type) ?type {
+    const info = switch (@typeInfo(T)) {
+        .@"struct" => |info| info,
+        else => return null,
+    };
+    if (info.layout != .auto) return null;
+    if (info.field_names.len != 1) return null;
+    if (!std.mem.eql(u8, info.field_names[0], "value")) return null;
+    const Field = info.field_types[0];
+    comptime assert(@sizeOf(Field) == @sizeOf(c.id));
+    return Field;
 }
 
 inline fn buildUnwrappedArgs(args: anytype) UnwrappedArgs(@TypeOf(args)) {
@@ -118,4 +123,35 @@ test "MsgSendFn builds the expected C function type" {
         @as(u16, 0),
         @as(u32, 0),
     })));
+}
+
+const TimeLike = extern struct { value: i64, timescale: i32, flags: u32, epoch: i64 };
+
+comptime {
+    assert(@sizeOf(TimeLike) == 24);
+    assert(@sizeOf(@FieldType(TimeLike, "value")) == @sizeOf(c.id));
+}
+
+fn timeLikeChecksum(_: c.id, _: c.SEL, time: TimeLike) callconv(.c) i64 {
+    assert(time.timescale > 0);
+    return time.value * 1_000_000 + @as(i64, time.timescale) * 1_000 +
+        @as(i64, time.flags) * 10 + time.epoch;
+}
+
+test "msgSend keeps object, class, and selector wrappers unwrapped to their handles" {
+    try std.testing.expectEqual(c.id, unwrapType(objc.Object));
+    try std.testing.expectEqual(c.Class, unwrapType(objc.Class));
+    try std.testing.expectEqual(c.SEL, unwrapType(objc.Sel));
+    try std.testing.expectEqual(TimeLike, unwrapType(TimeLike));
+}
+
+test "msgSend passes a CMTime-sized extern struct whole, not its value field" {
+    const class = objc.allocateClassPair(objc.getClass("NSObject"), "GooeyMsgSendTimeLike") orelse
+        objc.getClass("GooeyMsgSendTimeLike").?;
+    if (class.addMethod("checksum:", timeLikeChecksum)) objc.registerClassPair(class);
+    const instance = class.msgSend(objc.Object, "new", .{});
+    defer instance.msgSend(void, "release", .{});
+    const time: TimeLike = .{ .value = 300, .timescale = 600, .flags = 3, .epoch = 7 };
+    const checksum = instance.msgSend(i64, "checksum:", .{time});
+    try std.testing.expectEqual(@as(i64, 300_000_000 + 600_000 + 30 + 7), checksum);
 }

@@ -38,17 +38,22 @@ const Packer = struct {
     fn packRecords(self: *Packer, paint: []const records.Record) void {
         assert(self.clip_depth <= self.clip_stack.len);
         const depth_start = self.clip_depth;
+        var clip_empty = self.currentClipEmpty();
         for (paint) |*record| {
             switch (record.*) {
-                .clip_push => |bounds| self.pushClip(bounds),
-                .clip_pop => self.popClip(),
-                .quad, .sprite, .mesh, .custom => if (!self.currentClipEmpty()) switch (record.*) {
-                    .quad => |*quad| self.packQuad(quad),
-                    .sprite => |*sprite| self.packSprite(sprite),
-                    .mesh => |*mesh| self.packMesh(mesh),
-                    .custom => |*custom| self.packCustom(custom),
-                    .clip_push, .clip_pop => unreachable,
+                .clip_push => |bounds| {
+                    self.pushClip(bounds);
+                    clip_empty = self.currentClipEmpty();
                 },
+                .clip_pop => {
+                    self.popClip();
+                    clip_empty = self.currentClipEmpty();
+                },
+                .quad => |*quad| if (!clip_empty) self.packQuad(quad),
+                .sprite => |*sprite| if (!clip_empty) self.packSprite(sprite),
+                .mesh => |*mesh| if (!clip_empty) self.packMesh(mesh),
+                .custom => |*custom| if (!clip_empty) self.packCustom(custom),
+                .texture => |*texture| if (!clip_empty) self.packTexture(texture),
             }
         }
         assert(self.clip_depth == depth_start);
@@ -208,12 +213,41 @@ const Packer = struct {
         target.custom_count += 1;
     }
 
+    fn packTexture(self: *Packer, texture: *const records.Texture) void {
+        const target = self.target;
+        assert(texture.opacity >= 0);
+        assert(texture.opacity <= 1);
+        assert(texture.slot < limits_mod.MAX_TEXTURE_SLOTS);
+        assert(texture.uv.x >= 0);
+        assert(texture.uv.x + texture.uv.width <= 1);
+        assert(texture.uv.y >= 0);
+        assert(texture.uv.y + texture.uv.height <= 1);
+        if (outside(texture.bounds, target.clips[self.currentClip()])) return;
+        if (texture.opacity == 0) return;
+        if (target.texture_count == target.textures.len) failTexturePool(target);
+        const bounds = texture.bounds;
+        const uv = texture.uv;
+        const radii = texture.corners;
+        target.textures[target.texture_count] = .{
+            .bounds = .{ bounds.x, bounds.y, bounds.width, bounds.height },
+            .uv = .{ uv.x, uv.y, uv.x + uv.width, uv.y + uv.height },
+            .corners = .{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left },
+            .opacity = texture.opacity,
+            .slot = texture.slot,
+            .quarter_turns = texture.quarter_turns,
+        };
+        target.texture_mask |= @as(u16, 1) << @intCast(texture.slot);
+        self.appendDraw(.texture, texture.slot, target.texture_count);
+        target.texture_count += 1;
+        assert(target.texture_mask != 0);
+    }
+
     fn appendDraw(self: *Packer, pipeline: Pipeline, shader: u8, first: u32) void {
         const target = self.target;
         const clip = self.currentClip();
         assert(!self.currentClipEmpty());
         assert(target.draw_count <= target.draws.len);
-        if (pipeline != .custom) assert(shader == 0);
+        if (pipeline != .custom and pipeline != .texture) assert(shader == 0);
         if (target.draw_count > 0) {
             const last = &target.draws[target.draw_count - 1];
             if (last.pipeline == pipeline and last.shader == shader and last.clip == clip) {
@@ -252,6 +286,18 @@ fn claim(target: *PackedFrame, pool: Pool) void {
         });
     }
     used.* += 1;
+}
+
+fn failTexturePool(target: *const PackedFrame) noreturn {
+    @branchHint(.cold);
+    assert(target.texture_count == target.textures.len);
+    std.debug.panic("Packed pool 'textures' exhausted: capacity {d} " ++
+        "(ResourceLimits.textures.draw_count_frame_max), {d} in use, 1 requested, " ++
+        "frame {d}. Raise the app's ResourceLimits.", .{
+        target.textures.len,
+        target.texture_count,
+        target.frame_number,
+    });
 }
 
 fn failRecordPool(target: *const PackedFrame, pool: []const u8, reserved: u32) noreturn {
@@ -612,6 +658,68 @@ test "pack merges custom fills by shader and clip, culls, and keeps each params 
     }
     try testing.expectEqual(@as(f32, 2.5), target.shader_time_s);
     try testing.expectEqual(@as(u32, 5), target.counts[@backingInt(Pool.customs)]);
+}
+
+test "pack merges texture draws by slot and clip, culls, and marks the slots it draws" {
+    const testing = std.testing;
+    var frame: records.Frame = undefined;
+    try frame.initInPlace(testing.allocator, &testFrameCapacity(16, 0));
+    defer frame.deinit(testing.allocator);
+    frame.reset(1, .{ .width = 200, .height = 200, .scale_factor = 1 });
+    frame.appendPaint(.{ .texture = testTexture(0, 2, 1) });
+    frame.appendPaint(.{ .texture = testTexture(10, 2, 0.5) });
+    frame.appendPaint(.{ .texture = testTexture(20, 9, 1) });
+    frame.appendPaint(.{ .texture = testTexture(30, 3, 0) });
+    frame.appendPaint(.{ .clip_push = .{ .x = 0, .y = 0, .width = 100, .height = 100 } });
+    frame.appendPaint(.{ .texture = testTexture(40, 2, 1) });
+    frame.appendPaint(.{ .texture = testTexture(150, 5, 1) });
+    frame.appendPaint(.clip_pop);
+
+    var target: PackedFrame = undefined;
+    try target.initInPlace(&.{
+        .paint = limits_mod.PaintLimits.nano,
+        .paint_record_count_max = 16,
+        .texture_draw_count_max = 4,
+    });
+    defer target.deinit();
+    pack(&frame, &target);
+    const expected = [_]struct { slot: u8, clip: u32, first: u32, count: u32 }{
+        .{ .slot = 2, .clip = 0, .first = 0, .count = 2 },
+        .{ .slot = 9, .clip = 0, .first = 2, .count = 1 },
+        .{ .slot = 2, .clip = 1, .first = 3, .count = 1 },
+    };
+    const draws = target.drawList();
+    try testing.expectEqual(expected.len, draws.len);
+    for (draws, expected) |draw, want| {
+        try testing.expectEqual(Pipeline.texture, draw.pipeline);
+        try testing.expectEqual(want.slot, draw.shader);
+        try testing.expectEqual(want.clip, draw.clip);
+        try testing.expectEqual(want.first, draw.first);
+        try testing.expectEqual(want.count, draw.count);
+    }
+    const textures = target.textureList();
+    try testing.expectEqual(@as(usize, 4), textures.len);
+    try testing.expectEqual(@as(f32, 0.5), textures[1].opacity);
+    try testing.expectEqual(@as(u32, 9), textures[2].slot);
+    try testing.expectEqualSlices(f32, &.{ 0.25, 0, 0.75, 1 }, &textures[0].uv);
+    try testing.expectEqual(@as(u16, (1 << 2) | (1 << 9)), target.texture_mask);
+    frame.reset(2, .{ .width = 200, .height = 200, .scale_factor = 1 });
+    pack(&frame, &target);
+    try testing.expectEqual(@as(u16, 0), target.texture_mask);
+    try testing.expectEqual(@as(usize, 0), target.textureList().len);
+}
+
+fn testTexture(x: f32, slot: u8, opacity: f32) records.Texture {
+    assert(slot < limits_mod.MAX_TEXTURE_SLOTS);
+    assert(opacity >= 0);
+    return .{
+        .bounds = .{ .x = x, .y = 0, .width = 8, .height = 8 },
+        .uv = .{ .x = 0.25, .y = 0, .width = 0.5, .height = 1 },
+        .corners = .zero,
+        .opacity = opacity,
+        .slot = slot,
+        .quarter_turns = 0,
+    };
 }
 
 fn testCustom(x: f32, shader: u8, slot: u32, opacity: f32) records.Custom {

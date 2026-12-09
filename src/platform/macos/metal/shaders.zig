@@ -1,6 +1,7 @@
 const std = @import("std");
 const packed_frame = @import("../../../core/packed_frame.zig");
 const mesh_edges = @import("../../mesh_edges.zig");
+const texture_color = @import("../../../core/texture_color.zig");
 
 const assert = std.debug.assert;
 
@@ -11,12 +12,16 @@ pub const buffer_edge_modes: u32 = 3;
 pub const buffer_mesh: u32 = 4;
 pub const buffer_viewport: u32 = 5;
 pub const buffer_customs: u32 = 6;
+pub const buffer_textures: u32 = 7;
 pub const fragment_buffer_clip: u32 = 0;
 pub const fragment_buffer_params: u32 = 1;
 pub const fragment_buffer_shade_frame: u32 = 2;
+pub const fragment_buffer_conversion: u32 = 3;
 pub const texture_glyph: u32 = 0;
 pub const texture_svg: u32 = 1;
 pub const texture_image: u32 = 2;
+pub const texture_plane_first: u32 = 3;
+pub const texture_plane_second: u32 = 4;
 
 pub const triangle_draw_vertex_count: u32 = 21;
 pub const instance_vertex_count: u32 = 6;
@@ -35,6 +40,12 @@ comptime {
     assert(@offsetOf(packed_frame.Custom, "opacity") == 32);
     assert(@offsetOf(packed_frame.Custom, "params_index") == 36);
     assert(@sizeOf(ShadeFrame) == 16);
+    assert(@sizeOf(packed_frame.TextureDraw) == 64);
+    assert(@offsetOf(packed_frame.TextureDraw, "opacity") == 48);
+    assert(@offsetOf(packed_frame.TextureDraw, "quarter_turns") == 56);
+    assert(@sizeOf(texture_color.Conversion) == 64);
+    assert(@offsetOf(texture_color.Conversion, "kind") == 48);
+    assert(texture_color.Conversion.kind_rgb == 0);
 }
 
 pub const ShadeFrame = extern struct {
@@ -43,7 +54,7 @@ pub const ShadeFrame = extern struct {
     _pad: [2]f32 = .{ 0, 0 },
 };
 
-pub const source = common ++ quad ++ sprite_text ++ sprite_svg ++ sprite_image ++
+pub const source = common ++ quad ++ sprite_text ++ sprite_svg ++ sprite_image ++ texture_slot ++
     triangles ++ polyline ++ point_cloud;
 
 const common =
@@ -451,6 +462,103 @@ const sprite_image =
     \\        color.rgb = mix(color.rgb, float3(gray), in.grayscale);
     \\    }
     \\    color *= in.tint_rgba;
+    \\    color.a *= corner_alpha * in.opacity * rect_coverage;
+    \\    if (color.a < 0.001) discard_fragment();
+    \\    return color;
+    \\}
+    \\
+;
+
+const texture_slot =
+    \\struct TextureDraw {
+    \\    float4 bounds;
+    \\    float4 uv;
+    \\    float4 corners;
+    \\    float opacity;
+    \\    uint slot;
+    \\    uint quarter_turns;
+    \\    float _pad0;
+    \\};
+    \\
+    \\struct Conversion {
+    \\    float4 rows[3];
+    \\    uint kind;
+    \\    uint _pad0;
+    \\    uint _pad1;
+    \\    uint _pad2;
+    \\};
+    \\
+    \\struct TextureOut {
+    \\    float4 position [[position]];
+    \\    float2 tex_coord;
+    \\    float2 screen_pos;
+    \\    float2 origin;
+    \\    float2 size;
+    \\    float4 corner_radii;
+    \\    float opacity;
+    \\};
+    \\
+    \\vertex TextureOut texture_vertex(
+    \\    uint vid [[vertex_id]],
+    \\    uint iid [[instance_id]],
+    \\    device const TextureDraw *draws [[buffer(7)]],
+    \\    constant float2 &viewport [[buffer(5)]]
+    \\) {
+    \\    float2 unit = unit_vertices[vid];
+    \\    TextureDraw draw = draws[iid];
+    \\    float2 origin = draw.bounds.xy;
+    \\    float2 size = draw.bounds.zw;
+    \\    float fringe = (size.x > 0.0 && size.y > 0.0) ? 1.0 : 0.0;
+    \\    float2 local = unit * (size + 2.0 * fringe) - fringe;
+    \\    float2 pos = origin + local;
+    \\    float2 t = local / max(size, float2(1e-6));
+    \\    TextureOut out;
+    \\    out.position = to_clip_space(pos, viewport);
+    \\    float2 uv = float2(mix(draw.uv.x, draw.uv.z, t.x), mix(draw.uv.y, draw.uv.w, t.y));
+    \\    uint turns = draw.quarter_turns & 3u;
+    \\    if (turns == 1u) uv = float2(uv.y, 1.0 - uv.x);
+    \\    if (turns == 2u) uv = 1.0 - uv;
+    \\    if (turns == 3u) uv = float2(1.0 - uv.y, uv.x);
+    \\    out.tex_coord = uv;
+    \\    out.screen_pos = pos;
+    \\    out.origin = origin;
+    \\    out.size = size;
+    \\    out.corner_radii = draw.corners;
+    \\    out.opacity = draw.opacity;
+    \\    return out;
+    \\}
+    \\
+    \\fragment float4 texture_fragment(
+    \\    TextureOut in [[stage_in]],
+    \\    constant float4 &clip [[buffer(0)]],
+    \\    constant Conversion &conversion [[buffer(3)]],
+    \\    texture2d<float> plane0 [[texture(3)]],
+    \\    texture2d<float> plane1 [[texture(4)]]
+    \\) {
+    \\    float2 pixel = float2(length(float2(dfdx(in.screen_pos.x), dfdy(in.screen_pos.x))),
+    \\                          length(float2(dfdx(in.screen_pos.y), dfdy(in.screen_pos.y))));
+    \\    float2 rect_pos = in.screen_pos - in.origin;
+    \\    float rect_coverage = axis_coverage(rect_pos.x, in.size.x, pixel.x) *
+    \\        axis_coverage(rect_pos.y, in.size.y, pixel.y);
+    \\    if (outside_clip(in.screen_pos, clip)) discard_fragment();
+    \\    float corner_alpha = 1.0;
+    \\    float max_radius = max(max(in.corner_radii.x, in.corner_radii.y),
+    \\                           max(in.corner_radii.z, in.corner_radii.w));
+    \\    if (max_radius > 0.0) {
+    \\        float2 half_size = in.size * 0.5;
+    \\        float2 local_pos = in.screen_pos - in.origin - half_size;
+    \\        float dist = image_rounded_rect_sdf(local_pos, half_size, in.corner_radii);
+    \\        corner_alpha = 1.0 - smoothstep(-0.5, 0.5, dist);
+    \\        if (corner_alpha < 0.001) discard_fragment();
+    \\    }
+    \\    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    \\    float4 color = plane0.sample(s, in.tex_coord);
+    \\    if (conversion.kind != 0) {
+    \\        float4 ycbcr = float4(color.r, plane1.sample(s, in.tex_coord).rg, 1.0);
+    \\        color = float4(saturate(float3(dot(conversion.rows[0], ycbcr),
+    \\                                       dot(conversion.rows[1], ycbcr),
+    \\                                       dot(conversion.rows[2], ycbcr))), 1.0);
+    \\    }
     \\    color.a *= corner_alpha * in.opacity * rect_coverage;
     \\    if (color.a < 0.001) discard_fragment();
     \\    return color;

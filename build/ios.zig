@@ -252,8 +252,9 @@ fn addDeviceArg(run: *std.Build.Step.Run, device: ?[]const u8) void {
 /// AppKit's place is taken by UIKit; ImageIO is linked directly because UIKit does not
 /// re-export it the way AppKit does on macOS.
 const frameworks = [_][]const u8{
-    "UIKit",    "Foundation", "Metal",        "QuartzCore",
-    "CoreText", "ImageIO",    "CoreGraphics", "CoreFoundation",
+    "UIKit",     "Foundation", "Metal",        "QuartzCore",
+    "CoreText",  "ImageIO",    "CoreGraphics", "CoreFoundation",
+    "CoreVideo", "CoreMedia",  "AVFoundation",
 };
 
 /// The example's root module and its gooey, components, and charts imports, for iOS.

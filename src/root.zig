@@ -33,6 +33,13 @@ pub const Handle = core.Handle;
 pub const Drag = core.Drag;
 pub const Theme = core.Theme;
 pub const Painter = core.Painter;
+pub const TextureSlot = core.TextureSlot;
+pub const media = struct {
+    pub const Video = core.media.Video;
+    pub const Event = core.media.Event;
+    pub const Status = core.media.Status;
+    pub const Seek = core.media.Seek;
+};
 pub const PathPromptOptions = core.PathPromptOptions;
 pub const SavePromptOptions = core.SavePromptOptions;
 pub const Paths = core.Paths;
@@ -130,6 +137,8 @@ pub const internals = struct {
     pub const shader = core.shader;
     pub const menu = core.menu;
     pub const touch = core.touch;
+    pub const texture_slots = core.texture_slots;
+    pub const texture_color = core.texture_color;
     pub const text_history = @import("core/text_history.zig");
     pub const debugger = core.debugger;
     pub const limits = @import("core/limits.zig");
@@ -230,7 +239,11 @@ test {
         std.testing.refAllDecls(leaf);
     }
     _ = @import("platform/ios/memory_budget.zig");
-    if (comptime builtin.os.tag == .macos) _ = @import("platform/macos/input_view.zig");
+    if (comptime builtin.os.tag == .macos) {
+        _ = @import("platform/macos/input_view.zig");
+        _ = @import("platform/macos/metal_host.zig");
+        _ = @import("platform/macos/video.zig");
+    }
     if (builtin.os.tag == .linux) {
         std.testing.refAllDecls(@import("platform/fbdev/framebuffer.zig"));
         std.testing.refAllDecls(@import("platform/fbdev/evdev.zig"));

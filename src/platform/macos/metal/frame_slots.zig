@@ -12,6 +12,7 @@ const Sprite = packed_frame.Sprite;
 const MeshPoint = packed_frame.MeshPoint;
 const EdgeModes = packed_frame.EdgeModes;
 const Custom = packed_frame.Custom;
+const TextureDraw = packed_frame.TextureDraw;
 
 pub const Capacity = struct {
     quads: u32,
@@ -19,6 +20,7 @@ pub const Capacity = struct {
     points: u32,
     triangles: u32,
     customs: u32,
+    textures: u32,
     params_bytes: u32,
     staging_bytes: u32,
 
@@ -32,6 +34,7 @@ pub const Capacity = struct {
             .points = @max(packed_frame.meshPointCapacity(paint), 1),
             .triangles = packed_frame.triangleCapacity(paint),
             .customs = paint.custom_draw_count_frame_max,
+            .textures = limits.textures.draw_count_frame_max,
             .params_bytes = paint.custom_draw_count_frame_max * paint.shader_params_bytes_max,
             .staging_bytes = limits.atlas.upload_bytes_frame_max,
         };
@@ -42,7 +45,8 @@ pub const Capacity = struct {
             @as(u64, self.sprites) * @sizeOf(packed_frame.Sprite) +
             @as(u64, self.points) * @sizeOf(packed_frame.MeshPoint) +
             @as(u64, self.triangles) * @sizeOf(packed_frame.EdgeModes) +
-            @as(u64, self.customs) * @sizeOf(packed_frame.Custom) + self.params_bytes +
+            @as(u64, self.customs) * @sizeOf(packed_frame.Custom) +
+            @as(u64, self.textures) * @sizeOf(packed_frame.TextureDraw) + self.params_bytes +
             self.staging_bytes;
         assert(bytes > self.staging_bytes);
         return bytes;
@@ -55,6 +59,7 @@ pub const FrameSlots = struct {
     points: FrameBuffers,
     edge_modes: FrameBuffers,
     customs: FrameBuffers,
+    textures: ?FrameBuffers,
     params: FrameBuffers,
     staging: FrameBuffers,
     command_buffers: [pipelines.frame_count_max]?objc.Object,
@@ -82,6 +87,11 @@ pub const FrameSlots = struct {
         errdefer self.edge_modes.release();
         self.customs = try create(device, arrayBytes(Custom, capacity.customs), "customs", count);
         errdefer self.customs.release();
+        self.textures = if (capacity.textures > 0)
+            try create(device, arrayBytes(TextureDraw, capacity.textures), "textures", count)
+        else
+            null;
+        errdefer if (self.textures) |textures| textures.release();
         self.params = try create(device, capacity.params_bytes, "shader_params", count);
         errdefer self.params.release();
         self.staging = try create(device, capacity.staging_bytes, "atlas_staging", count);
@@ -97,6 +107,7 @@ pub const FrameSlots = struct {
         for (self.command_buffers[0..self.count]) |*slot| waitAndRelease(slot);
         self.staging.release();
         self.params.release();
+        if (self.textures) |textures| textures.release();
         self.customs.release();
         self.edge_modes.release();
         self.points.release();
@@ -138,6 +149,10 @@ pub const FrameSlots = struct {
         copyInto(MeshPoint, self.points.at(index), capacity.points, frame.mesh_points);
         copyInto(EdgeModes, self.edge_modes.at(index), capacity.triangles, frame.edgeModeList());
         copyInto(Custom, self.customs.at(index), capacity.customs, frame.customList());
+        if (self.textures) |textures| {
+            const list = frame.textureList();
+            if (list.len > 0) copyInto(TextureDraw, textures.at(index), capacity.textures, list);
+        } else assert(frame.texture_count == 0);
         copyInto(u8, self.params.at(index), capacity.params_bytes, frame.params);
     }
 

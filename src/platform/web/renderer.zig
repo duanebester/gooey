@@ -188,7 +188,7 @@ pub const WebRenderer = struct {
     pub fn capabilities(self: *const Self) backend.Capabilities {
         assert(self.bind_group != 0);
         assert(self.pipelines[@backingInt(Pipeline.triangles)] != 0);
-        return .{ .meshes = true, .custom_shaders = false };
+        return .{ .meshes = true, .custom_shaders = false, .textures = false };
     }
 
     pub fn resize(self: *Self, size_px: backend.SizePx) void {
@@ -338,7 +338,7 @@ fn recordDraws(
                 packed_draw.first,
             ),
             .mesh => recordMeshes(frame, packed_draw),
-            .custom => unreachable,
+            .custom, .texture => unreachable,
         }
     }
 }
@@ -359,7 +359,7 @@ fn recordMeshes(frame: *const PackedFrame, packed_draw: *const packed_mod.Draw) 
                 break :count instance_vertex_count * (mesh.count - 1);
             },
             .point_instanced => instance_vertex_count * mesh.count,
-            .quad, .glyph, .svg, .image, .custom => unreachable,
+            .quad, .glyph, .svg, .image, .custom, .texture => unreachable,
         };
         imports.draw(vertex_count, 1, 0, @intCast(index));
     }

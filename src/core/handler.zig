@@ -11,6 +11,7 @@ const entities = @import("entities.zig");
 const retained_mod = @import("retained.zig");
 const records = @import("records.zig");
 const jobs = @import("jobs.zig");
+const media = @import("media.zig");
 const ScrollTarget = @import("element.zig").ScrollTarget;
 
 const assert = std.debug.assert;
@@ -209,6 +210,8 @@ pub const Effects = struct {
     gesture_idle: bool,
     jobs: ?*jobs.Pool,
     job: ?jobs.Delivery,
+    media: ?*media.Players,
+    video: ?media.Event,
     scroll_request: ?ScrollRequest,
     dialogs: ?DialogView,
     action: u64,
@@ -312,6 +315,8 @@ pub const Effects = struct {
             .gesture_idle = false,
             .jobs = null,
             .job = null,
+            .media = null,
+            .video = null,
             .scroll_request = null,
             .dialogs = null,
             .action = 0,
@@ -429,6 +434,43 @@ pub const Effects = struct {
     pub fn jobId(self: *const Effects) ?JobId {
         const delivery = self.job orelse return null;
         return delivery.id;
+    }
+
+    pub fn openVideo(self: *Effects, path: []const u8, on_status: Handler) media.Video {
+        assert(path.len > 0);
+        assert(on_status.target.isRoot());
+        return self.players("openVideo").open(path, on_status);
+    }
+
+    pub fn playVideo(self: *Effects, video: media.Video) void {
+        self.players("playVideo").play(video);
+    }
+
+    pub fn pauseVideo(self: *Effects, video: media.Video) void {
+        self.players("pauseVideo").pause(video);
+    }
+
+    pub fn seekVideo(self: *Effects, video: media.Video, target: media.Seek) void {
+        self.players("seekVideo").seek(video, target);
+    }
+
+    pub fn setVideoVolume(self: *Effects, video: media.Video, volume: f32) void {
+        self.players("setVideoVolume").setVolume(video, volume);
+    }
+
+    pub fn closeVideo(self: *Effects, video: media.Video) void {
+        self.players("closeVideo").close(video);
+    }
+
+    pub fn videoEvent(self: *const Effects) ?media.Event {
+        return self.video;
+    }
+
+    fn players(self: *Effects, comptime caller: []const u8) *media.Players {
+        const found = self.media orelse
+            std.debug.panic("effects." ++ caller ++ " outside a handler or on_init", .{});
+        assert(found.count_max <= found.players.len);
+        return found;
     }
 
     pub fn scrollTo(self: *Effects, id: ElementId, target: ScrollTarget) void {

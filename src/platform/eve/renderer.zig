@@ -116,7 +116,7 @@ pub const EveRenderer = struct {
     pub fn capabilities(self: *const Self) backend.Capabilities {
         assert(self.chip != null);
         assert(self.size_px.width > 0);
-        return .{ .meshes = true, .custom_shaders = false };
+        return .{ .meshes = true, .custom_shaders = false, .textures = false };
     }
 
     pub fn draw(
@@ -221,7 +221,7 @@ pub const EveRenderer = struct {
                 packed_draw.count,
                 packed_draw.pipeline,
             }),
-            .custom => unreachable,
+            .custom, .texture => unreachable,
         }
     }
 
@@ -635,6 +635,7 @@ const test_limits = backend.RenderLimits{
     .window = .{ .framebuffer_width_max = 1024, .framebuffer_height_max = 600, .count_max = 1 },
     .frame = limits_mod.FrameLimits.nano,
     .atlas = limits_mod.AtlasLimits.nano,
+    .textures = limits_mod.TextureLimits.none,
     .shaders = &.{},
 };
 

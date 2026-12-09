@@ -78,6 +78,7 @@ pub const Record = union(enum) {
     sprite: Sprite,
     mesh: Mesh,
     custom: Custom,
+    texture: Texture,
     clip_push: Rect,
     clip_pop,
 };
@@ -88,6 +89,15 @@ pub const Custom = struct {
     opacity: f32,
     shader: u8,
     params_slot: u32,
+};
+
+pub const Texture = struct {
+    bounds: Rect,
+    uv: Rect,
+    corners: Corners,
+    opacity: f32,
+    slot: u8,
+    quarter_turns: u2,
 };
 
 pub const Quad = struct {
@@ -145,6 +155,7 @@ pub fn fade(record: Record, opacity: f32) Record {
         },
         .mesh => |*mesh| mesh.fill = fadeColor(mesh.fill, opacity),
         .custom => |*custom| custom.opacity *= opacity,
+        .texture => |*texture| texture.opacity *= opacity,
         .clip_push, .clip_pop => {},
     }
     return faded;

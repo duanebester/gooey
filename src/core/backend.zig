@@ -78,6 +78,7 @@ pub const RenderLimits = struct {
     paint: limits_mod.PaintLimits,
     frame: limits_mod.FrameLimits,
     atlas: limits_mod.AtlasLimits,
+    textures: limits_mod.TextureLimits,
     shaders: []const *const shader_mod.Spec,
 
     pub fn fromResourceLimits(resource_limits: *const limits_mod.ResourceLimits) RenderLimits {
@@ -87,6 +88,7 @@ pub const RenderLimits = struct {
             .paint = resource_limits.paint,
             .frame = resource_limits.frame,
             .atlas = resource_limits.atlas,
+            .textures = resource_limits.textures,
             .shaders = &.{},
         };
         assert(result.window.framebuffer_width_max > 0);
@@ -97,6 +99,7 @@ pub const RenderLimits = struct {
 pub const Capabilities = struct {
     meshes: bool,
     custom_shaders: bool,
+    textures: bool,
 };
 
 pub fn verifyRenderer(comptime Renderer: type) void {
@@ -142,6 +145,13 @@ pub fn checkCapabilities(capabilities: Capabilities, frame: *const PackedFrame) 
             "reports Capabilities.custom_shaders = false. Custom fills draw on Metal only.", .{
             frame.frame_number,
             frame.custom_count,
+        });
+    }
+    if (frame.texture_count > 0 and !capabilities.textures) {
+        std.debug.panic("Packed frame {d} draws {d} texture slots, but its renderer " ++
+            "reports Capabilities.textures = false. Texture slots draw on Metal only.", .{
+            frame.frame_number,
+            frame.texture_count,
         });
     }
 }

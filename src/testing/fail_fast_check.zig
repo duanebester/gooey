@@ -63,6 +63,9 @@ const Mode = enum {
     @"core-pack-clips",
     @"core-shader-params",
     @"core-capabilities-meshes",
+    @"core-texture-slots",
+    @"core-pack-textures",
+    @"core-capabilities-textures",
     @"chart-points",
     @"chart-categories",
     @"chart-slices",
@@ -74,6 +77,11 @@ pub fn main(init: std.process.Init) !void {
 
     const mode = std.meta.stringToEnum(Mode, std.mem.span(args[1])) orelse
         return error.UnknownMode;
+    runMode(init, mode);
+    std.debug.print("unreachable: {s} did not panic\n", .{@tagName(mode)});
+}
+
+fn runMode(init: std.process.Init, mode: Mode) void {
     switch (mode) {
         .@"font-variant" => fontVariant(init.gpa, init.io),
         .@"atlas-item" => atlasItem(init.gpa, init.io),
@@ -134,11 +142,13 @@ pub fn main(init: std.process.Init) !void {
         .@"core-pack-clips" => corePackRecords(init.gpa, .clips),
         .@"core-shader-params" => coreShaderParams(init.gpa, init.io),
         .@"core-capabilities-meshes" => coreCapabilitiesMeshes(init.gpa),
+        .@"core-texture-slots" => coreTextureSlots(),
+        .@"core-pack-textures" => corePackTextures(init.gpa, .exhaust),
+        .@"core-capabilities-textures" => corePackTextures(init.gpa, .capabilities),
         .@"chart-points" => chartPoints(),
         .@"chart-categories" => chartCategories(),
         .@"chart-slices" => chartSlices(),
     }
-    std.debug.print("unreachable: {s} did not panic\n", .{@tagName(mode)});
 }
 
 fn fontVariant(gpa: std.mem.Allocator, io: std.Io) void {
@@ -1031,7 +1041,74 @@ fn coreCapabilitiesMeshes(gpa: std.mem.Allocator) void {
         .width = 2,
     } });
     internals.pack.pack(frame, target);
-    internals.backend.checkCapabilities(.{ .meshes = false, .custom_shaders = false }, target);
+    internals.backend.checkCapabilities(.{
+        .meshes = false,
+        .custom_shaders = false,
+        .textures = false,
+    }, target);
+}
+
+fn coreTextureSlots() void {
+    const internals = gooey.internals;
+    var limits = internals.limits.TextureLimits.video_1080p;
+    limits.slot_count_max = 2;
+    limits.draw_count_frame_max = 2;
+    var slots: internals.texture_slots.TextureSlots = undefined;
+    slots.init(&limits);
+    _ = slots.claim();
+    _ = slots.claim();
+    _ = slots.claim();
+}
+
+fn corePackTextures(gpa: std.mem.Allocator, mode: enum { exhaust, capabilities }) void {
+    const internals = gooey.internals;
+    const records = internals.records;
+    const draw_count_max: u32 = 2;
+    const frame = gpa.create(records.Frame) catch |err| {
+        std.debug.panic("setup: records.Frame allocation failed: {s}", .{@errorName(err)});
+    };
+    frame.initInPlace(gpa, &.{
+        .paint_record_count_max = 8,
+        .hit_record_count_max = 1,
+        .handler_count_max = 1,
+        .a11y_node_count_max = 1,
+        .announcements = .{ .polite_pending_max = 1, .message_bytes_max = 1 },
+        .text_bytes_max = 1,
+        .mesh_point_count_max = 1,
+        .params_slot_count_max = 0,
+        .params_stride = 0,
+    }) catch |err| {
+        std.debug.panic("setup: records.Frame.initInPlace failed: {s}", .{@errorName(err)});
+    };
+    const target = gpa.create(internals.packed_frame.PackedFrame) catch |err| {
+        std.debug.panic("setup: PackedFrame allocation failed: {s}", .{@errorName(err)});
+    };
+    target.initInPlace(&.{
+        .paint = internals.limits.PaintLimits.nano,
+        .paint_record_count_max = 8,
+        .texture_draw_count_max = draw_count_max,
+    }) catch |err| {
+        std.debug.panic("setup: PackedFrame.initInPlace failed: {s}", .{@errorName(err)});
+    };
+    frame.reset(1, .{ .width = 100, .height = 100, .scale_factor = 1 });
+    const draw_count: u32 = if (mode == .exhaust) draw_count_max + 1 else 1;
+    for (0..draw_count) |index| {
+        frame.appendPaint(.{ .texture = .{
+            .bounds = .{ .x = @floatFromInt(index), .y = 0, .width = 4, .height = 4 },
+            .uv = .{ .x = 0, .y = 0, .width = 1, .height = 1 },
+            .corners = .zero,
+            .opacity = 1,
+            .slot = 0,
+            .quarter_turns = 0,
+        } });
+    }
+    internals.pack.pack(frame, target);
+    std.debug.assert(mode == .capabilities);
+    internals.backend.checkCapabilities(.{
+        .meshes = true,
+        .custom_shaders = true,
+        .textures = false,
+    }, target);
 }
 
 fn chartPoints() void {

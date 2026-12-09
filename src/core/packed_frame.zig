@@ -50,6 +50,16 @@ pub const Custom = extern struct {
     _pad: [2]f32 = .{ 0, 0 },
 };
 
+pub const TextureDraw = extern struct {
+    bounds: Rect,
+    uv: [4]f32,
+    corners: [4]f32,
+    opacity: f32,
+    slot: u32,
+    quarter_turns: u32,
+    _pad: f32 = 0,
+};
+
 pub const EdgeModes = u32;
 
 pub const Pipeline = enum(u8) {
@@ -61,20 +71,22 @@ pub const Pipeline = enum(u8) {
     strip_expanded,
     point_instanced,
     custom,
+    texture,
 
     pub fn kind(self: Pipeline) Kind {
         return switch (self) {
             .quad => .quad,
             .glyph, .svg, .image => .sprite,
             .triangles, .strip_expanded, .point_instanced => .mesh,
+            .texture => .texture,
             .custom => .custom,
         };
     }
 };
 
-pub const Kind = enum { quad, sprite, mesh, custom };
+pub const Kind = enum { quad, sprite, mesh, texture, custom };
 
-pub const builtin_pipeline_count: u32 = @typeInfo(Pipeline).@"enum".field_names.len - 1;
+pub const builtin_pipeline_count: u32 = @typeInfo(Pipeline).@"enum".field_names.len - 2;
 
 pub const BuiltinPipeline = enum(u8) {
     quad,
@@ -88,6 +100,7 @@ pub const BuiltinPipeline = enum(u8) {
 
 comptime {
     assert(@backingInt(Pipeline.custom) == builtin_pipeline_count);
+    assert(@backingInt(Pipeline.texture) == builtin_pipeline_count + 1);
     const names = @typeInfo(BuiltinPipeline).@"enum".field_names;
     assert(names.len == builtin_pipeline_count);
     for (names, 0..) |name, index| {
@@ -150,6 +163,7 @@ pub const pool_count = @typeInfo(Pool).@"enum".field_names.len;
 pub const Capacity = struct {
     paint: limits_mod.PaintLimits,
     paint_record_count_max: u32,
+    texture_draw_count_max: u32 = 0,
 };
 
 pub const PackedFrame = struct {
@@ -164,6 +178,9 @@ pub const PackedFrame = struct {
     mesh_points: []const MeshPoint,
     customs: []Custom,
     custom_count: u32,
+    textures: []TextureDraw,
+    texture_count: u32,
+    texture_mask: u16,
     params: []const u8,
     params_stride: u32,
     shader_time_s: f32,
@@ -183,6 +200,7 @@ pub const PackedFrame = struct {
         meshes: u32 = 0,
         triangles: u32 = 0,
         customs: u32 = 0,
+        textures: u32 = 0,
         clips: u32 = 0,
         draws: u32 = 0,
     };
@@ -201,6 +219,11 @@ pub const PackedFrame = struct {
         errdefer reservation.release(EdgeModes, self.edge_modes, 0);
         self.customs = try reservation.reserve(Custom, paint.custom_draw_count_frame_max);
         errdefer reservation.release(Custom, self.customs, 0);
+        self.textures = if (capacity.texture_draw_count_max > 0)
+            try reservation.reserve(TextureDraw, capacity.texture_draw_count_max)
+        else
+            &.{};
+        errdefer if (self.textures.len > 0) reservation.release(TextureDraw, self.textures, 0);
         self.clips = try reservation.reserve(Rect, capacity.paint_record_count_max + 1);
         errdefer reservation.release(Rect, self.clips, 0);
         self.draws = try reservation.reserve(Draw, capacity.paint_record_count_max);
@@ -214,6 +237,8 @@ pub const PackedFrame = struct {
         self.mesh_count = 0;
         self.triangle_count = 0;
         self.custom_count = 0;
+        self.texture_count = 0;
+        self.texture_mask = 0;
         self.params_stride = paint.shader_params_bytes_max;
         self.clip_count = 0;
         self.draw_count = 0;
@@ -232,6 +257,9 @@ pub const PackedFrame = struct {
         reservation.release(Draw, self.draws, high.draws);
         reservation.release(Rect, self.clips, high.clips);
         reservation.release(Custom, self.customs, high.customs);
+        if (self.textures.len > 0) {
+            reservation.release(TextureDraw, self.textures, high.textures);
+        }
         reservation.release(EdgeModes, self.edge_modes, high.triangles);
         reservation.release(Mesh, self.meshes, high.meshes);
         reservation.release(Sprite, self.sprites, high.sprites);
@@ -248,6 +276,8 @@ pub const PackedFrame = struct {
         self.mesh_count = 0;
         self.triangle_count = 0;
         self.custom_count = 0;
+        self.texture_count = 0;
+        self.texture_mask = 0;
         self.draw_count = 0;
         self.counts = @splat(0);
         self.mesh_points = mesh_points;
@@ -268,6 +298,7 @@ pub const PackedFrame = struct {
         high.meshes = @max(high.meshes, self.mesh_count);
         high.triangles = @max(high.triangles, self.triangle_count);
         high.customs = @max(high.customs, self.custom_count);
+        high.textures = @max(high.textures, self.texture_count);
         high.clips = @max(high.clips, self.clip_count);
         high.draws = @max(high.draws, self.draw_count);
     }
@@ -275,7 +306,7 @@ pub const PackedFrame = struct {
     pub fn drawList(self: *const PackedFrame) []const Draw {
         assert(self.draw_count <= self.draws.len);
         assert(self.draw_count <= self.quad_count + self.sprite_count + self.mesh_count +
-            self.custom_count);
+            self.custom_count + self.texture_count);
         return self.draws[0..self.draw_count];
     }
 
@@ -304,6 +335,12 @@ pub const PackedFrame = struct {
         assert(self.custom_count <= self.customs.len);
         assert(self.custom_count == self.counts[@backingInt(Pool.customs)]);
         return self.customs[0..self.custom_count];
+    }
+
+    pub fn textureList(self: *const PackedFrame) []const TextureDraw {
+        assert(self.texture_count <= self.textures.len);
+        if (self.texture_count == 0) assert(self.texture_mask == 0);
+        return self.textures[0..self.texture_count];
     }
 
     pub fn customParams(self: *const PackedFrame, custom: *const Custom) []const u8 {
@@ -342,6 +379,7 @@ pub const PackedFrame = struct {
             .quad => self.quadList(),
             .sprite => self.spriteList(),
             .mesh => self.meshList(),
+            .texture => self.textureList(),
             .custom => self.customList(),
         };
         assert(draw.first + draw.count <= items.len);
@@ -354,6 +392,7 @@ fn KindSlice(comptime kind: Kind) type {
         .quad => []const Quad,
         .sprite => []const Sprite,
         .mesh => []const Mesh,
+        .texture => []const TextureDraw,
         .custom => []const Custom,
     };
 }
@@ -423,6 +462,12 @@ comptime {
     assert(@sizeOf(Draw) == 16);
     assert(@sizeOf(Custom) == 48);
     assert(@offsetOf(Custom, "params_index") == 36);
+    assert(@sizeOf(TextureDraw) == 64);
+    assert(@offsetOf(TextureDraw, "opacity") == 48);
+    assert(@offsetOf(TextureDraw, "slot") == 52);
+    assert(@offsetOf(TextureDraw, "quarter_turns") == 56);
+    assert(limits_mod.MAX_TEXTURE_SLOTS <= @bitSizeOf(@FieldType(PackedFrame, "texture_mask")));
+    assert(limits_mod.MAX_TEXTURE_SLOTS <= std.math.maxInt(@FieldType(Draw, "shader")) + 1);
     assert(limits_mod.MAX_SHADERS <= std.math.maxInt(@FieldType(Draw, "shader")) + 1);
     assert(@sizeOf(MeshPoint) == 8);
     assert(@offsetOf(Quad, "offset") == 80);
