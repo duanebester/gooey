@@ -990,6 +990,7 @@ pub const GenUILimits = struct {
     program: Program,
     evaluate: Evaluate,
     render: Render,
+    transcript: Transcript,
 
     pub const Program = struct {
         source_bytes_max: u32,
@@ -1130,26 +1131,80 @@ pub const GenUILimits = struct {
         };
     };
 
+    /// Replies in three tiers: live (evaluated and drawn), recent (text in memory), and
+    /// the conversation's file, written and read by jobs.
+    pub const Transcript = struct {
+        /// Replies with their own program and evaluator, drawn every frame.
+        live_count_max: u32,
+        /// Reply texts in memory, live ones included.
+        recent_count_max: u32,
+        /// Replies being read back from the file at once.
+        recall_count_max: u32,
+        /// Records the file may hold, superseded ones included, 16 bytes each in memory.
+        index_count_max: u32,
+        /// Appends in flight at once; their slots cannot be reused until they finish.
+        write_count_inflight_max: u32,
+
+        pub const small: Transcript = .{
+            .live_count_max = 1,
+            .recent_count_max = 4,
+            .recall_count_max = 1,
+            .index_count_max = 1024,
+            .write_count_inflight_max = 1,
+        };
+        pub const standard: Transcript = .{
+            .live_count_max = 4,
+            .recent_count_max = 16,
+            .recall_count_max = 2,
+            .index_count_max = 16 * 1024,
+            .write_count_inflight_max = 2,
+        };
+        pub const ceiling: Transcript = .{
+            .live_count_max = 16,
+            .recent_count_max = 256,
+            .recall_count_max = 8,
+            .index_count_max = 256 * 1024,
+            .write_count_inflight_max = 8,
+        };
+    };
+
     pub const small: GenUILimits = .{
         .program = Program.small,
         .evaluate = Evaluate.small,
         .render = Render.small,
+        .transcript = Transcript.small,
     };
     pub const standard: GenUILimits = .{
         .program = Program.standard,
         .evaluate = Evaluate.standard,
         .render = Render.standard,
+        .transcript = Transcript.standard,
     };
     pub const ceiling: GenUILimits = .{
         .program = Program.ceiling,
         .evaluate = Evaluate.ceiling,
         .render = Render.ceiling,
+        .transcript = Transcript.ceiling,
     };
 
     pub fn check(self: *const GenUILimits) ?Violation {
         if (checkCeilings(Program, .openui, &self.program)) |violation| return violation;
         if (checkCeilings(Evaluate, .openui, &self.evaluate)) |violation| return violation;
-        return checkCeilings(Render, .openui, &self.render);
+        if (checkCeilings(Render, .openui, &self.render)) |violation| return violation;
+        const transcript = &self.transcript;
+        if (checkCeilings(Transcript, .openui, transcript)) |violation| return violation;
+        // A seal needs a recent slot that is neither live nor still being written.
+        const recent_needed = transcript.live_count_max + transcript.write_count_inflight_max;
+        if (transcript.recent_count_max < recent_needed) {
+            return .{
+                .budget = .openui,
+                .field = "transcript.recent_count_max",
+                .rule = .below_relationship,
+                .value = transcript.recent_count_max,
+                .bound = recent_needed,
+            };
+        }
+        return null;
     }
 
     comptime {
@@ -1157,7 +1212,7 @@ pub const GenUILimits = struct {
         assert(standard.check() == null);
         assert(ceiling.check() == null);
         // Ceilings sit above `standard`, so an app can grow past it.
-        for (.{ "program", "evaluate", "render" }) |stage| {
+        for (.{ "program", "evaluate", "render", "transcript" }) |stage| {
             const Stage = @TypeOf(@field(standard, stage));
             for (@typeInfo(Stage).@"struct".field_names) |name| {
                 const value = @field(@field(standard, stage), name);
@@ -2998,4 +3053,13 @@ test "the openui budget needs box depth headroom and nonzero fields" {
     limits.openui = GenUILimits.standard;
     limits.openui.?.evaluate.loop_depth_max = 0;
     try std.testing.expectEqual(Violation.Rule.zero, limits.check().?.rule);
+    // Recent slots must cover live ones plus writes in flight: exactly enough passes.
+    limits = ResourceLimits.genui;
+    const transcript = &limits.openui.?.transcript;
+    transcript.recent_count_max = transcript.live_count_max + transcript.write_count_inflight_max;
+    try std.testing.expect(limits.check() == null);
+    transcript.recent_count_max -= 1;
+    const short = limits.check().?;
+    try std.testing.expectEqual(Violation.Rule.below_relationship, short.rule);
+    try std.testing.expectEqualStrings("transcript.recent_count_max", short.field);
 }
