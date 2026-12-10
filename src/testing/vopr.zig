@@ -19,6 +19,7 @@ const images_model = @import("vopr_images_model.zig");
 const file_dialog_model = @import("vopr_file_dialog_model.zig");
 const jobs_model = @import("vopr_jobs_model.zig");
 const runtime_tree_model = @import("vopr_runtime_tree_model.zig");
+const openui_stream_model = @import("vopr_openui_stream_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
 const trace_mod = @import("goldens/trace.zig");
@@ -87,6 +88,7 @@ pub const Workload = enum {
     jobs,
     jobs_main_thread,
     runtime_tree,
+    openui_stream,
 
     fn App(comptime workload: Workload) type {
         return switch (workload) {
@@ -101,6 +103,7 @@ pub const Workload = enum {
             .file_dialog => file_dialog_model.App,
             .jobs, .jobs_main_thread => jobs_model.App,
             .runtime_tree => runtime_tree_model.App,
+            .openui_stream => openui_stream_model.App,
         };
     }
 
@@ -118,6 +121,7 @@ pub const Workload = enum {
             .jobs => jobs_model.JobsModel(.stepped),
             .jobs_main_thread => jobs_model.JobsModel(.main_thread),
             .runtime_tree => runtime_tree_model.RuntimeTreeModel,
+            .openui_stream => openui_stream_model.OpenUIStreamModel,
         };
     }
 };
@@ -126,7 +130,7 @@ pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
-            "runtime_tree] " ++
+            "runtime_tree|openui_stream] " ++
             "[seed] [--verbose]\n", .{});
         return error.InvalidArguments;
     };
@@ -1823,6 +1827,25 @@ test "fuzz: jobs_main_thread vopr" {
 
 test "fuzz: runtime_tree vopr" {
     try fuzzCorpus(.runtime_tree);
+}
+
+test "fuzz: openui_stream vopr" {
+    try fuzzCorpus(.openui_stream);
+}
+
+// Goal: streamed OpenUI frames always match a fresh evaluation of their prefix. Method:
+// run fixed seeds; the model rebuilds every frame's prefix, and this asserts the runs
+// checked both partial and complete frames.
+test "streamed openui frames match their evaluated prefix" {
+    var partial: u32 = 0;
+    var complete: u32 = 0;
+    for ([_]u64{ 1, 2, 3, 5 }) |seed| {
+        const result = try runPairedSeed(.openui_stream, seed);
+        partial += result.stats.partial_frames;
+        complete += result.stats.complete_frames;
+    }
+    try std.testing.expect(partial > 0);
+    try std.testing.expect(complete > 0);
 }
 
 // Goal: random input reshapes runtime trees and reaches the box depth boundary. Method: run

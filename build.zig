@@ -2183,6 +2183,12 @@ fn goldensImports(
         .optimize = optimize,
         .imports = example_imports,
     });
+    const openui_mod = b.createModule(.{
+        .root_source_file = b.path("openui/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "gooey", .module = gooey_mod }},
+    });
     const vopr_invariants_mod = b.createModule(.{
         .root_source_file = b.path("src/testing/vopr_invariants.zig"),
         .target = target,
@@ -2191,6 +2197,7 @@ fn goldensImports(
     });
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "vopr_invariants", .module = vopr_invariants_mod },
+        .{ .name = "gooey-openui", .module = openui_mod },
         .{ .name = "accessible_form_example", .module = accessible_form_mod },
         .{ .name = "background_example", .module = background_mod },
         .{ .name = "actions_example", .module = actions_mod },
