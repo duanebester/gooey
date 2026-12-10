@@ -68,6 +68,7 @@ const apple_examples = [_]ExampleDefinition{
     .{ .name = "shaders", .source = "src/examples/shaders.zig" },
     .{ .name = "shader-button-hover", .source = "src/examples/shader_button_hover.zig" },
     .{ .name = "video-player", .source = "src/examples/video_player.zig" },
+    .{ .name = "openui-demo", .source = "src/examples/openui_demo.zig" },
 };
 
 pub fn build(b: *std.Build) void {
@@ -218,6 +219,9 @@ pub fn build(b: *std.Build) void {
                 example.source,
             );
             if (std.mem.eql(u8, example.name, "todo")) todo_exe = example_exe;
+            if (std.mem.eql(u8, example.name, "openui-demo")) {
+                example_exe.root_module.addImport("gooey-openui", openui_mod);
+            }
         }
         const exe = todo_exe.?;
         // CI builds only this example in release modes, where optimizing every example
