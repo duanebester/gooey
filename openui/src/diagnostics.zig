@@ -154,10 +154,61 @@ fn checkNode(program: anytype, options: Options, visit: Visit, statement: u32, l
         .pool = &program.pool,
         .partial = program.incomplete,
     };
-    _ = catalog.validateCall(options.specs, source, visit.node, statement, &issues);
+    const result = catalog.validateCall(options.specs, source, visit.node, statement, &issues);
     for (issues.slice()) |issue| list.add(fromCatalog(issue.code), statement);
     list.dropped += issues.dropped;
+    if (result.component) |component| {
+        checkSlotReferences(program, options.specs[component], &result.args, statement, list);
+    }
     return true;
+}
+
+/// Section 8.4: a component-only slot rejects data. The catalog sees only literals, so a
+/// reference to a statement that holds data, such as `[rows, Text("n")]` with
+/// `rows = [...]`, is checked here, where statements resolve. Upstream reports it too.
+fn checkSlotReferences(
+    program: anytype,
+    spec: catalog.ComponentSpec,
+    args: *const [catalog.prop_count_max]?u32,
+    statement: u32,
+    list: *List,
+) void {
+    assert(spec.props.len <= catalog.prop_count_max);
+    assert(statement < program.statement_count);
+    for (spec.props, 0..) |prop, index| {
+        if (prop.type != .children) continue;
+        const arg = args[index] orelse continue;
+        const node = program.nodes[arg];
+        if (node.kind != .array) continue;
+        for (program.pool.children(node)) |element| {
+            if (program.nodes[element].kind != .reference) continue;
+            if (program.scoped.isSet(element)) continue;
+            if (referencesData(program, element)) list.add(.type_mismatch, statement);
+        }
+    }
+}
+
+/// Whether a reference resolves, through at most `hops_max` statements, to a data
+/// literal. Anything computed or unresolved is judged at run time instead.
+fn referencesData(program: anytype, start: u32) bool {
+    const hops_max: u32 = 16;
+    assert(start < program.pool.node_count);
+    var at = start;
+    var hops: u32 = 0;
+    while (hops < hops_max) : (hops += 1) {
+        const node = program.nodes[at];
+        switch (node.kind) {
+            .string, .number, .true_value, .false_value, .object, .array => return true,
+            .reference => {
+                const target = program.lookup(program.tokenText(node.a)) orelse return false;
+                assert(target < program.statement_count);
+                at = program.statement_table[target].value;
+            },
+            else => return false,
+        }
+    }
+    // A longer chain is a cycle or unusually deep; the evaluator drops it at run time.
+    return false;
 }
 
 fn isBuiltin(name: []const u8) bool {
@@ -301,4 +352,40 @@ fn givesComponent(program: anytype, options: Options, start: u32) bool {
         }
     }
     return false;
+}
+
+// Goal: section 8.4 for data reached through a name. Method: `rows` holds a list, so
+// `[rows]` in a children slot is one mismatch; a reference to a component and
+// an `@Each` result, which is known only at run time, raise none, as upstream.
+test "a reference to data in a children slot is a type mismatch" {
+    const Text = struct {
+        pub const openui_name = "Text";
+        text: []const u8,
+    };
+    const Card = struct {
+        pub const openui_name = "Card";
+        title: []const u8,
+        children: ?catalog.Children = null,
+    };
+    const specs = comptime catalog.specsOf(&.{ Text, Card });
+    const Program = @import("program.zig").Program(.small);
+    const program = try std.testing.allocator.create(Program);
+    defer std.testing.allocator.destroy(program);
+
+    program.initInPlace();
+    const cases = [_]struct { source: []const u8, mismatches: u32 }{
+        .{ .source = "rows = [Text(\"a\")]\nroot = Card(\"x\", [rows])\n", .mismatches = 1 },
+        .{ .source = "row = Text(\"a\")\nroot = Card(\"x\", [row])\n", .mismatches = 0 },
+        .{ .source = "root = Card(\"x\", [@Each([\"a\"], \"t\", Text(t))])\n", .mismatches = 0 },
+    };
+    for (cases) |case| {
+        try program.build(case.source, null);
+        var items: [8]Diagnostic = undefined;
+        var list: List = .{ .items = &items };
+        collect(program, .{ .specs = specs, .functions = &.{} }, &list);
+        var mismatches: u32 = 0;
+        for (list.slice()) |item| mismatches += @intFromBool(item.code == .type_mismatch);
+        try std.testing.expectEqual(case.mismatches, mismatches);
+        try std.testing.expectEqual(case.mismatches, list.count);
+    }
 }
