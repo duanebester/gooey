@@ -114,7 +114,7 @@ pub const ResourceLimits = struct {
     media: MediaLimits = .none,
 
     pub const profile_names = rung_names ++ [_][]const u8{
-        "embedded", "iphone_standard", "video_4k",
+        "embedded", "iphone_standard", "video_4k", "genui",
     };
 
     pub const rung_names = [_][]const u8{ "nano", "small", "standard", "large", "ceiling" };
@@ -147,6 +147,21 @@ pub const ResourceLimits = struct {
         var value = large;
         value.textures = .video_4k;
         value.media = .one_video;
+        break :blk value;
+    };
+
+    /// Generated UI: `large` with the text path raised to the ceilings. A model's reply can
+    /// be long prose plus many components, and generated content must degrade, never
+    /// exhaust a pool, so frame text, glyphs, shaped runs, and measured strings get the
+    /// most the framework allows. Windows, events, and retained state stay at `large`.
+    pub const genui: ResourceLimits = blk: {
+        var value = large;
+        value.build.text_bytes_frame_max = BuildLimits.ceiling.text_bytes_frame_max;
+        // The ceiling less the debugger overlay's 300 glyphs, which Debug builds reserve
+        // on top of the app's budget.
+        value.paint.glyph_count_frame_max = MAX_GLYPHS_PER_FRAME - 300;
+        value.text = TextLimits.ceiling;
+        value.text.glyph_cache_count_max = TextLimits.ceiling.glyph_cache_count_max - 300;
         break :blk value;
     };
 
@@ -1952,6 +1967,8 @@ pub const FontLimits = struct {
     pub const iphone_standard: FontLimits = standard;
 
     pub const video_4k: FontLimits = large;
+
+    pub const genui: FontLimits = ceiling;
 
     pub const ceiling: FontLimits = .{ .variants = &all_variants };
 
