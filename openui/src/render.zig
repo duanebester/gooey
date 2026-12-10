@@ -35,43 +35,18 @@ const Value = evaluate.Value;
 /// Boxes the app keeps open around the generated tree, root included.
 const app_box_depth_reserve: u32 = 8;
 
-/// The renderer's capacities, next to `program.Limits` in the app's budget.
-pub const Limits = struct {
-    box_depth_max: u32,
-    visit_count_max: u32,
-    stack_count_max: u32,
-    push_count_max: u32,
-    text_bytes_max: u32,
+/// The renderer's capacities, from the app's `ResourceLimits.openui.render`.
+pub const Limits = std.meta.Child(@FieldType(@import("gooey").ResourceLimits, "openui")).Render;
 
-    pub const small: Limits = .{
-        .box_depth_max = 32,
-        .visit_count_max = 512,
-        .stack_count_max = 1024,
-        .push_count_max = 4096,
-        .text_bytes_max = 256,
-    };
-
-    /// For core's `ResourceLimits.genui`: 2,048 components a frame and 16 KiB per string,
-    /// a long paragraph, inside genui's 4 MiB of frame text. The walk stack stays 64 KiB of
-    /// native stack.
-    pub const genui: Limits = .{
-        .box_depth_max = 48,
-        .visit_count_max = 2048,
-        .stack_count_max = 2048,
-        .push_count_max = 16 * 1024,
-        .text_bytes_max = 16 * 1024,
-    };
-
-    /// Relationships among these limits. The one with core's box depth needs the app's
-    /// `ResourceLimits`, so `render` checks it against `cx.limits()`.
-    pub fn validate(comptime self: Limits) void {
-        assert(self.box_depth_max > 0);
-        // A visit pushes its own close plus its children; one stack slot per box is the floor.
-        assert(self.stack_count_max >= self.box_depth_max * 2);
-        assert(self.push_count_max >= self.stack_count_max);
-        assert(self.text_bytes_max > 0);
-    }
-};
+/// Relationships among these limits. The one with core's box depth is checked by
+/// `ResourceLimits.check`, and again by `render` against `cx.limits()`.
+pub fn validate(comptime self: Limits) void {
+    assert(self.box_depth_max > 0);
+    // A visit pushes its own close plus its children; one stack slot per box is the floor.
+    assert(self.stack_count_max >= self.box_depth_max * 2);
+    assert(self.push_count_max >= self.stack_count_max);
+    assert(self.text_bytes_max > 0);
+}
 
 pub const Bound = enum(u8) { box_depth, visit_count, stack_count, push_count, text_bytes };
 
@@ -156,7 +131,7 @@ pub fn render(
     root: Value,
     options: Options,
 ) Stats {
-    comptime limits.validate();
+    comptime validate(limits);
     // The root box and the app's own boxes need room above the generated tree.
     assert(limits.box_depth_max + app_box_depth_reserve <= cx.limits().build.box_depth_max);
     assert(root.tag == .component or root.tag == .null_value);
@@ -580,8 +555,8 @@ test "evaluated props render and a null required prop drops its component" {
     try std.testing.expectEqual(@as(u32, 0), stats.truncated);
 }
 
-const GenuiProgram = program_mod.Program(.genui);
-const GenuiEvaluator = evaluate.Evaluator(.genui, GenuiProgram);
+const GenuiProgram = program_mod.Program(.standard);
+const GenuiEvaluator = evaluate.Evaluator(.standard, GenuiProgram);
 
 const GenuiState = struct {
     evaluator: *GenuiEvaluator = undefined,
@@ -592,7 +567,7 @@ const GenuiState = struct {
 fn genuiRender(cx: *Cx) void {
     const state = cx.state(GenuiState);
     const store = &state.evaluator.store;
-    state.stats = render(cx, .genui, store, state.root, .{ .on_button = null });
+    state.stats = render(cx, .standard, store, state.root, .{ .on_button = null });
 }
 
 const GenuiApp = gooey.App(GenuiState, genuiRender, .{

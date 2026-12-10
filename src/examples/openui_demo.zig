@@ -10,14 +10,17 @@ const Cx = gooey.Cx;
 
 const assert = std.debug.assert;
 
-const Program = openui.program.Program(.genui);
-const Evaluator = openui.evaluate.Evaluator(.genui, Program);
+/// Every openui capacity comes from the app's budget, the one passed to `gooey.App`.
+const app_limits = gooey.ResourceLimits.genui;
+const genui_limits = app_limits.openui.?;
+const Program = openui.program.Program(genui_limits.program);
+const Evaluator = openui.evaluate.Evaluator(genui_limits.evaluate, Program);
 const evaluate_options: openui.evaluate.Options = .{
     .specs = openui.render.specs,
     .functions = &.{},
     .actions = &.{},
 };
-const render_limits: openui.render.Limits = .genui;
+const render_limits = genui_limits.render;
 
 const response =
     \\Here is the dashboard you asked for:
@@ -78,7 +81,7 @@ const name_bytes_max: u32 = 32;
 const button_count_max: u32 = 16;
 
 comptime {
-    assert(response.len <= openui.program.Limits.genui.source_bytes_max);
+    assert(response.len <= genui_limits.program.source_bytes_max);
 }
 
 pub const State = struct {
@@ -122,7 +125,7 @@ pub const App = gooey.App(State, render, .{
     .title = "OpenUI stream",
     .width = 760,
     .height = 940,
-    .limits = .genui,
+    .limits = app_limits,
     .on_init = onInit,
 });
 

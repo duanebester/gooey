@@ -33,70 +33,26 @@ const literals = @import("literals.zig");
 const assert = std.debug.assert;
 const Node = expression.Node;
 
-pub const Limits = struct {
-    /// Elements, object pairs, component props, and action steps across one run.
-    value_count_max: u32,
-    string_bytes_max: u32,
-    /// Pending tasks of the post-order walk; bounds nesting depth times fan-out.
-    work_count_max: u32,
-    /// Operands waiting for their parent; bounds nesting depth times arity.
-    stack_count_max: u32,
-    /// Tasks per run, across state defaults and the root.
-    step_count_max: u32,
-    /// `$` names, declared or read.
-    state_count_max: u32,
-    /// Elements one `@Sort` call may sort.
-    sort_count_max: u32,
-    /// Bytes of one user-set string value kept across runs (`@Set`).
-    override_text_bytes_max: u32,
-    /// `@Each` loops open at once: nesting depth, counting loops inside referenced
-    /// statements' templates.
-    loop_depth_max: u32,
+/// The evaluator's capacities, from the app's `ResourceLimits.openui.evaluate`.
+pub const Limits = std.meta.Child(@FieldType(@import("gooey").ResourceLimits, "openui")).Evaluate;
 
-    pub const small: Limits = .{
-        .value_count_max = 4096,
-        .string_bytes_max = 16 * 1024,
-        .work_count_max = 1024,
-        .stack_count_max = 1024,
-        .step_count_max = 16 * 1024,
-        .state_count_max = 64,
-        .sort_count_max = 256,
-        .override_text_bytes_max = 256,
-        .loop_depth_max = 8,
-    };
-
-    /// For core's `ResourceLimits.genui`: four times `small`'s values and steps, and 256 KiB
-    /// of strings, so a long reply's prose and joined text fit in one run.
-    pub const genui: Limits = .{
-        .value_count_max = 16 * 1024,
-        .string_bytes_max = 256 * 1024,
-        .work_count_max = 4096,
-        .stack_count_max = 4096,
-        .step_count_max = 64 * 1024,
-        .state_count_max = 256,
-        .sort_count_max = 1024,
-        .override_text_bytes_max = 1024,
-        .loop_depth_max = 16,
-    };
-
-    pub fn validate(comptime self: Limits) void {
-        // Container lengths double for pairs; doubling must not overflow `u32`.
-        assert(self.value_count_max > 0);
-        assert(self.value_count_max <= std.math.maxInt(u32) / 2);
-        assert(self.string_bytes_max > 0);
-        assert(self.string_bytes_max <= std.math.maxInt(u32) / 2);
-        assert(self.work_count_max > 0);
-        assert(self.stack_count_max > 0);
-        assert(self.step_count_max > 0);
-        assert(self.sort_count_max <= self.value_count_max);
-        assert(self.override_text_bytes_max > 0);
-        assert(self.loop_depth_max > 0);
-        // Every open loop holds at least its own `.each_next` task.
-        assert(self.loop_depth_max <= self.work_count_max);
-        // A run copies every override's text into the arena; all of them must fit.
-        assert(self.state_count_max * self.override_text_bytes_max <= self.string_bytes_max);
-    }
-};
+pub fn validate(comptime self: Limits) void {
+    // Container lengths double for pairs; doubling must not overflow `u32`.
+    assert(self.value_count_max > 0);
+    assert(self.value_count_max <= std.math.maxInt(u32) / 2);
+    assert(self.string_bytes_max > 0);
+    assert(self.string_bytes_max <= std.math.maxInt(u32) / 2);
+    assert(self.work_count_max > 0);
+    assert(self.stack_count_max > 0);
+    assert(self.step_count_max > 0);
+    assert(self.sort_count_max <= self.value_count_max);
+    assert(self.override_text_bytes_max > 0);
+    assert(self.loop_depth_max > 0);
+    // Every open loop holds at least its own `.each_next` task.
+    assert(self.loop_depth_max <= self.work_count_max);
+    // A run copies every override's text into the arena; all of them must fit.
+    assert(self.state_count_max * self.override_text_bytes_max <= self.string_bytes_max);
+}
 
 /// The limit a run exceeded.
 pub const Limit = enum(u8) { values, string_bytes, work, stack, steps, state, sort, loops };
@@ -416,7 +372,7 @@ fn findFunction(name: []const u8, functions: []const Function) ?Function {
 }
 
 pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
-    comptime limits.validate();
+    comptime validate(limits);
     const statement_max = P.statement_count_max;
     return struct {
         values: [limits.value_count_max]Value,

@@ -20,46 +20,20 @@ const assert = std.debug.assert;
 const Token = lexer.Token;
 const Node = expression.Node;
 
-/// One program's capacities. Today they are this package's own value; the shape is the
-/// one an app-wide `ResourceLimits` entry will take.
-pub const Limits = struct {
-    source_bytes_max: u32,
-    token_count_max: u32,
-    statement_count_max: u32,
-    node_count_max: u32,
-    extra_count_max: u32,
-    unresolved_count_max: u32,
+/// One program's capacities, from the app's `ResourceLimits.openui.program`.
+pub const Limits = std.meta.Child(@FieldType(@import("gooey").ResourceLimits, "openui")).Program;
 
-    pub const small: Limits = .{
-        .source_bytes_max = 16 * 1024,
-        .token_count_max = 4096,
-        .statement_count_max = 256,
-        .node_count_max = 4096,
-        .extra_count_max = 4096,
-        .unresolved_count_max = 64,
-    };
-
-    /// For core's `ResourceLimits.genui`: long replies, 64 KiB of OpenUI per response.
-    pub const genui: Limits = .{
-        .source_bytes_max = 64 * 1024,
-        .token_count_max = 16 * 1024,
-        .statement_count_max = 1024,
-        .node_count_max = 16 * 1024,
-        .extra_count_max = 16 * 1024,
-        .unresolved_count_max = 256,
-    };
-
-    pub fn validate(comptime self: Limits) void {
-        assert(self.statement_count_max > 0);
-        assert(self.unresolved_count_max > 0);
-        // A statement takes a name, `=`, and at least one value token.
-        assert(self.statement_count_max * 3 <= self.token_count_max);
-        // Each token makes at most one node, so the node pool cannot run out first.
-        assert(self.node_count_max >= self.token_count_max);
-        // Each node is a child in at most one list, so child lists cannot run out first.
-        assert(self.extra_count_max >= self.node_count_max);
-    }
-};
+/// Relationships among a program's limits, checked where the program type is built.
+pub fn validate(comptime self: Limits) void {
+    assert(self.statement_count_max > 0);
+    assert(self.unresolved_count_max > 0);
+    // A statement takes a name, `=`, and at least one value token.
+    assert(self.statement_count_max * 3 <= self.token_count_max);
+    // Each token makes at most one node, so the node pool cannot run out first.
+    assert(self.node_count_max >= self.token_count_max);
+    // Each node is a child in at most one list, so child lists cannot run out first.
+    assert(self.extra_count_max >= self.node_count_max);
+}
 
 pub const Kind = enum(u8) { value, state, query, mutation };
 
@@ -79,7 +53,7 @@ pub const Error = error{
 } || prepare.Error || lexer.Error || statements.Error || error{NestingTooDeep};
 
 pub fn Program(comptime limits: Limits) type {
-    comptime limits.validate();
+    comptime validate(limits);
     const bytes = prepare.bytesNeeded(limits.source_bytes_max);
     return struct {
         fenced: [bytes]u8,

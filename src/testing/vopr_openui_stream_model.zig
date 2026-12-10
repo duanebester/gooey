@@ -23,14 +23,21 @@ const Window = internals.window.Window;
 const ElementId = records.ElementId;
 const Action = vopr.Action;
 
-const Program = openui.program.Program(.small);
-const Evaluator = openui.evaluate.Evaluator(.small, Program);
+/// `small` with the small generated-UI budget; every openui capacity comes from it.
+const app_limits = blk: {
+    var value = gooey.ResourceLimits.small;
+    value.openui = .small;
+    break :blk value;
+};
+const genui_limits = app_limits.openui.?;
+const Program = openui.program.Program(genui_limits.program);
+const Evaluator = openui.evaluate.Evaluator(genui_limits.evaluate, Program);
 const evaluate_options: openui.evaluate.Options = .{
     .specs = openui.render.specs,
     .functions = &.{},
     .actions = &.{},
 };
-const render_limits: openui.render.Limits = .small;
+const render_limits = genui_limits.render;
 
 const response =
     \\Here you go:
@@ -73,7 +80,7 @@ const complete_component_count: u32 = 14;
 const complete_button_count: u32 = 2;
 
 comptime {
-    assert(response.len <= openui.program.Limits.small.source_bytes_max);
+    assert(response.len <= genui_limits.program.source_bytes_max);
     assert(status_text_len <= App.limits.a11y.value_bytes_max);
 }
 
@@ -101,7 +108,7 @@ pub const App = gooey.App(State, render, .{
     .title = "OpenUI stream",
     .width = 800,
     .height = 600,
-    .limits = .small,
+    .limits = app_limits,
     .on_init = onInit,
 });
 
