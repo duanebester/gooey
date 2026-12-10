@@ -42,7 +42,9 @@ const response =
     \\header = Text("Tickets: " + $team, "heading")
     \\counts = [42, 17, 8]
     \\kpis = Stack([Metric("Open", counts[0]), Metric("Total", @Sum(counts))], "row")
-    \\card = Card("Needs attention", [Tag("Late", "red"), Text(@Count(counts) + " queues")])
+    \\card = Card("Needs attention", [queue, Text(@Count(counts) + " queues")])
+    \\queue = Stack(@Each(queues, "q", Tag(q, "red")))
+    \\queues = ["Late", "VIP"]
     \\actions = Stack([Button("Assign"), Button("Snooze", "secondary"), cyc], "row")
     \\cyc = Card("Loop", [cyc])
     \\```
@@ -56,16 +58,18 @@ const status_text_len: u32 = 16;
 /// Components or buttons one frame of `response` can hold; the walk asserts against it.
 const value_walk_max: u32 = 256;
 /// The complete response, counted by hand rather than by the parser the model shares with
-/// the app: Stack root, header Text, kpis Stack, two Metrics, the Card with its Tag and
-/// Text, the actions Stack, two Buttons, and `cyc`'s Card, whose self-reference is a
-/// cycle and renders nothing. `banner` is null: `note` is 41 bytes, not under 30.
+/// the app: Stack root, header Text, kpis Stack, two Metrics, the Card with its `@Each`
+/// Stack of two Tags (one per queue) and its Text, the actions Stack, two Buttons, and
+/// `cyc`'s Card, whose self-reference is a cycle and renders nothing. `banner` is null:
+/// `note` is 41 bytes, not under 30. `queues` arrives after `queue`, so while streaming
+/// `queue` waits for it instead of showing an empty loop, and appears whole.
 ///
 /// `banner` is why the tree grows only: it is complete before `note` arrives, and an
 /// unresolved `note` would read as null, so `null < 30` would show the banner's three
 /// components until `note` arrives and hides them (sections 2.3 and 3.1). Streaming
 /// builds hold `banner` back until `note` resolves, and `observe` checks that the
 /// component count never drops from one frame to the next.
-const complete_component_count: u32 = 12;
+const complete_component_count: u32 = 14;
 const complete_button_count: u32 = 2;
 
 comptime {

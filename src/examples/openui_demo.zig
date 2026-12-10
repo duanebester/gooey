@@ -39,9 +39,13 @@ const response =
     \\closed = Metric("Closed today", counts[1])
     \\waiting = Metric("Waiting on customer", counts[2])
     \\total = Metric("Total", @Sum(counts))
-    \\details = Card("Needs attention", [late, vip, note])
-    \\late = Stack([Tag("Late", "red"), Text("Checkout fails on Safari")], "row")
-    \\vip = Stack([Tag("VIP", "green"), Text("Refund request from Acme")], "row")
+    \\details = Card("Needs attention", [queue, note])
+    \\queue = Stack(@Each(tickets, "t", Stack([Tag(t.tag, t.color), Text(t.title)], "row")))
+    \\tickets = [
+    \\  {tag: "Late", color: "red", title: "Checkout fails on Safari"},
+    \\  {tag: "VIP", color: "green", title: "Refund request from Acme"},
+    \\  {tag: "Late", color: "red", title: "Duplicate charge after retry"}
+    \\]
     \\note = Text(@Count(counts) + " queues, " + (counts[0] > 40 ? "over" : "under") + " target")
     \\analysis = Card("What changed", [cause, impact, next])
     \\cause = Text(
