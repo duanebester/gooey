@@ -29,6 +29,7 @@ const std = @import("std");
 const catalog = @import("catalog.zig");
 const expression = @import("expression.zig");
 const literals = @import("literals.zig");
+const record = @import("record.zig");
 
 const assert = std.debug.assert;
 const Node = expression.Node;
@@ -531,6 +532,50 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
                 if (std.mem.eql(u8, override.nameSlice(), name)) return @intCast(index);
             }
             return null;
+        }
+
+        /// The user-set values, for a transcript record. The slices point into the
+        /// evaluator and stay valid until the next `runAction` or `clearOverrides`.
+        pub fn exportOverrides(self: *const Self, out: []record.Override) []const record.Override {
+            assert(self.override_count <= limits.state_count_max);
+            assert(out.len >= self.override_count);
+            for (self.overrides[0..self.override_count], 0..) |*override, index| {
+                const value = override.value;
+                out[index] = .{ .name = override.nameSlice(), .value = switch (value.tag) {
+                    .boolean => .{ .boolean = value.a == 1 },
+                    .number => .{ .number = value.number },
+                    .string => .{ .string = override.text[0..value.b] },
+                    else => .null_value,
+                } };
+            }
+            return out[0..self.override_count];
+        }
+
+        /// Restores user-set values from a recalled record, replacing the current ones.
+        /// `decode` has already checked every name and length against these limits.
+        pub fn importOverrides(self: *Self, overrides: record.OverrideIterator) void {
+            assert(overrides.remaining <= limits.state_count_max);
+            self.clearOverrides();
+            var iterator = overrides;
+            // Proof for the `catch unreachable`: `record.decode` validated every override.
+            while (iterator.next() catch unreachable) |override| {
+                const index = self.override_count;
+                const slot = &self.overrides[index];
+                @memcpy(slot.name[0..override.name.len], override.name);
+                slot.name_len = @intCast(override.name.len);
+                slot.value = switch (override.value) {
+                    .null_value => null_value,
+                    .boolean => |truth| booleanValue(truth),
+                    .number => |number| numberValue(number),
+                    .string => |text| blk: {
+                        assert(text.len <= limits.override_text_bytes_max);
+                        @memcpy(slot.text[0..text.len], text);
+                        break :blk .{ .tag = .string, .a = 0, .b = @intCast(text.len) };
+                    },
+                };
+                self.override_count += 1;
+            }
+            assert(self.override_count == overrides.remaining);
         }
 
         /// Forgets every user-set value, as a fresh conversation would.
@@ -2312,4 +2357,49 @@ test "@Each nesting fills loop_depth_max exactly and fails one past" {
     const over = try runTest(limits, three);
     try std.testing.expectEqual(@as(?Limit, .loops), over.limit);
     try std.testing.expectEqual(Tag.null_value, over.root.tag);
+}
+
+// Goal: user-set values survive a transcript record. Method: set a string and a number,
+// export them into a record, decode it into a fresh evaluator, and check the next run
+// reads both, while an unset name keeps its default.
+test "@Set values round-trip through a transcript record" {
+    const gpa = std.testing.allocator;
+    const program = try gpa.create(TestProgram);
+    defer gpa.destroy(program);
+
+    const Eval = Evaluator(.small, TestProgram);
+    const first = try gpa.create(Eval);
+    defer gpa.destroy(first);
+
+    const second = try gpa.create(Eval);
+    defer gpa.destroy(second);
+
+    program.initInPlace();
+    first.initInPlace();
+    second.initInPlace();
+    const source = "$t = \"a\"\n$n = 1\n$k = 5\nroot = Text($t + $n + $k)\n";
+    try program.build(source, null);
+    _ = first.run(program, test_options);
+    var outcome: ActionOutcome = .{};
+    first.setOverride(first.store.copyString("$t"), first.store.copyString("Mine"), &outcome);
+    first.setOverride(first.store.copyString("$n"), numberValue(2), &outcome);
+    try std.testing.expectEqual(@as(u32, 2), outcome.applied);
+    var exported: [8]record.Override = undefined;
+    const bounds: record.Bounds = .{
+        .text_bytes_max = 256,
+        .override_count_max = 8,
+        .override_text_bytes_max = 64,
+    };
+    var buffer: [1024]u8 = undefined;
+    const bytes = try record.encode(bounds, 1, source, first.exportOverrides(&exported), &buffer);
+    const decoded = try record.decode(bounds, bytes);
+    second.importOverrides(decoded.overrides);
+    const result = second.run(program, test_options);
+    var out: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&out);
+    try writeJson(&second.store, test_specs, result.root, &writer);
+    try std.testing.expectEqualStrings(
+        "{\"type\":\"Text\",\"props\":{\"text\":\"Mine25\"}}",
+        writer.buffered(),
+    );
 }
