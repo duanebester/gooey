@@ -197,6 +197,13 @@ pub fn build(b: *std.Build) void {
         });
         charts_mod.addImport("gooey", mod);
 
+        const openui_mod = b.addModule("gooey-openui", .{
+            .root_source_file = b.path("openui/src/root.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        openui_mod.addImport("gooey", mod);
+
         var todo_exe: ?*std.Build.Step.Compile = null;
         for (apple_examples) |example| {
             const example_exe = addNativeExample(
@@ -254,6 +261,11 @@ pub fn build(b: *std.Build) void {
         });
         const run_charts_tests = b.addRunArtifact(charts_tests);
 
+        const openui_tests = b.addTest(.{ .root_module = openui_mod });
+        const run_openui_tests = b.addRunArtifact(openui_tests);
+        // The conformance runner reads openui/fixtures relative to the repository root.
+        run_openui_tests.setCwd(b.path("."));
+
         const objc_tests = b.addTest(.{ .root_module = objc_mod });
         const run_objc_tests = b.addRunArtifact(objc_tests);
 
@@ -264,6 +276,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_exe_tests.step);
         addGoldens(b, target, optimize, .{ .objc = objc_mod }, test_step);
         test_step.dependOn(&run_charts_tests.step);
+        test_step.dependOn(&run_openui_tests.step);
         test_step.dependOn(&run_objc_tests.step);
         test_step.dependOn(&run_compare_tests.step);
         test_step.dependOn(&run_bench_tests.step);

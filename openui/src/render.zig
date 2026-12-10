@@ -1,0 +1,638 @@
+//! Renders an assembled OpenUI program as native Gooey UI. The walk is iterative: one
+//! fixed work stack of node visits and box closes, opened and closed with `cx.beginBox`
+//! and `cx.endBox`. Generated content must never crash the host (language.md, section 10),
+//! so every bound here degrades output instead of panicking:
+//!
+//! - Box depth stops at `box_depth_max`, below core's `ResourceLimits.build.box_depth_max`.
+//! - A value reused in many places is visited once per use (section 2.3), which can
+//!   grow exponentially, so at most `visit_count_max` components render per frame.
+//! - The work stack holds `stack_count_max` items and takes at most `push_count_max`
+//!   pushes per frame, which bounds the walk loop.
+//! - A string longer than `text_bytes_max` is cut.
+//!
+//! Every degradation counts in `Stats.truncated`, and `Stats.bound` names the first limit
+//! reached, so the app can report it. Raising the named limit removes it.
+//!
+//! The renderer draws the evaluator's value tree (evaluate.zig), built with `specs`. The
+//! evaluator resolves references, cycles, state, and expressions once per rebuild; the
+//! renderer only lays out components and runs every frame.
+//!
+//! Resource sketch, for `Limits.small`: per frame at most 512 components, each one
+//! validation pass over at most 16 props and one box or text node, so at most 512 Gooey
+//! elements and 512 × 256 text bytes read from the evaluator's store, copied by Gooey
+//! into frame storage. The walker lives on the native stack: 1024 work items of 32 bytes,
+//! 32 KiB. At most 4096 pushes run.
+const std = @import("std");
+const gooey = @import("gooey");
+const catalog = @import("catalog.zig");
+const evaluate = @import("evaluate.zig");
+
+const assert = std.debug.assert;
+const ui = gooey.ui;
+const Cx = gooey.Cx;
+const Color = ui.Color;
+const Value = evaluate.Value;
+/// Boxes the app keeps open around the generated tree, root included.
+const app_box_depth_reserve: u32 = 8;
+
+/// The renderer's capacities, next to `program.Limits` in the app's budget.
+pub const Limits = struct {
+    box_depth_max: u32,
+    visit_count_max: u32,
+    stack_count_max: u32,
+    push_count_max: u32,
+    text_bytes_max: u32,
+
+    pub const small: Limits = .{
+        .box_depth_max = 32,
+        .visit_count_max = 512,
+        .stack_count_max = 1024,
+        .push_count_max = 4096,
+        .text_bytes_max = 256,
+    };
+
+    /// For core's `ResourceLimits.genui`: 2,048 components a frame and 16 KiB per string,
+    /// a long paragraph, inside genui's 4 MiB of frame text. The walk stack stays 64 KiB of
+    /// native stack.
+    pub const genui: Limits = .{
+        .box_depth_max = 48,
+        .visit_count_max = 2048,
+        .stack_count_max = 2048,
+        .push_count_max = 16 * 1024,
+        .text_bytes_max = 16 * 1024,
+    };
+
+    /// Relationships among these limits. The one with core's box depth needs the app's
+    /// `ResourceLimits`, so `render` checks it against `cx.limits()`.
+    pub fn validate(comptime self: Limits) void {
+        assert(self.box_depth_max > 0);
+        // A visit pushes its own close plus its children; one stack slot per box is the floor.
+        assert(self.stack_count_max >= self.box_depth_max * 2);
+        assert(self.push_count_max >= self.stack_count_max);
+        assert(self.text_bytes_max > 0);
+    }
+};
+
+pub const Bound = enum(u8) { box_depth, visit_count, stack_count, push_count, text_bytes };
+
+/// The standard catalog. Field order is positional argument order.
+pub const Stack = struct {
+    pub const openui_name = "Stack";
+    children: catalog.Children,
+    direction: ?enum { row, column } = null,
+};
+pub const Card = struct {
+    pub const openui_name = "Card";
+    title: []const u8,
+    children: ?catalog.Children = null,
+};
+pub const Text = struct {
+    pub const openui_name = "Text";
+    text: []const u8,
+    variant: ?enum { body, heading } = null,
+};
+pub const Tag = struct {
+    pub const openui_name = "Tag";
+    text: []const u8,
+    color: ?enum { gray, green, red } = null,
+};
+pub const Metric = struct {
+    pub const openui_name = "Metric";
+    label: []const u8,
+    value: f64,
+};
+pub const Button = struct {
+    pub const openui_name = "Button";
+    label: []const u8,
+    action: ?catalog.Action = null,
+    variant: ?enum { primary, secondary } = null,
+};
+
+pub const components = [_]type{ Stack, Card, Text, Tag, Metric, Button };
+pub const specs = catalog.specsOf(&components);
+pub const root_component = "Stack";
+
+const Kind = enum(u8) { stack, card, text, tag, metric, button };
+
+comptime {
+    // `Kind` follows `components`, so a spec index is its kind.
+    assert(specs.len == @typeInfo(Kind).@"enum".field_names.len);
+    for (specs, @typeInfo(Kind).@"enum".field_names) |spec, name| {
+        assert(std.ascii.eqlIgnoreCase(spec.name, name));
+    }
+}
+
+pub const Options = struct {
+    /// Bound by the app with a `u32` argument; a click sends the button's ordinal in tree
+    /// order among this frame's buttons.
+    on_button: ?gooey.Handler,
+    /// Filled with each rendered button's evaluated action, by ordinal, so a click can
+    /// run it with `Evaluator.runAction`. Buttons past its length get null.
+    button_actions: []Value = &.{},
+};
+
+pub const Stats = struct {
+    visits: u32 = 0,
+    pushes: u32 = 0,
+    /// Buttons rendered, in tree order; a click sends the button's ordinal.
+    buttons: u32 = 0,
+    /// Components skipped or strings cut because a bound was reached.
+    truncated: u32 = 0,
+    /// The first bound reached this frame, the limit to raise.
+    bound: ?Bound = null,
+};
+
+const Item = struct {
+    tag: enum(u8) { visit, close },
+    /// `visit`: the value to render. `close`: unused.
+    value: Value,
+};
+
+/// Renders `root`, a value the evaluator built with `specs`, from `store`.
+pub fn render(
+    cx: *Cx,
+    comptime limits: Limits,
+    store: *const evaluate.Store,
+    root: Value,
+    options: Options,
+) Stats {
+    comptime limits.validate();
+    // The root box and the app's own boxes need room above the generated tree.
+    assert(limits.box_depth_max + app_box_depth_reserve <= cx.limits().build.box_depth_max);
+    assert(root.tag == .component or root.tag == .null_value);
+    const W = Walker(limits);
+    var walker: W = .{ .cx = cx, .store = store, .options = options };
+    if (root.tag != .component) return walker.stats;
+    _ = walker.push(.{ .tag = .visit, .value = root });
+    var guard: u32 = 0;
+    while (walker.count > 0) : (guard += 1) {
+        // Every iteration pops one item, and only `push_count_max` pushes ever happen.
+        assert(guard < limits.push_count_max);
+        walker.count -= 1;
+        walker.step(walker.stack[walker.count]);
+    }
+    assert(walker.depth == 0);
+    assert(walker.stats.pushes <= limits.push_count_max);
+    if (walker.stats.truncated > 0) assert(walker.stats.bound != null);
+    return walker.stats;
+}
+
+fn Walker(comptime limits: Limits) type {
+    return struct {
+        cx: *Cx,
+        store: *const evaluate.Store,
+        options: Options,
+        stack: [limits.stack_count_max]Item = undefined,
+        count: u32 = 0,
+        depth: u32 = 0,
+        stats: Stats = .{},
+
+        const Self = @This();
+
+        fn note(self: *Self, bound: Bound) void {
+            self.stats.truncated += 1;
+            if (self.stats.bound == null) self.stats.bound = bound;
+            assert(self.stats.bound != null);
+            assert(self.stats.truncated > 0);
+        }
+
+        fn push(self: *Self, item: Item) bool {
+            assert(self.count <= limits.stack_count_max);
+            assert(self.stats.pushes <= limits.push_count_max);
+            if (self.stats.pushes == limits.push_count_max) {
+                self.note(.push_count);
+                return false;
+            }
+            if (self.count == limits.stack_count_max) {
+                self.note(.stack_count);
+                return false;
+            }
+            self.stack[self.count] = item;
+            self.count += 1;
+            self.stats.pushes += 1;
+            assert(self.count <= limits.stack_count_max);
+            assert(self.stats.pushes <= limits.push_count_max);
+            return true;
+        }
+
+        fn step(self: *Self, item: Item) void {
+            // The caller popped `item`, so its slot is free.
+            assert(self.count < limits.stack_count_max);
+            assert(self.depth <= limits.box_depth_max);
+            switch (item.tag) {
+                .close => {
+                    assert(self.depth > 0);
+                    self.cx.endBox();
+                    self.depth -= 1;
+                },
+                .visit => self.visit(item.value),
+            }
+        }
+
+        /// Children lists hold components and nulls only (the evaluator filters them), so
+        /// anything else renders nothing.
+        fn visit(self: *Self, value: Value) void {
+            if (value.tag != .component) return;
+            assert(value.component < specs.len);
+            assert(self.stats.visits <= limits.visit_count_max);
+            if (self.stats.visits == limits.visit_count_max) {
+                self.note(.visit_count);
+                return;
+            }
+            self.stats.visits += 1;
+            const props = self.store.span(value);
+            assert(props.len == specs[value.component].props.len);
+            const kind: Kind = @fromBackingInt(@intCast(value.component));
+            self.emit(kind, props, value.a);
+        }
+
+        fn pushList(self: *Self, list: Value) void {
+            if (list.tag != .array) return;
+            const children = self.store.span(list);
+            assert(children.len <= self.store.value_count);
+            var index = children.len;
+            while (index > 0) {
+                index -= 1;
+                if (!self.push(.{ .tag = .visit, .value = children[index] })) return;
+            }
+        }
+
+        fn emit(self: *Self, kind: Kind, props: []const Value, id: u32) void {
+            assert(props.len == specs[@backingInt(kind)].props.len);
+            // A component's props are its span in the store, and every kind has a prop.
+            assert(id < self.store.value_count);
+            switch (kind) {
+                .stack => {
+                    const row = (self.choice(kind, 1, props[1]) orelse 1) == 0;
+                    const box: ui.Box = .{
+                        .style = .{
+                            .direction = if (row) .row else .column,
+                            .gap = 12,
+                            // Fill the parent's width, so wrapped text has a width to wrap at.
+                            .width = .{ .grow = 1 },
+                        },
+                    };
+                    if (!self.open(&box)) return;
+                    self.pushList(props[0]);
+                },
+                .card => self.emitCard(props),
+                .text => {
+                    const heading = (self.choice(kind, 1, props[1]) orelse 0) == 1;
+                    const content = self.string(props[0]) orelse return;
+                    self.cx.render(ui.text(content, .{
+                        .size = if (heading) 20 else 14,
+                        .weight = if (heading) .semibold else .regular,
+                        .wrap = .words,
+                    }));
+                },
+                .tag => self.emitTag(props),
+                .metric => self.emitMetric(props),
+                .button => self.emitButton(props, id),
+            }
+        }
+
+        /// Opens a box and queues its close. At full depth, or with a full work stack, the
+        /// component is skipped instead of exceeding core's limit.
+        fn open(self: *Self, box: *const ui.Box) bool {
+            assert(self.depth <= limits.box_depth_max);
+            if (self.depth == limits.box_depth_max) {
+                self.note(.box_depth);
+                return false;
+            }
+            if (!self.push(.{ .tag = .close, .value = evaluate.null_value })) return false;
+            self.cx.beginBox(box);
+            self.depth += 1;
+            assert(self.depth <= limits.box_depth_max);
+            return true;
+        }
+
+        fn emitCard(self: *Self, props: []const Value) void {
+            assert(props.len == 2);
+            const title = self.string(props[0]) orelse return;
+            const box: ui.Box = .{ .style = .{
+                .padding = .all(16),
+                .gap = 10,
+                .background = .{ .rgba = .white },
+                .border = .{ .width = 1, .color = .{ .rgba = .rgb(0.88, 0.88, 0.9) } },
+                .corner_radius = .all(10),
+                .width = .{ .grow = 1 },
+            } };
+            if (!self.open(&box)) return;
+            assert(self.depth > 0);
+            self.cx.render(ui.text(title, .{ .size = 16, .weight = .semibold }));
+            self.pushList(props[1]);
+        }
+
+        fn emitTag(self: *Self, props: []const Value) void {
+            assert(props.len == 2);
+            const content = self.string(props[0]) orelse return;
+            assert(content.len <= limits.text_bytes_max);
+            const color: Color = switch (self.choice(.tag, 1, props[1]) orelse 0) {
+                1 => .rgb(0.13, 0.55, 0.3),
+                2 => .rgb(0.75, 0.2, 0.2),
+                else => .rgb(0.4, 0.4, 0.45),
+            };
+            self.cx.render(ui.box(.{ .style = .{
+                .padding = .symmetric(8, 3),
+                .background = .{ .rgba = color.withAlpha(0.12) },
+                .corner_radius = .all(6),
+            } }, .{ui.text(content, .{ .size = 12, .color = .{ .rgba = color } })}));
+        }
+
+        fn emitMetric(self: *Self, props: []const Value) void {
+            assert(props.len == 2);
+            const label = self.string(props[0]) orelse return;
+            assert(label.len <= limits.text_bytes_max);
+            if (props[1].tag != .number) return;
+            var number_text: [evaluate.number_text_bytes_max]u8 = undefined;
+            const value = evaluate.formatNumber(props[1].number, &number_text);
+            assert(value.len <= number_text.len);
+            self.cx.render(ui.box(.{ .style = .{ .gap = 2, .width_min = 120 } }, .{
+                ui.text(label, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
+                ui.text(value, .{ .size = 28, .weight = .semibold }),
+            }));
+        }
+
+        fn emitButton(self: *Self, props: []const Value, id: u32) void {
+            assert(props.len == 3);
+            assert(id < self.store.value_count);
+            const label = self.string(props[0]) orelse return;
+            const primary = (self.choice(.button, 2, props[2]) orelse 0) == 0;
+            // The button's ordinal in tree order: stable while text streams in after it,
+            // unlike a store index, which every rebuild reuses. A click handled after a
+            // rebuild names a button by position, never a stale or out-of-range index.
+            const ordinal = self.stats.buttons;
+            self.stats.buttons += 1;
+            if (ordinal < self.options.button_actions.len) {
+                self.options.button_actions[ordinal] = props[1];
+            }
+            var handler = self.options.on_button;
+            if (handler) |*bound| bound.arg = ordinal;
+            // Keyed by ordinal too, so hover and focus stay on a button when streamed
+            // components appear in other parts of the tree.
+            const key: gooey.Key = .{ .index = ordinal };
+            const hovered = self.cx.hovered(self.cx.id(key));
+            const base: Color = if (primary) .rgb(0.2, 0.4, 0.9) else .rgb(0.9, 0.9, 0.93);
+            self.cx.render(ui.box(.{
+                .key = key,
+                .style = .{
+                    .padding = .symmetric(14, 7),
+                    .background = .{ .rgba = if (hovered) base.withAlpha(0.85) else base },
+                    .corner_radius = .all(6),
+                },
+                .on_click = handler,
+                .focusable = handler != null,
+                .a11y = .{ .role = .button, .label = label },
+            }, .{ui.text(label, .{
+                .size = 14,
+                .color = .{ .rgba = if (primary) .white else .rgb(0.15, 0.15, 0.2) },
+            })}));
+        }
+
+        /// A string prop, cut at a codepoint boundary past `text_bytes_max`.
+        fn string(self: *Self, value: Value) ?[]const u8 {
+            if (value.tag != .string) return null;
+            const text = self.store.text(value);
+            if (text.len <= limits.text_bytes_max) return text;
+            self.note(.text_bytes);
+            assert(limits.text_bytes_max < text.len);
+            var cut: usize = limits.text_bytes_max;
+            // A continuation byte is `10xxxxxx`; back up to the codepoint's first byte.
+            while (cut > 0 and text[cut] & 0xC0 == 0x80) cut -= 1;
+            assert(cut <= limits.text_bytes_max);
+            return text[0..cut];
+        }
+
+        /// The index of a choice among the prop's enum tags, from the catalog.
+        fn choice(self: *Self, kind: Kind, prop: u8, value: Value) ?u32 {
+            assert(prop < specs[@backingInt(kind)].props.len);
+            const choices = specs[@backingInt(kind)].props[prop].choices;
+            assert(choices.len > 0);
+            if (value.tag != .string) return null;
+            const text = self.store.text(value);
+            for (choices, 0..) |name, index| {
+                if (std.mem.eql(u8, name, text)) return @intCast(index);
+            }
+            return null;
+        }
+    };
+}
+
+const program_mod = @import("program.zig");
+const TestProgram = program_mod.Program(.small);
+
+const TestEvaluator = evaluate.Evaluator(.small, TestProgram);
+const test_options: evaluate.Options = .{ .specs = specs, .functions = &.{}, .actions = &.{} };
+
+const TestState = struct {
+    evaluator: *TestEvaluator = undefined,
+    root: Value = evaluate.null_value,
+    stats: Stats = .{},
+};
+
+fn testRender(cx: *Cx) void {
+    const state = cx.state(TestState);
+    const store = &state.evaluator.store;
+    state.stats = render(cx, .small, store, state.root, .{ .on_button = null });
+}
+
+const TestApp = gooey.App(TestState, testRender, .{
+    .title = "openui render test",
+    .width = 400,
+    .height = 400,
+    .limits = .small,
+});
+
+const Harness = struct {
+    app: *TestApp,
+    program: *TestProgram,
+    evaluator: *TestEvaluator,
+
+    fn init() !Harness {
+        const program = try std.testing.allocator.create(TestProgram);
+        errdefer std.testing.allocator.destroy(program);
+        program.initInPlace();
+        const evaluator = try std.testing.allocator.create(TestEvaluator);
+        errdefer std.testing.allocator.destroy(evaluator);
+        evaluator.initInPlace();
+        const app = try std.testing.allocator.create(TestApp);
+        errdefer std.testing.allocator.destroy(app);
+        try app.initHeadless(std.testing.allocator, std.testing.io, .{ .scale_factor = 1 });
+        app.state.evaluator = evaluator;
+        return .{ .app = app, .program = program, .evaluator = evaluator };
+    }
+
+    fn deinit(self: *Harness) void {
+        self.app.deinitHeadless();
+        std.testing.allocator.destroy(self.app);
+        std.testing.allocator.destroy(self.evaluator);
+        std.testing.allocator.destroy(self.program);
+    }
+
+    /// Builds `source` and renders one frame; a panic anywhere fails the test.
+    fn frame(self: *Harness, source: []const u8) !Stats {
+        try self.program.build(source, root_component);
+        const result = self.evaluator.run(self.program, test_options);
+        try std.testing.expectEqual(@as(?evaluate.Limit, null), result.limit);
+        self.app.state.root = result.root;
+        self.app.window.render_requested = true;
+        self.app.tick(0);
+        return self.app.state.stats;
+    }
+};
+
+/// `Stack([Stack([... Text("x") ...])])`, `levels` stacks deep.
+fn nested(levels: u32, buffer: []u8) []const u8 {
+    assert(levels <= Limits.small.box_depth_max + 1);
+    var writer = std.Io.Writer.fixed(buffer);
+    writer.writeAll("root = ") catch unreachable;
+    for (0..levels) |_| writer.writeAll("Stack([") catch unreachable;
+    writer.writeAll("Text(\"x\")") catch unreachable;
+    for (0..levels) |_| writer.writeAll("])") catch unreachable;
+    return writer.buffered();
+}
+
+// Goal: generated nesting never reaches core's box limit. Method: exactly
+// `box_depth_max` stacks render whole; one more is skipped and names `box_depth`.
+test "box depth renders the last level and skips one past it" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var buffer: [1024]u8 = undefined;
+    const full = try harness.frame(nested(Limits.small.box_depth_max, &buffer));
+    try std.testing.expectEqual(@as(u32, 0), full.truncated);
+    try std.testing.expectEqual(Limits.small.box_depth_max + 1, full.visits);
+    const over = try harness.frame(nested(Limits.small.box_depth_max + 1, &buffer));
+    try std.testing.expectEqual(Bound.box_depth, over.bound.?);
+    try std.testing.expectEqual(@as(u32, 1), over.truncated);
+}
+
+// Goal: reuse that doubles per level (2^12 = 4096 leaves) stops at the visit cap.
+// Method: each statement lists the next one twice.
+test "exponential reuse stops at visit_count_max" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writer.writeAll("root = Stack([s0])\n");
+    for (0..12) |level| {
+        try writer.print("s{d} = Stack([s{d}, s{d}])\n", .{ level, level + 1, level + 1 });
+    }
+    try writer.writeAll("s12 = Text(\"leaf\")\n");
+    const stats = try harness.frame(writer.buffered());
+    try std.testing.expectEqual(Limits.small.visit_count_max, stats.visits);
+    try std.testing.expect(stats.bound != null);
+    try std.testing.expect(stats.pushes <= Limits.small.push_count_max);
+}
+
+// Goal: evaluation/003. A cycle renders each statement once on the path, then stops.
+test "a reference cycle renders once and terminates" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    const source = "root = Stack([a])\na = Card(\"A\", [b])\nb = Card(\"B\", [a])";
+    const stats = try harness.frame(source);
+    try std.testing.expectEqual(@as(u32, 3), stats.visits);
+    try std.testing.expectEqual(@as(u32, 0), stats.truncated);
+}
+
+// Goal: streaming must give a valid render after every chunk (section 4). Method: render
+// every byte prefix of a response with fences, strings, and nesting; none may panic, and
+// the full text renders every component.
+test "every prefix of a streamed response renders" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    const response =
+        \\Sure:
+        \\```openui
+        \\root = Stack([head, Card("Totals", [Metric("Open", 4), row])])
+        \\head = Text("Tickets \"today\"", "heading")
+        \\row = Stack([Tag("Late", "red"), Button("Go")], "row")
+        \\```
+    ;
+    var visits_max: u32 = 0;
+    for (0..response.len + 1) |length| {
+        const stats = try harness.frame(response[0..length]);
+        try std.testing.expectEqual(@as(u32, 0), stats.truncated);
+        visits_max = @max(visits_max, stats.visits);
+    }
+    try std.testing.expectEqual(@as(u32, 7), visits_max);
+}
+
+// Goal: a string past `text_bytes_max` is cut and reported, never a crash.
+test "a long string is cut and names text_bytes" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writer.writeAll("root = Stack([Text(\"");
+    try writer.splatByteAll('a', Limits.small.text_bytes_max + 1);
+    try writer.writeAll("\")])");
+    const stats = try harness.frame(writer.buffered());
+    try std.testing.expectEqual(Bound.text_bytes, stats.bound.?);
+}
+
+// Goal: props come from evaluation. Method: a required prop given by an expression keeps
+// its component, and one that evaluates to null drops it, so one Text of two renders.
+test "evaluated props render and a null required prop drops its component" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    const stats = try harness.frame("root = Stack([Text(\"a\" + 1), Text($unset)])\n");
+    try std.testing.expectEqual(@as(u32, 2), stats.visits);
+    try std.testing.expectEqual(@as(u32, 0), stats.truncated);
+}
+
+const GenuiProgram = program_mod.Program(.genui);
+const GenuiEvaluator = evaluate.Evaluator(.genui, GenuiProgram);
+
+const GenuiState = struct {
+    evaluator: *GenuiEvaluator = undefined,
+    root: Value = evaluate.null_value,
+    stats: Stats = .{},
+};
+
+fn genuiRender(cx: *Cx) void {
+    const state = cx.state(GenuiState);
+    const store = &state.evaluator.store;
+    state.stats = render(cx, .genui, store, state.root, .{ .on_button = null });
+}
+
+const GenuiApp = gooey.App(GenuiState, genuiRender, .{
+    .title = "openui genui test",
+    .width = 400,
+    .height = 400,
+    .limits = .genui,
+});
+
+// Goal: the genui profiles carry long prose. Method: a 10 KiB paragraph, 40 times
+// `small`'s text cap, renders whole under core's `genui` limits with no bound reached.
+test "the genui profile renders a long paragraph without cutting it" {
+    const gpa = std.testing.allocator;
+    const program = try gpa.create(GenuiProgram);
+    defer gpa.destroy(program);
+
+    const evaluator = try gpa.create(GenuiEvaluator);
+    defer gpa.destroy(evaluator);
+
+    const app = try gpa.create(GenuiApp);
+    defer gpa.destroy(app);
+
+    const source = try gpa.alloc(u8, 11 * 1024);
+    defer gpa.free(source);
+
+    program.initInPlace();
+    evaluator.initInPlace();
+    try app.initHeadless(gpa, std.testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var writer = std.Io.Writer.fixed(source);
+    try writer.writeAll("root = Stack([Text(\"");
+    for (0..10 * 1024 / 8) |_| try writer.writeAll("lorem i ");
+    try writer.writeAll("\")])\n");
+    try program.build(writer.buffered(), root_component);
+    const result = evaluator.run(program, test_options);
+    try std.testing.expectEqual(@as(?evaluate.Limit, null), result.limit);
+    app.state.evaluator = evaluator;
+    app.state.root = result.root;
+    app.window.render_requested = true;
+    app.tick(0);
+    try std.testing.expectEqual(@as(u32, 2), app.state.stats.visits);
+    try std.testing.expectEqual(@as(?Bound, null), app.state.stats.bound);
+}
