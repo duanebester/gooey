@@ -264,13 +264,42 @@ pub const Options = struct {
 /// `$` names longer than this are not kept by `@Set`.
 pub const override_name_bytes_max: u32 = 64;
 
+/// Steps one click hands the app, such as `@ToAssistant` then `@OpenUrl`. Upstream runs
+/// every step in order; a model writes a few, so a ninth step is rejected, not dropped
+/// silently.
+pub const external_step_count_max: u8 = 8;
+
+/// A step the app performs itself: `@ToAssistant(message, context?)`, `@OpenUrl(url)`,
+/// `@Run(ref)`, or a custom action. `args` are its evaluated arguments, valid until the
+/// next run.
+pub const ExternalStep = struct {
+    name: []const u8,
+    args: []const Value,
+};
+
 pub const ActionOutcome = struct {
     /// `@Set` and `@Reset` steps that changed state; rebuild to show them.
     applied: u32 = 0,
-    /// Steps that could not apply, such as a list value or a full overrides table.
+    /// Steps that could not apply, such as a list value, a full overrides table, or an
+    /// external step past `external_step_count_max`.
     rejected: u32 = 0,
-    /// The first step the app performs itself. Valid until the next run.
-    external: ?[]const u8 = null,
+    /// The steps the app performs itself, in click order. Valid until the next run.
+    external_steps: [external_step_count_max]ExternalStep = undefined,
+    external_count: u8 = 0,
+
+    pub fn external(self: *const ActionOutcome) []const ExternalStep {
+        assert(self.external_count <= external_step_count_max);
+        return self.external_steps[0..self.external_count];
+    }
+
+    /// Records a step for the app, or rejects it once the list is full.
+    pub fn addExternal(self: *ActionOutcome, step: ExternalStep) void {
+        assert(step.name.len > 0);
+        assert(self.external_count <= external_step_count_max);
+        if (self.external_count == external_step_count_max) return countRejected(self);
+        self.external_steps[self.external_count] = step;
+        self.external_count += 1;
+    }
 };
 
 fn countRejected(outcome: *ActionOutcome) void {
@@ -542,8 +571,8 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
         }
 
         /// Runs a button's evaluated action: `@Set` and `@Reset` change the overrides,
-        /// which the next `run` applies, and the first other step (`@ToAssistant`,
-        /// `@OpenUrl`, `@Run`, or a custom action) is returned for the app to perform.
+        /// which the next `run` applies, and every other step (`@ToAssistant`,
+        /// `@OpenUrl`, `@Run`, or a custom action) is returned in order for the app.
         /// `action` must come from the latest run; the store is valid until the next.
         pub fn runAction(self: *Self, action: Value) ActionOutcome {
             assert(self.work_count == 0);
@@ -580,7 +609,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
                 for (values) |target| self.resetOverride(target, outcome);
                 return;
             }
-            if (outcome.external == null) outcome.external = step;
+            outcome.addExternal(.{ .name = step, .args = values });
         }
 
         /// Keeps a scalar for a `$` name. Lists and objects are not kept: their values
@@ -2246,10 +2275,53 @@ test "button actions set and reset state across runs" {
         steps[round % 2] = action;
         const outcome = evaluator.runAction(action);
         try std.testing.expectEqual(@as(u32, 1), outcome.applied);
-        if (round < 2) try std.testing.expectEqualStrings("ToAssistant", outcome.external.?);
+        if (round < 2) {
+            try std.testing.expectEqual(@as(usize, 1), outcome.external().len);
+            const step = outcome.external()[0];
+            try std.testing.expectEqualStrings("ToAssistant", step.name);
+            try std.testing.expectEqualStrings("bumped", evaluator.store.text(step.args[0]));
+        } else {
+            try std.testing.expectEqual(@as(usize, 0), outcome.external().len);
+        }
         const result = evaluator.run(program, test_options);
         const props = evaluator.store.span(result.root);
         try std.testing.expectEqualStrings(text, evaluator.store.text(props[0]));
+    }
+}
+
+// Goal: one click reports at most `external_step_count_max` steps, and the step past it is
+// rejected, not dropped silently. Method: an action of exactly the limit reports every
+// step in order with its argument; one more step reports the same list and one rejection.
+test "an action fills the external step limit exactly and rejects one past" {
+    const gpa = std.testing.allocator;
+    const program = try gpa.create(TestProgram);
+    defer gpa.destroy(program);
+    const evaluator = try gpa.create(Evaluator(test_limits.evaluate, TestProgram));
+    defer gpa.destroy(evaluator);
+    program.initInPlace();
+    evaluator.initInPlace();
+    const source = comptime blk: {
+        var steps: []const u8 = "@OpenUrl(\"0\")";
+        for (1..external_step_count_max) |index| {
+            steps = steps ++ ", @OpenUrl(\"" ++ [1]u8{'0' + index} ++ "\")";
+        }
+        const over = steps ++ ", @OpenUrl(\"8\")";
+        break :blk "root = Text(\"x\")\nfull = Action([" ++ steps ++ "])\n" ++
+            "over = Action([" ++ over ++ "])\n";
+    };
+    comptime assert(external_step_count_max == 8);
+    try program.build(source, null);
+    for ([_][]const u8{ "full", "over" }, [_]u32{ 0, 1 }) |name, rejected| {
+        _ = evaluator.run(program, test_options);
+        const action = evaluator.evaluate(.{ .step = .statement, .node = program.lookup(name).? });
+        const outcome = evaluator.runAction(action);
+        try std.testing.expectEqual(rejected, outcome.rejected);
+        try std.testing.expectEqual(@as(usize, external_step_count_max), outcome.external().len);
+        for (outcome.external(), 0..) |step, index| {
+            const digit = [1]u8{@intCast('0' + index)};
+            try std.testing.expectEqualStrings("OpenUrl", step.name);
+            try std.testing.expectEqualStrings(&digit, evaluator.store.text(step.args[0]));
+        }
     }
 }
 

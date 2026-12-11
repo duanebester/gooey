@@ -50,6 +50,8 @@ pub fn Reply(comptime limits: GenUILimits) type {
         result: evaluate.Result,
         /// Each rendered Button's action, by ordinal, from the latest frame.
         button_actions: [button_count_max]Value,
+        /// Each rendered Button's label, by ordinal, for a Button without an action.
+        button_labels: [button_count_max]Value,
         /// Each rendered Image's key and `src`, by ordinal, from the latest frame.
         image_keys: [image_count_max]gooey.images.Key,
         image_sources: [image_count_max]Value,
@@ -125,14 +127,45 @@ pub fn Reply(comptime limits: GenUILimits) type {
         }
 
         /// Runs the action of the Button with this ordinal, as `render`'s `on_button`
-        /// handler reports it. `@Set` and `@Reset` show on the next frame.
+        /// handler reports it. `@Set` and `@Reset` show on the next frame; the outcome's
+        /// `external()` steps are the app's to perform, in order. A Button without an
+        /// action sends its label, as upstream's `@ToAssistant(label)` does.
         pub fn press(self: *Self, ordinal: u32) evaluate.ActionOutcome {
             assert(ordinal < button_count_max);
             // A Button exists only in a rendered reply, so there is text behind it.
             assert(self.text_bytes > 0);
-            const outcome = self.evaluator.runAction(self.button_actions[ordinal]);
+            const action = self.button_actions[ordinal];
+            if (evaluate.isNull(action)) {
+                assert(self.button_labels[ordinal].tag == .string);
+                var outcome: evaluate.ActionOutcome = .{};
+                outcome.addExternal(.{
+                    .name = "ToAssistant",
+                    .args = self.button_labels[ordinal..][0..1],
+                });
+                assert(outcome.external().len == 1);
+                return outcome;
+            }
+            const outcome = self.evaluator.runAction(action);
             if (outcome.applied > 0) self.stale = true;
             return outcome;
+        }
+
+        /// A step argument's text, such as `@ToAssistant`'s message or `@OpenUrl`'s url,
+        /// or null when it is not a string. Valid until the next `update`.
+        pub fn argText(self: *const Self, arg: Value) ?[]const u8 {
+            assert(@backingInt(arg.tag) <= @backingInt(evaluate.Tag.binding));
+            if (arg.tag != .string) return null;
+            const result = self.evaluator.store.text(arg);
+            assert(result.len == arg.b);
+            return result;
+        }
+
+        /// Writes a step argument as JSON, such as `@ToAssistant`'s hidden `context`,
+        /// for the app to pass to the model. Iterative, with a fixed stack.
+        pub fn writeArgJson(self: *const Self, arg: Value, writer: *std.Io.Writer) !void {
+            assert(@backingInt(arg.tag) <= @backingInt(evaluate.Tag.binding));
+            assert(self.options.specs.len > 0);
+            try evaluate.writeJson(&self.evaluator.store, self.options.specs, arg, writer);
         }
 
         /// Rebuilds if anything changed, then draws the tree. `on_button` is the app's
@@ -145,6 +178,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
             const stats = render_mod.render(cx, limits.render, store, self.result.root, .{
                 .on_button = on_button,
                 .button_actions = &self.button_actions,
+                .button_labels = &self.button_labels,
                 .image_keys = &self.image_keys,
                 .image_sources = &self.image_sources,
             });
@@ -301,4 +335,56 @@ test "Image components report their sources in tree order" {
     try std.testing.expectEqualStrings("b.png", reply.imageSource(1));
     const expected = gooey.images.keyOf("b.png").source_hash;
     try std.testing.expectEqual(expected, reply.image_keys[1].source_hash);
+}
+
+// Goal: a click hands the app every external step with its arguments, as upstream's
+// action plan does. Method: a Button without an action sends its label as
+// `@ToAssistant(label)`; a bare step and a two-step `Action` report their steps in order,
+// with the message, the hidden context as JSON, and the url readable through the reply.
+test "press reports external steps with their arguments in click order" {
+    const State = struct { reply: *TestReply = undefined };
+    const App = gooey.App(State, struct {
+        fn render(cx: *gooey.Cx) void {
+            _ = cx.state(State).reply.render(cx, null);
+        }
+    }.render, .{ .title = "press", .width = 800, .height = 600, .limits = .small });
+    const app = try std.testing.allocator.create(App);
+    defer std.testing.allocator.destroy(app);
+    const reply = try createTestReply();
+    defer std.testing.allocator.destroy(reply);
+
+    try app.initHeadless(std.testing.allocator, std.testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    try reply.feed(
+        \\root = Stack([Button("Tell me more"), Button("Hi", @ToAssistant("hello")), go])
+        \\go = Button("Go", Action([@ToAssistant("Why?", {id: 42}), @OpenUrl("https://x.dev")]))
+    );
+    reply.finish();
+    app.state.reply = reply;
+    app.window.render_requested = true;
+    app.tick(0);
+
+    const label = reply.press(0);
+    try std.testing.expectEqual(@as(usize, 1), label.external().len);
+    try std.testing.expectEqualStrings("ToAssistant", label.external()[0].name);
+    try std.testing.expectEqual(@as(usize, 1), label.external()[0].args.len);
+    const message = reply.argText(label.external()[0].args[0]).?;
+    try std.testing.expectEqualStrings("Tell me more", message);
+
+    const bare = reply.press(1);
+    try std.testing.expectEqual(@as(usize, 1), bare.external().len);
+    try std.testing.expectEqualStrings("hello", reply.argText(bare.external()[0].args[0]).?);
+
+    const plan = reply.press(2);
+    const steps = plan.external();
+    try std.testing.expectEqual(@as(usize, 2), steps.len);
+    try std.testing.expectEqualStrings("ToAssistant", steps[0].name);
+    try std.testing.expectEqualStrings("Why?", reply.argText(steps[0].args[0]).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), reply.argText(steps[0].args[1]));
+    var buffer: [64]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try reply.writeArgJson(steps[0].args[1], &writer);
+    try std.testing.expectEqualStrings("{\"id\":42}", writer.buffered());
+    try std.testing.expectEqualStrings("OpenUrl", steps[1].name);
+    try std.testing.expectEqualStrings("https://x.dev", reply.argText(steps[1].args[0]).?);
 }

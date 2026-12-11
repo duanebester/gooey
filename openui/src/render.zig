@@ -116,6 +116,9 @@ pub const Options = struct {
     /// Filled with each rendered button's evaluated action, by ordinal, so a click can
     /// run it with `Evaluator.runAction`. Buttons past its length get null.
     button_actions: []Value = &.{},
+    /// Filled with each rendered button's label, by ordinal, beside `button_actions`, so
+    /// a button without an action can send its label (upstream's `@ToAssistant(label)`).
+    button_labels: []Value = &.{},
     /// Filled with each rendered Image's key, by ordinal. The paint callback reads it
     /// after the walk, so it must outlive the frame's build. Images past its length are
     /// skipped and counted in `Stats.truncated`.
@@ -393,8 +396,10 @@ fn Walker(comptime limits: Limits) type {
             // rebuild names a button by position, never a stale or out-of-range index.
             const ordinal = self.stats.buttons;
             self.stats.buttons += 1;
+            assert(self.options.button_labels.len == self.options.button_actions.len);
             if (ordinal < self.options.button_actions.len) {
                 self.options.button_actions[ordinal] = props[1];
+                self.options.button_labels[ordinal] = props[0];
             }
             var handler = self.options.on_button;
             if (handler) |*bound| bound.arg = ordinal;
