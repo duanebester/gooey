@@ -531,6 +531,13 @@ pub fn build(b: *std.Build) void {
         });
         charts_mod.addImport("gooey", mod);
 
+        const openui_mod = b.addModule("gooey-openui", .{
+            .root_source_file = b.path("openui/src/root.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        openui_mod.addImport("gooey", mod);
+
         const linux_examples = [_]ExampleDefinition{
             .{ .name = "lucide-demo", .source = "src/examples/lucide_demo.zig" },
             .{ .name = "animation", .source = "src/examples/animation.zig" },
@@ -713,6 +720,13 @@ pub fn build(b: *std.Build) void {
         if (!skip_shader_compile) charts_tests.step.dependOn(compile_shaders_step);
         const run_charts_tests = b.addRunArtifact(charts_tests);
 
+        const openui_tests = b.addTest(.{ .root_module = openui_mod, .use_llvm = true });
+        linkLinuxLibraries(openui_tests, linux_backend);
+        if (!skip_shader_compile) openui_tests.step.dependOn(compile_shaders_step);
+        const run_openui_tests = b.addRunArtifact(openui_tests);
+        // The conformance runner reads openui/fixtures relative to the repository root.
+        run_openui_tests.setCwd(b.path("."));
+
         const watcher_tests = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/tools/watcher.zig"),
@@ -728,6 +742,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_mod_tests.step);
         test_step.dependOn(&run_components_tests.step);
         test_step.dependOn(&run_charts_tests.step);
+        test_step.dependOn(&run_openui_tests.step);
         test_step.dependOn(&run_watcher_tests.step);
         addGoldens(b, target, optimize, .{
             .linux_backend = linux_backend,
