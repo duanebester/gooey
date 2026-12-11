@@ -52,31 +52,38 @@ pub const Bound = enum(u8) { box_depth, visit_count, stack_count, push_count, te
 /// The standard catalog. Field order is positional argument order.
 pub const Stack = struct {
     pub const openui_name = "Stack";
+    pub const openui_description =
+        "Lays out its children in a column, or a row; every reply's root";
     children: catalog.Children,
     direction: ?enum { row, column } = null,
 };
 pub const Card = struct {
     pub const openui_name = "Card";
+    pub const openui_description = "A titled panel that groups related content";
     title: []const u8,
     children: ?catalog.Children = null,
 };
 pub const Text = struct {
     pub const openui_name = "Text";
+    pub const openui_description = "A paragraph of prose, or a heading";
     text: []const u8,
     variant: ?enum { body, heading } = null,
 };
 pub const Tag = struct {
     pub const openui_name = "Tag";
+    pub const openui_description = "A short colored label, such as a status";
     text: []const u8,
     color: ?enum { gray, green, red } = null,
 };
 pub const Metric = struct {
     pub const openui_name = "Metric";
+    pub const openui_description = "A labeled number, such as a KPI";
     label: []const u8,
     value: f64,
 };
 pub const Button = struct {
     pub const openui_name = "Button";
+    pub const openui_description = "A clickable button";
     label: []const u8,
     action: ?catalog.Action = null,
     variant: ?enum { primary, secondary } = null,
@@ -87,6 +94,7 @@ pub const Button = struct {
 /// `gooey.images.keyOf(src)`. Until then the image's box stays empty.
 pub const Image = struct {
     pub const openui_name = "Image";
+    pub const openui_description = "A picture by URL, fit inside a 320x200 box";
     src: []const u8,
     alt: ?[]const u8 = null,
 };
