@@ -4924,6 +4924,86 @@ test "images: a missing file fails once and is not read again" {
     try testing.expectEqual(@as(u32, 0), app.window.images.landed_count);
 }
 
+const FedState = struct { key: gooey.internals.images.ImageKey = undefined };
+
+fn fedImageRender(cx: *Cx) void {
+    const state = cx.state(FedState);
+    cx.render(ui.paint(FedState, state, fedImagePaint, .{
+        .width = .{ .fixed = 50 },
+        .height = .{ .fixed = 50 },
+    }));
+}
+
+fn fedImagePaint(state: *const FedState, painter: *ui.Painter) void {
+    painter.imageKey(state.key, painter.bounds, .{ .fit = .contain });
+}
+
+const FedApp = gooey.App(FedState, fedImageRender, .{
+    .title = "Fed",
+    .width = 100,
+    .height = 100,
+    .limits = gooey.ResourceLimits.small,
+});
+
+fn settleFed(app: anytype, key: gooey.internals.images.ImageKey, now: *u64) !void {
+    var attempt: u32 = 0;
+    while (attempt < 5_000) : (attempt += 1) {
+        const loader = &app.window.images;
+        if (loader.status(app.window.resources.image_atlas, key) != .pending) return;
+        try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
+        now.* += 1;
+        app.window.render_requested = true;
+        app.tick(now.*);
+    }
+    return error.DecodeNeverLanded;
+}
+
+// Goal: fed bytes decode and draw; bad input is an operating error. Method: feed a real
+// PNG and see one image sprite. A corrupt feed reports failed and frees its slot. Bytes
+// exactly the feed limit are accepted; one past is ImageTooLarge; with the only slot
+// pending, a second key is ImageBusy.
+test "images: fed bytes draw, corrupt bytes fail, and the feed limits fail one past" {
+    const images_mod = gooey.internals.images;
+    const app = try testing.allocator.create(FedApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const loader = &app.window.images;
+    const atlas = app.window.resources.image_atlas;
+    var png_buffer: [16 * 1024]u8 = undefined;
+    const png = try std.Io.Dir.cwd().readFile(testing.io, "assets/gooey-logo-320.png", &png_buffer);
+    app.state.key = images_mod.keyOf("logo");
+    try loader.feed(app.state.key, png);
+    try loader.feed(app.state.key, png); // Pending already: a no-op.
+    var now: u64 = 0;
+    try settleFed(app, app.state.key, &now);
+    try testing.expectEqual(images_mod.Status.ready, loader.status(atlas, app.state.key));
+    now += 1;
+    app.window.render_requested = true;
+    app.tick(now);
+    var sprites: [4]internals.records.Sprite = undefined;
+    try testing.expectEqual(@as(u32, 1), imageSprites(app.window.rendered(), &sprites));
+
+    const bad = images_mod.keyOf("bad");
+    try loader.feed(bad, "not an image");
+    try settleFed(app, bad, &now);
+    try testing.expectEqual(images_mod.Status.failed, loader.status(atlas, bad));
+    try testing.expect(!loader.feed_busy[0]);
+
+    const limit = gooey.ResourceLimits.small.atlas.image_feed_bytes_max;
+    const big = try testing.allocator.alloc(u8, limit + 1);
+    defer testing.allocator.free(big);
+    @memset(big, 0);
+    const huge = images_mod.keyOf("huge");
+    try testing.expectError(error.ImageTooLarge, loader.feed(huge, big));
+    // `small` has two feed slots: fill both, then a third key is busy.
+    try loader.feed(huge, big[0..limit]);
+    try loader.feed(images_mod.keyOf("second"), big[0..1]);
+    try testing.expectError(error.ImageBusy, loader.feed(images_mod.keyOf("next"), png));
+    try settleFed(app, huge, &now);
+    try testing.expectEqual(images_mod.Status.failed, loader.status(atlas, huge));
+}
+
 test "dashboard draws every chart within .standard and t switches its theme" {
     const App = dashboard.App;
     const app = try testing.allocator.create(App);

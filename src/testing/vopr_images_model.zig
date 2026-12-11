@@ -36,19 +36,27 @@ pub const slots = [slot_count]Slot{
     .{ .width = 75, .height = 50, .fit = .fill, .color = ui.Color.hex(0x456789) },
 };
 
+/// Odd images are fed: the app hands Gooey their bytes, as if fetched, instead of a path.
+/// Gooey keys a fed name and a path the same way, so the model tells them apart by index.
+pub fn isFed(path: u32) bool {
+    assert(path < path_count);
+    return path % 2 == 1;
+}
+
 pub fn pathIndex(page: u32, slot: u32) u32 {
     assert(page < page_count);
     assert(slot < slot_count);
     return (2 * page + slot) % path_count;
 }
 
-const Cell = struct { path: []const u8, slot: *const Slot };
+const Cell = struct { path: []const u8, slot: *const Slot, fed: bool };
 
 const cells: [page_count][slot_count]Cell = blk: {
     var table: [page_count][slot_count]Cell = undefined;
     for (0..page_count) |page| {
         for (0..slot_count) |slot| {
-            table[page][slot] = .{ .path = paths[pathIndex(page, slot)], .slot = &slots[slot] };
+            const path = pathIndex(page, slot);
+            table[page][slot] = .{ .path = paths[path], .slot = &slots[slot], .fed = isFed(path) };
         }
     }
     break :blk table;
@@ -56,22 +64,55 @@ const cells: [page_count][slot_count]Cell = blk: {
 
 pub const State = struct {
     page: u32 = 0,
+    /// Page turns so far; each feeds its page, so the model replays every one in order,
+    /// even several in one drain.
+    turns: u32 = 0,
+    /// Feeds refused because every feed slot was taken; the model predicts each one.
+    feeds_busy: u32 = 0,
 
-    pub fn next(self: *State) void {
+    pub fn next(self: *State, effects: *gooey.Effects) void {
         assert(self.page < page_count);
         self.page = (self.page + 1) % page_count;
+        self.turns += 1;
+        self.feedPage(effects);
+    }
+
+    /// Feeds the page's fed images, in slot order. The bytes are stand-ins: the stepped
+    /// decoder ignores them, and the copy still exercises the slot pool.
+    fn feedPage(self: *State, effects: *gooey.Effects) void {
+        assert(self.page < page_count);
+        for (0..slot_count) |slot| {
+            const path = pathIndex(self.page, @intCast(slot));
+            if (!isFed(path)) continue;
+            const name = paths[path];
+            effects.feedImage(gooey.images.keyOf(name), name) catch |err| switch (err) {
+                error.ImageBusy => self.feeds_busy += 1,
+                // Proof: every name is far below every profile's feed byte limit.
+                error.ImageTooLarge => unreachable,
+            };
+        }
     }
 };
+
+fn onInit(state: *State, _: gooey.Init, effects: *gooey.Effects) void {
+    assert(state.page == 0);
+    state.feedPage(effects);
+}
 
 pub const App = gooey.App(State, render, .{
     .title = "VOPR images",
     .width = 640,
     .height = 320,
     .limits = .small,
+    .on_init = onInit,
 });
 
 comptime {
     assert(App.limits.atlas.image_request_count_max == path_count);
+    // Two fed images a page and two feed slots: a page turn while the last page's fed
+    // images still decode is refused, which the model must predict.
+    assert(App.limits.atlas.image_feed_count_max == 2);
+    for (paths) |name| assert(name.len <= App.limits.atlas.image_feed_bytes_max);
     assert(App.limits.paint.image_count_frame_max >= slot_count);
 }
 
@@ -107,7 +148,12 @@ fn paintCell(cell: *const Cell, painter: *ui.Painter) void {
     assert(cell.path.len > 0);
     assert(painter.bounds.width > 0);
     painter.fill(painter.bounds, cell.slot.color);
-    painter.image(cell.path, painter.bounds, .{ .fit = cell.slot.fit });
+    if (cell.fed) {
+        const key = gooey.images.keyOf(cell.path);
+        painter.imageKey(key, painter.bounds, .{ .fit = cell.slot.fit });
+    } else {
+        painter.image(cell.path, painter.bounds, .{ .fit = cell.slot.fit });
+    }
 }
 
 const PathState = enum { idle, queued, delivered, cached, failed };
@@ -126,6 +172,8 @@ pub const ImagesModel = struct {
     pushed: ?Action.ImageDecode,
     delivered: ?Delivered,
     scale_factor_built: f32,
+    /// Feeds replayed so far: `on_init`'s, then one per page turn.
+    feeds_seen: u32,
     counts: Stats,
 
     pub const action_kinds: []const vopr.ActionKind = &.{
@@ -148,6 +196,8 @@ pub const ImagesModel = struct {
         builds_to_land_max: u64,
         queued_max: u32,
         drawn: u32,
+        fed: u32,
+        feeds_busy: u32,
 
         const zero: Stats = .{
             .requests = 0,
@@ -159,15 +209,18 @@ pub const ImagesModel = struct {
             .builds_to_land_max = 0,
             .queued_max = 0,
             .drawn = 0,
+            .fed = 0,
+            .feeds_busy = 0,
         };
 
         pub fn format(self: Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
             try writer.print("{d} requests, {d} landed ({d} off screen, up to {d} builds " ++
                 "late), {d} failed, {d} deferred, {d} scale clears, {d} queued at most, " ++
-                "{d} images drawn", .{
+                "{d} images drawn, {d} fed, {d} feeds busy", .{
                 self.requests,           self.landed,     self.landed_offscreen,
                 self.builds_to_land_max, self.failed,     self.deferred,
                 self.scale_clears,       self.queued_max, self.drawn,
+                self.fed,                self.feeds_busy,
             });
         }
     };
@@ -182,6 +235,7 @@ pub const ImagesModel = struct {
         self.pushed = null;
         self.delivered = null;
         self.scale_factor_built = 2;
+        self.feeds_seen = 0;
         self.counts = .zero;
     }
 
@@ -223,11 +277,18 @@ pub const ImagesModel = struct {
     }
 
     pub fn endDrain(self: *ImagesModel, window: *Window, published: bool) void {
+        const app: *const App = @fieldParentPtr("window", window);
+        // `on_init` and each page turn feed in a handler, before this drain renders.
+        const feeds_total = app.state.turns + 1;
+        assert(self.feeds_seen <= feeds_total);
+        while (self.feeds_seen < feeds_total) : (self.feeds_seen += 1) {
+            self.feed(self.feeds_seen % page_count, window.frame_number);
+        }
+        assert((self.feeds_seen - 1) % page_count == app.state.page);
         if (published) {
             const frame = window.built();
             if (frame.scale_factor != self.scale_factor_built) self.clearScale(frame.scale_factor);
             self.land(window, frame.frame_number);
-            const app: *const App = @fieldParentPtr("window", window);
             const page = app.state.page;
             self.request(page, frame.frame_number);
             checkFrame(self, frame, page);
@@ -237,6 +298,10 @@ pub const ImagesModel = struct {
 
     pub fn check(self: *const ImagesModel, state: *const State, step: u64) void {
         assert(self.fifo_count <= path_count);
+        if (state.feeds_busy != self.counts.feeds_busy) {
+            std.debug.panic("vopr images model: after step {d} the app saw {d} busy feeds; " ++
+                "the model expects {d}", .{ step, state.feeds_busy, self.counts.feeds_busy });
+        }
         if (state.page < page_count) return;
         std.debug.panic("vopr images model: page {d} after step {d}", .{ state.page, step });
     }
@@ -288,19 +353,53 @@ pub const ImagesModel = struct {
         if (!onPage(app.state.page, path)) self.counts.landed_offscreen += 1;
     }
 
+    /// Mirrors `State.feedPage`: an idle or failed fed image is queued when a feed slot is
+    /// free, else refused as busy. Queued and delivered fed images hold their slots.
+    fn feed(self: *ImagesModel, page: u32, frame_number: u64) void {
+        assert(page < page_count);
+        for (0..slot_count) |slot| {
+            const path = pathIndex(page, @intCast(slot));
+            if (!isFed(path)) continue;
+            const state = self.states[path];
+            if (state != .idle and state != .failed) continue;
+            if (self.feedSlotsHeld() == App.limits.atlas.image_feed_count_max) {
+                self.counts.feeds_busy += 1;
+                continue;
+            }
+            self.enqueue(path, frame_number);
+            self.counts.fed += 1;
+        }
+    }
+
+    fn feedSlotsHeld(self: *const ImagesModel) u32 {
+        var held: u32 = 0;
+        for (self.states, 0..) |state, path| {
+            if (!isFed(@intCast(path))) continue;
+            if (state == .queued or state == .delivered) held += 1;
+        }
+        assert(held <= App.limits.atlas.image_feed_count_max);
+        return held;
+    }
+
+    fn enqueue(self: *ImagesModel, path: u32, frame_number: u64) void {
+        assert(self.fifo_count < path_count);
+        assert(self.states[path] == .idle or self.states[path] == .failed);
+        self.fifo[(self.fifo_head + self.fifo_count) % path_count] = path;
+        self.fifo_count += 1;
+        self.states[path] = .queued;
+        self.requested_frame[path] = frame_number;
+        self.counts.queued_max = @max(self.counts.queued_max, self.fifo_count);
+    }
+
     fn request(self: *ImagesModel, page: u32, frame_number: u64) void {
         assert(page < page_count);
         for (0..slot_count) |slot| {
             const path = pathIndex(page, @intCast(slot));
+            if (isFed(path)) continue; // Painted by key: fed only by the app.
             if (self.states[path] != .idle) continue;
-            assert(self.fifo_count < path_count);
-            self.fifo[(self.fifo_head + self.fifo_count) % path_count] = path;
-            self.fifo_count += 1;
-            self.states[path] = .queued;
-            self.requested_frame[path] = frame_number;
+            self.enqueue(path, frame_number);
             self.counts.requests += 1;
         }
-        self.counts.queued_max = @max(self.counts.queued_max, self.fifo_count);
     }
 
     fn checkLoader(self: *const ImagesModel, window: *Window) void {

@@ -8,7 +8,7 @@ const image_mod = @import("../image/mod.zig");
 const assert = std.debug.assert;
 
 const ImageAtlas = image_mod.ImageAtlas;
-const ImageKey = image_mod.ImageKey;
+pub const ImageKey = image_mod.ImageKey;
 
 pub const supported = !builtin.single_threaded and !builtin.cpu.arch.isWasm();
 
@@ -19,6 +19,15 @@ pub const WakeService = struct {
     wake: *const fn (context: *anyopaque) void,
 };
 
+/// The key for an image the app feeds, from a name it chooses: a URL, a database ID, or a
+/// content hash. The same name always yields the same key.
+pub fn keyOf(name: []const u8) ImageKey {
+    assert(name.len > 0);
+    const key = ImageKey.initFromPath(name, null, null, 1);
+    assert(key.target_width == 0);
+    return key;
+}
+
 pub fn keyFor(path: []const u8) ImageKey {
     assert(path.len > 0);
     const key = ImageKey.initFromPath(path, null, null, 1);
@@ -26,13 +35,26 @@ pub fn keyFor(path: []const u8) ImageKey {
     return key;
 }
 
+/// Feeding an image is an operating error when it does not fit: fed bytes come from the
+/// network or a model, so the app gets an error to handle instead of a panic.
+pub const FeedError = error{ ImageTooLarge, ImageBusy };
+
+/// Where an image stands, for an app showing a placeholder or retrying.
+pub const Status = enum { none, pending, ready, failed };
+
 const Entry = struct {
     state: State,
+    source: Source,
     source_hash: u64,
     path_len: u32,
     path: []u8,
+    /// `fed` only: the feed slot holding the encoded bytes, and their length.
+    feed_slot: u32,
+    feed_bytes: u32,
 
     const State = enum(u8) { free, pending, failed };
+    /// `path`: Gooey reads the file (`Painter.image`). `fed`: the app handed over bytes.
+    const Source = enum(u8) { path, fed };
 
     fn pathSlice(self: *const Entry) []const u8 {
         assert(self.state != .free);
@@ -60,6 +82,12 @@ pub const Loader = struct {
     staging_free: std.Io.Semaphore,
     staging: []u8,
     staging_used_max: usize,
+    /// One slot of `image_feed_bytes_max` per fed image in flight, each a reservation
+    /// touched only when fed. The main thread fills a slot before queuing its entry; the
+    /// worker reads it; the main thread frees it when the decode lands.
+    feed_slots: [][]u8,
+    feed_busy: []bool,
+    feed_used_max: []u32,
     completions: *events.CompletionRing,
     landed: ?events.ImageDecoded,
     wake_mutex: std.Io.Mutex,
@@ -107,6 +135,8 @@ pub const Loader = struct {
             &.{};
         errdefer if (supported) reservation.release(u8, self.staging, 0);
         self.staging_used_max = 0;
+        try self.initFeedSlots(gpa, limits);
+        errdefer self.deinitFeedSlots(gpa);
         self.completions = completions;
         self.landed = null;
         self.wake_mutex = .init;
@@ -132,6 +162,7 @@ pub const Loader = struct {
         }
         if (self.asset_dir) |dir| dir.close(self.io);
         if (supported) reservation.release(u8, self.staging, self.staging_used_max);
+        self.deinitFeedSlots(gpa);
         gpa.free(self.requests);
         gpa.free(self.path_bytes);
         gpa.free(self.entries);
@@ -168,14 +199,113 @@ pub const Loader = struct {
         });
         const entry = &self.entries[index];
         entry.state = .pending;
+        entry.source = .path;
         entry.source_hash = key.source_hash;
         entry.path_len = @intCast(path.len);
+        entry.feed_slot = 0;
+        entry.feed_bytes = 0;
         @memcpy(entry.path[0..path.len], path);
+        self.enqueue(index);
+    }
+
+    fn initFeedSlots(
+        self: *Loader,
+        gpa: std.mem.Allocator,
+        limits: *const limits_mod.AtlasLimits,
+    ) !void {
+        assert(limits.image_feed_count_max <= limits.image_request_count_max);
+        assert(limits.image_feed_bytes_max < limits.image_decode_bytes_max);
+        const count = if (supported) limits.image_feed_count_max else 0;
+        self.feed_slots = try gpa.alloc([]u8, count);
+        errdefer gpa.free(self.feed_slots);
+        self.feed_busy = try gpa.alloc(bool, count);
+        errdefer gpa.free(self.feed_busy);
+        self.feed_used_max = try gpa.alloc(u32, count);
+        errdefer gpa.free(self.feed_used_max);
+        var reserved: u32 = 0;
+        errdefer for (self.feed_slots[0..reserved]) |slot| reservation.release(u8, slot, 0);
+        while (reserved < count) : (reserved += 1) {
+            self.feed_slots[reserved] = try reservation.reserve(u8, limits.image_feed_bytes_max);
+        }
+        @memset(self.feed_busy, false);
+        @memset(self.feed_used_max, 0);
+        assert(self.feed_slots.len == self.feed_busy.len);
+    }
+
+    fn deinitFeedSlots(self: *Loader, gpa: std.mem.Allocator) void {
+        assert(self.feed_slots.len == self.feed_used_max.len);
+        for (self.feed_slots, self.feed_used_max) |slot, used| {
+            reservation.release(u8, slot, used);
+        }
+        gpa.free(self.feed_used_max);
+        gpa.free(self.feed_busy);
+        gpa.free(self.feed_slots);
+    }
+
+    /// Copies an encoded image into a feed slot and queues its decode under `key`. A key
+    /// already pending is a no-op (the caller skips keys already drawn), so feeding every
+    /// frame is safe; a failed fed key is decoded again. The caller may free `bytes` on return.
+    pub fn feed(self: *Loader, key: ImageKey, bytes: []const u8) FeedError!void {
+        assert(bytes.len > 0);
+        assert(self.feed_slots.len == self.feed_busy.len);
+        if (!supported) std.debug.panic("feedImage needs the native decode worker; the " ++
+            "web build does not decode fed images yet", .{});
+        if (self.feed_slots.len == 0) return error.ImageBusy;
+        if (bytes.len > self.feed_slots[0].len) return error.ImageTooLarge;
+        const found = self.find(key.source_hash);
+        if (found) |existing| {
+            const entry = &self.entries[existing];
+            if (entry.state != .failed or entry.source != .fed) return;
+        }
+        // Claim nothing until both a slot and an entry are certain, so a busy feed leaves
+        // a failed key failed instead of half-reset.
+        const slot = std.mem.indexOfScalar(bool, self.feed_busy, false) orelse {
+            return error.ImageBusy;
+        };
+        const index = found orelse self.freeEntry() orelse return error.ImageBusy;
+        const length: u32 = @intCast(bytes.len);
+        @memcpy(self.feed_slots[slot][0..length], bytes);
+        self.feed_busy[slot] = true;
+        self.feed_used_max[slot] = @max(self.feed_used_max[slot], length);
+        const entry = &self.entries[index];
+        entry.* = .{
+            .state = .pending,
+            .source = .fed,
+            .source_hash = key.source_hash,
+            .path_len = 0,
+            .path = entry.path,
+            .feed_slot = @intCast(slot),
+            .feed_bytes = length,
+        };
+        self.enqueue(@intCast(index));
+        assert(self.feed_busy[slot]);
+    }
+
+    /// Ready once drawn from the atlas; pending or failed while the loader tracks it.
+    pub fn status(self: *const Loader, atlas: *ImageAtlas, key: ImageKey) Status {
+        assert(self.requests.len >= self.entries.len);
+        if (atlas.get(key) != null) return .ready;
+        const index = self.find(key.source_hash) orelse return .none;
+        const state = self.entries[index].state;
+        assert(state != .free);
+        return if (state == .pending) .pending else .failed;
+    }
+
+    fn enqueue(self: *Loader, index: u32) void {
+        assert(index < self.entries.len);
+        assert(self.entries[index].state == .pending);
         const head = self.request_head.load(.monotonic);
         assert(head -% self.request_tail.load(.acquire) < self.entries.len);
         self.requests[head & (@as(u32, @intCast(self.requests.len)) - 1)] = index;
         self.request_head.store(head +% 1, .release);
         if (self.mode == .worker) self.request_ready.post(self.io);
+    }
+
+    fn freeFeedSlot(self: *Loader, entry: *const Entry) void {
+        if (entry.source != .fed) return;
+        assert(entry.feed_slot < self.feed_busy.len);
+        assert(self.feed_busy[entry.feed_slot]);
+        self.feed_busy[entry.feed_slot] = false;
     }
 
     pub fn takeStepped(self: *Loader) ?u32 {
@@ -213,7 +343,9 @@ pub const Loader = struct {
         assert(pixel_bytes <= self.staging.len - decoded.pixel_offset);
         const side_max = atlas.atlas.size - 2;
         if (decoded.width > side_max or decoded.height > side_max) {
-            panicTooLarge(entry, decoded, atlas.atlas.size);
+            if (entry.source == .path) panicTooLarge(entry, decoded, atlas.atlas.size);
+            self.landFailure(entry, error.ImageTooLarge);
+            return .none;
         }
         const pixels = self.staging[decoded.pixel_offset..][0..pixel_bytes];
         const key = ImageKey{
@@ -224,6 +356,7 @@ pub const Loader = struct {
         _ = atlas.cacheRgba(key, decoded.width, decoded.height, pixels) catch |err| switch (err) {
             error.UploadDeferred => return .deferred,
         };
+        self.freeFeedSlot(entry);
         entry.state = .free;
         self.release();
         self.landed_count += 1;
@@ -232,6 +365,16 @@ pub const Loader = struct {
 
     fn landFailure(self: *Loader, entry: *Entry, failure: anyerror) void {
         assert(entry.state == .pending);
+        if (entry.source == .fed) {
+            std.log.warn("fed image {x} failed: {s}; it draws nothing", .{
+                entry.source_hash,
+                @errorName(failure),
+            });
+            self.freeFeedSlot(entry);
+            entry.state = .failed;
+            self.release();
+            return;
+        }
         if (failure == error.StagingExhausted) {
             std.debug.panic("image \"{s}\" does not fit the decode staging: capacity {d} B. " ++
                 "Raise ResourceLimits.atlas.image_decode_bytes_max.", .{
@@ -309,7 +452,13 @@ pub const Loader = struct {
         assert(entry.state == .pending);
         var peak = PeakAllocator{ .fixed = undefined, .peak = 0 };
         const dir = self.asset_dir orelse std.Io.Dir.cwd();
-        const image = decodeInto(self.io, dir, entry.pathSlice(), self.staging, &peak);
+        const image = switch (entry.source) {
+            .path => decodeInto(self.io, dir, entry.pathSlice(), self.staging, &peak),
+            .fed => fed: {
+                const bytes = self.feed_slots[entry.feed_slot][0..entry.feed_bytes];
+                break :fed decodeBytes(bytes, self.staging, &peak);
+            },
+        };
         self.staging_used_max = @max(self.staging_used_max, peak.base + peak.peak);
         const decoded = image catch |err| return .{
             .entry = index,
@@ -349,6 +498,20 @@ fn decodeInto(
     const read = try file.readPositionalAll(io, bytes, 0);
     if (read != bytes.len) return error.EndOfStream;
     peak.fixed = .init(staging[bytes.len..]);
+    const image = image_mod.loader.loadFromMemory(peak.allocator(), bytes) catch |err| {
+        return if (err == error.OutOfMemory) error.StagingExhausted else err;
+    };
+    assert(image.width > 0);
+    assert(image.height > 0);
+    return .{ .width = image.width, .height = image.height, .pixels = image.pixels };
+}
+
+/// Decodes bytes the app fed; the pixels land at the start of staging.
+fn decodeBytes(bytes: []const u8, staging: []u8, peak: *PeakAllocator) !Decoded {
+    assert(bytes.len > 0);
+    assert(staging.len > bytes.len);
+    peak.base = 0;
+    peak.fixed = .init(staging);
     const image = image_mod.loader.loadFromMemory(peak.allocator(), bytes) catch |err| {
         return if (err == error.OutOfMemory) error.StagingExhausted else err;
     };

@@ -11,6 +11,7 @@ const a11y_types = @import("../accessibility/types.zig");
 const layout_mod = @import("../layout/layout.zig");
 const image_mod = @import("../image/mod.zig");
 const images_mod = @import("images.zig");
+const ImageKey = images_mod.ImageKey;
 const TextureSlot = @import("texture_slots.zig").TextureSlot;
 
 const assert = std.debug.assert;
@@ -173,6 +174,13 @@ pub const Painter = struct {
         const paint_target = targetOf(self);
         if (paint_target.culled) return;
         emitImage(paint_target.window, path, bounds, options);
+    }
+
+    /// Draws an image the app fed under `key`; nothing until its decode lands.
+    pub fn imageKey(self: *Painter, key: ImageKey, bounds: Rect, options: ImageStyle) void {
+        const paint_target = targetOf(self);
+        if (paint_target.culled) return;
+        emitImageKey(paint_target.window, key, bounds, options);
     }
 
     pub fn texture(self: *Painter, slot: TextureSlot, bounds: Rect, options: TextureStyle) void {
@@ -1903,10 +1911,18 @@ fn emitImage(window: *Window, path: []const u8, bounds: Rect, options: ImageStyl
     assert(options.opacity <= 1);
     if (bounds.width <= 0 or bounds.height <= 0) return;
     const key = images_mod.keyFor(path);
-    const cached = window.resources.image_atlas.get(key) orelse {
+    if (window.resources.image_atlas.get(key) == null) {
         window.images.request(path, key, window.frame_number);
         return;
-    };
+    }
+    emitImageKey(window, key, bounds, options);
+}
+
+fn emitImageKey(window: *Window, key: ImageKey, bounds: Rect, options: ImageStyle) void {
+    assert(options.grayscale >= 0);
+    assert(options.opacity <= 1);
+    if (bounds.width <= 0 or bounds.height <= 0) return;
+    const cached = window.resources.image_atlas.get(key) orelse return;
     assert(cached.region.width > 0);
     const fit = ImageAtlas.calculateFitResult(
         @floatFromInt(cached.source_width),

@@ -1135,6 +1135,12 @@ pub const AtlasLimits = struct {
     svg_rasterization_count_frame_max: u32,
     image_entry_count_max: u32,
     image_path_bytes_max: u32,
+    /// Slots for encoded bytes the app hands over with `feedImage`, at most one per
+    /// request. Reserved as address space and only touched when fed.
+    image_feed_count_max: u32,
+    /// Encoded bytes one fed image may hold, below the decode staging so the decoded
+    /// pixels still fit it.
+    image_feed_bytes_max: u32,
 
     pub const nano: AtlasLimits = .{
         .upload_bytes_frame_max = 256 * 1024,
@@ -1150,6 +1156,8 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 8,
         .image_path_bytes_max = 1_024,
+        .image_feed_count_max = 1,
+        .image_feed_bytes_max = 128 * 1024,
     };
 
     pub const embedded: AtlasLimits = .{
@@ -1166,6 +1174,8 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 16,
         .image_path_bytes_max = 1_024,
+        .image_feed_count_max = 1,
+        .image_feed_bytes_max = 384 * 384,
     };
 
     pub const small: AtlasLimits = .{
@@ -1182,6 +1192,8 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 32,
         .image_path_bytes_max = 1_024,
+        .image_feed_count_max = 2,
+        .image_feed_bytes_max = 512 * 1024,
     };
 
     pub const standard: AtlasLimits = .{
@@ -1198,6 +1210,8 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 256,
         .image_path_bytes_max = 1_024,
+        .image_feed_count_max = 4,
+        .image_feed_bytes_max = 2 * 1024 * 1024,
     };
 
     pub const large: AtlasLimits = .{
@@ -1214,6 +1228,8 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 16,
         .image_entry_count_max = 1_024,
         .image_path_bytes_max = 1_024,
+        .image_feed_count_max = 8,
+        .image_feed_bytes_max = 6 * 1024 * 1024,
     };
 
     pub const ceiling: AtlasLimits = .{
@@ -1230,6 +1246,8 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = MAX_SVG_RASTERIZATIONS_PER_FRAME,
         .image_entry_count_max = MAX_IMAGE_ENTRIES,
         .image_path_bytes_max = MAX_IMAGE_PATH_BYTES,
+        .image_feed_count_max = MAX_IMAGE_REQUESTS,
+        .image_feed_bytes_max = MAX_IMAGE_DECODE_BYTES / 4,
     };
 
     pub fn check(self: *const AtlasLimits) ?Violation {
@@ -1298,6 +1316,22 @@ pub const AtlasLimits = struct {
                 .value = self.image_entry_count_max,
                 .bound = self.image_request_count_max,
             };
+        }
+        if (self.image_feed_count_max > self.image_request_count_max) {
+            return relationship(
+                .atlas,
+                "image_feed_count_max",
+                self.image_feed_count_max,
+                self.image_request_count_max,
+            );
+        }
+        if (self.image_feed_bytes_max >= self.image_decode_bytes_max) {
+            return relationship(
+                .atlas,
+                "image_feed_bytes_max",
+                self.image_feed_bytes_max,
+                self.image_decode_bytes_max - 1,
+            );
         }
         if (self.svg_size < self.svg_icon_size_max + 2) {
             return .{

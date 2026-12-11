@@ -1566,6 +1566,7 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     effects.store = window.store;
     effects.jobs = &window.jobs;
     effects.media = &window.media;
+    effects.images = .{ .loader = &window.images, .atlas = window.resources.image_atlas };
     effects.rendered = window.rendered();
     effects.focused_id = window.focus;
     effects.gesture_idle = window.drag.phase == .idle and window.capture.id == .root;

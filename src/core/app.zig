@@ -502,6 +502,10 @@ pub fn App(
                 effects.store = &self.store;
                 effects.jobs = &self.window.jobs;
                 effects.media = &self.window.media;
+                effects.images = .{
+                    .loader = &self.window.images,
+                    .atlas = self.window.resources.image_atlas,
+                };
                 on_init(&self.state, self.process, &effects);
                 assert(effects.file_dialog == null);
                 self.store.freeRemoved();

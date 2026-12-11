@@ -1904,6 +1904,8 @@ test "two instances fed the same bytes draw the same frames" {
     const images = try runPairedSeed(.images, 1);
     try std.testing.expect(images.stats.landed > 0);
     try std.testing.expect(images.stats.drawn > 0);
+    try std.testing.expect(images.stats.fed > 0);
+    try std.testing.expect(images.stats.feeds_busy > 0);
     const dialogs = try runPairedSeed(.file_dialog, 9);
     try std.testing.expect(dialogs.stats.completions > 0);
     try std.testing.expect(dialogs.stats.refused_waiting > 0);

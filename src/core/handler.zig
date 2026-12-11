@@ -12,6 +12,8 @@ const retained_mod = @import("retained.zig");
 const records = @import("records.zig");
 const jobs = @import("jobs.zig");
 const media = @import("media.zig");
+const images = @import("images.zig");
+const ImageAtlas = @import("../image/mod.zig").ImageAtlas;
 const ScrollTarget = @import("element.zig").ScrollTarget;
 
 const assert = std.debug.assert;
@@ -211,6 +213,8 @@ pub const Effects = struct {
     jobs: ?*jobs.Pool,
     job: ?jobs.Delivery,
     media: ?*media.Players,
+    /// The window's image loader and atlas, for `feedImage`.
+    images: ?ImageFeed,
     video: ?media.Event,
     scroll_request: ?ScrollRequest,
     dialogs: ?DialogView,
@@ -316,6 +320,7 @@ pub const Effects = struct {
             .jobs = null,
             .job = null,
             .media = null,
+            .images = null,
             .video = null,
             .scroll_request = null,
             .dialogs = null,
@@ -488,6 +493,24 @@ pub const Effects = struct {
 
     pub fn completionEvent(self: *const Effects) ?*const events.Completion {
         return self.completion;
+    }
+
+    pub const ImageFeed = struct { loader: *images.Loader, atlas: *ImageAtlas };
+
+    /// Hands Gooey an encoded image the app fetched, under `key` from `images.keyOf`.
+    /// The bytes are copied, so the caller may free them on return. Draw it with
+    /// `Painter.imageKey`; a full feed pool returns `error.ImageBusy`, so retry later.
+    pub fn feedImage(
+        self: *Effects,
+        key: images.ImageKey,
+        bytes: []const u8,
+    ) images.FeedError!void {
+        assert(bytes.len > 0);
+        const feed = self.images orelse std.debug.panic("effects.feedImage outside a handler", .{});
+        // Already in the atlas: nothing to decode, and its loader entry is long freed.
+        if (feed.atlas.get(key) != null) return;
+        try feed.loader.feed(key, bytes);
+        self.render_requested = true;
     }
 
     pub fn requestRender(self: *Effects) void {
