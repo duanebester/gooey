@@ -46,6 +46,11 @@ pub const Done = struct {
 pub const Handlers = struct {
     on_result: ?Handler = null,
     on_done: Handler,
+    /// Storage the job reads or fills besides its input, such as a buffer too large to
+    /// copy. It must outlive the job; app state does, since jobs are joined before
+    /// `on_deinit`. The spawn's start signal orders the main thread's writes before the
+    /// job's reads, and `on_done` orders the job's writes before the main thread's reads.
+    context: ?*anyopaque = null,
 };
 
 pub fn Job(comptime Result: type) type {
@@ -63,6 +68,14 @@ pub fn Job(comptime Result: type) type {
         pub fn cancelled(self: *const Self) bool {
             assert(self.slot < self.pool.slots.len);
             return self.pool.cancelRequested(self.slot);
+        }
+
+        /// The `context` the spawn passed; spawning without one is a programmer error.
+        pub fn context(self: *const Self, comptime T: type) *T {
+            assert(self.slot < self.pool.slots.len);
+            const pointer = self.pool.slots[self.slot].handlers.context orelse
+                std.debug.panic("gooey job: context() on a job spawned without one", .{});
+            return @ptrCast(@alignCast(pointer));
         }
 
         pub fn post(self: *Self, result: *const Result) bool {
