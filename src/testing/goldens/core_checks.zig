@@ -4924,10 +4924,15 @@ test "images: a missing file fails once and is not read again" {
     try testing.expectEqual(@as(u32, 0), app.window.images.landed_count);
 }
 
-const FedState = struct { key: gooey.internals.images.ImageKey = undefined };
+const FedState = struct {
+    key: gooey.internals.images.ImageKey = undefined,
+    // What the latest build saw, so a test can pin status to the frame that lands the image.
+    status_built: gooey.internals.images.Status = .none,
+};
 
 fn fedImageRender(cx: *Cx) void {
     const state = cx.state(FedState);
+    state.status_built = cx.imageStatus(state.key);
     cx.render(ui.paint(FedState, state, fedImagePaint, .{
         .width = .{ .fixed = 50 },
         .height = .{ .fixed = 50 },
@@ -4961,7 +4966,7 @@ fn settleFed(app: anytype, key: gooey.internals.images.ImageKey, now: *u64) !voi
 // Goal: fed bytes decode and draw; bad input is an operating error. Method: feed a real
 // PNG and see one image sprite. A corrupt feed reports failed and frees its slot. Bytes
 // exactly the feed limit are accepted; one past is ImageTooLarge; with the only slot
-// pending, a second key is ImageBusy.
+// pending, a second key is ImageBusy. The build that lands the image already sees it ready.
 test "images: fed bytes draw, corrupt bytes fail, and the feed limits fail one past" {
     const images_mod = gooey.internals.images;
     const app = try testing.allocator.create(FedApp);
@@ -4978,6 +4983,7 @@ test "images: fed bytes draw, corrupt bytes fail, and the feed limits fail one p
     var now: u64 = 0;
     try settleFed(app, app.state.key, &now);
     try testing.expectEqual(images_mod.Status.ready, loader.status(atlas, app.state.key));
+    try testing.expectEqual(images_mod.Status.ready, app.state.status_built);
     now += 1;
     app.window.render_requested = true;
     app.tick(now);

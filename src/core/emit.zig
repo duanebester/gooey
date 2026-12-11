@@ -243,9 +243,6 @@ const clip_depth_max: u32 = limits_mod.MAX_CLIP_STACK_DEPTH;
 pub fn emit(window: *Window) void {
     window.assertPhase(.emit);
     window.resources.svg_atlas.resetFrameBudget();
-    if (window.images.land(window.resources.image_atlas) == .deferred) {
-        window.render_requested = true;
-    }
     assert(window.layout.elements.items().len == window.node_count);
     emitAccessibility(window);
     var layers_open = LayerQueue{ .roots = undefined, .len = 0, .opened = 0 };
