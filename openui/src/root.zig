@@ -12,6 +12,8 @@ pub const diagnostics = @import("diagnostics.zig");
 pub const evaluate = @import("evaluate.zig");
 pub const merge = @import("merge.zig");
 pub const transcript = @import("transcript.zig");
+pub const reply = @import("reply.zig");
+pub const Reply = reply.Reply;
 
 // Goal: every core ceiling is a coherent budget for this package. Method: build each
 // stage's type from the ceilings, which runs its comptime relationship checks.
@@ -35,6 +37,7 @@ test {
     _ = diagnostics;
     _ = merge;
     _ = transcript;
+    _ = reply;
     _ = @import("conformance.zig");
     _ = @import("simulation.zig");
 }

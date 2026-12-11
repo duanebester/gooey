@@ -59,6 +59,7 @@ const app_limits = blk: {
 };
 const genui_limits = app_limits.openui.?;
 const Program = openui.program.Program(genui_limits.program);
+const Reply = openui.Reply(genui_limits);
 const Evaluator = openui.evaluate.Evaluator(genui_limits.evaluate, Program);
 const evaluate_options: openui.evaluate.Options = .{
     .specs = openui.render.specs,
@@ -113,12 +114,11 @@ comptime {
 }
 
 pub const State = struct {
-    program: Program = undefined,
-    evaluator: Evaluator = undefined,
+    /// The app side drives the public routing API; the model rebuilds independently.
+    reply: Reply = undefined,
     presses: u32 = 0,
-    /// The prefix the program and `result` were built from; null before the first frame.
-    built_length: ?u32 = null,
-    result: openui.evaluate.Result = undefined,
+    /// Bytes of `response` fed so far; null before the first frame.
+    fed_length: ?u32 = null,
 
     pub fn press(self: *State, ordinal: u32) void {
         assert(ordinal < render_limits.visit_count_max);
@@ -127,8 +127,7 @@ pub const State = struct {
 };
 
 fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
-    state.program.initInPlace();
-    state.evaluator.initInPlace();
+    state.reply.initInPlace(evaluate_options);
     assert(state.presses == 0);
 }
 
@@ -140,30 +139,27 @@ pub const App = gooey.App(State, render, .{
     .on_init = onInit,
 });
 
-fn revealed(built_length: ?u32) u32 {
-    const previous = built_length orelse 0;
+fn revealed(fed_length: ?u32) u32 {
+    const previous = fed_length orelse 0;
     assert(previous <= response.len);
     return @min(previous + bytes_per_frame, @as(u32, response.len));
 }
 
 pub fn render(cx: *Cx) void {
     const state = cx.state(State);
-    const length = revealed(state.built_length);
+    const length = revealed(state.fed_length);
     if (length < response.len) cx.requestRenderAfter(frame_ms);
-    // Parse and evaluate once per new chunk; frames in between only lay out the tree.
-    if (state.built_length != length) {
-        // Every limit is sized for `response`, so a build failure is a programmer error.
-        buildPrefix(&state.program, length) catch |err| {
-            std.debug.panic("vopr openui: build failed at {d} bytes: {t}", .{ length, err });
-        };
-        state.result = state.evaluator.run(&state.program, evaluate_options);
-        state.built_length = length;
+    const previous = state.fed_length orelse 0;
+    if (state.fed_length != length) {
+        // Proof for the `catch unreachable`: `response` fits the source limit at comptime.
+        state.reply.feed(response[previous..length]) catch unreachable;
+        if (length == response.len) state.reply.finish();
+        state.fed_length = length;
     }
-    const result = state.result;
-    assert(result.limit == null);
-    const stats = openui.render.render(cx, render_limits, &state.evaluator.store, result.root, .{
-        .on_button = cx.on(State.press, .{ .arg = @as(u32, 0) }),
-    });
+    const stats = state.reply.render(cx, cx.on(State.press, .{ .arg = @as(u32, 0) }));
+    const reply_status = state.reply.status();
+    assert(reply_status.build_error == null);
+    assert(reply_status.limit == null);
     assert(stats.bound == null);
     // The frame carries its own prefix length and visit count for the model.
     var status: [status_text_len]u8 = undefined;

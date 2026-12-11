@@ -55,8 +55,7 @@ const app_limits = blk: {
     break :blk value;
 };
 const genui_limits = app_limits.openui.?;
-const Program = openui.program.Program(genui_limits.program);
-const Evaluator = openui.evaluate.Evaluator(genui_limits.evaluate, Program);
+const Reply = openui.Reply(genui_limits);
 const Transcript = openui.transcript.Transcript(genui_limits);
 const evaluate_options: openui.evaluate.Options = .{
     .specs = openui.render.specs,
@@ -120,7 +119,6 @@ const response =
 /// Bytes revealed per second: roughly a fast model's output rate.
 const bytes_per_second: u64 = 600;
 const frame_ms: u32 = 16;
-const button_count_max: u32 = 16;
 const name_bytes_max: u32 = 32;
 
 comptime {
@@ -128,11 +126,10 @@ comptime {
 }
 
 pub const State = struct {
-    program: Program = undefined,
-    evaluator: Evaluator = undefined,
-    /// The prefix the program and `result` were built from; null forces a rebuild.
-    built_length: ?u32 = null,
-    result: openui.evaluate.Result = undefined,
+    /// The reply being streamed. A real app feeds it chunks from its model client.
+    reply: Reply = undefined,
+    /// Bytes of `response` already fed; the replay reveals more each frame.
+    fed_length: u32 = 0,
     start_ns: ?u64 = null,
     /// The ordinal of the last pressed button, in tree order.
     pressed: ?u32 = null,
@@ -144,33 +141,26 @@ pub const State = struct {
     sealed: ?u32 = null,
     kept_count: u32 = 0,
 
-    /// Each rendered button's action, by ordinal, from the latest frame.
-    button_actions: [button_count_max]openui.evaluate.Value = undefined,
-
-    /// Runs the button's action. The store still holds the frame's values: it is rebuilt
-    /// only below, by forcing the next frame to rebuild and apply the new state.
+    /// A generated Button was clicked; `render` bound this with the button's ordinal.
     pub fn press(self: *State, ordinal: u32) void {
         assert(ordinal < render_limits.visit_count_max);
         self.pressed = ordinal;
-        if (ordinal >= button_count_max) return;
-        const outcome = self.evaluator.runAction(self.button_actions[ordinal]);
-        if (outcome.applied > 0) self.built_length = null;
+        _ = self.reply.press(ordinal);
     }
 
     pub fn replay(self: *State) void {
         self.start_ns = null;
         self.sealed = null;
-        self.built_length = null;
-        self.evaluator.clearOverrides();
+        self.fed_length = 0;
+        self.reply.reset();
         self.pressed = null;
     }
 };
 
 fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
-    state.program.initInPlace();
-    state.evaluator.initInPlace();
+    state.reply.initInPlace(evaluate_options);
     state.transcript.initInPlace();
-    assert(state.program.statement_count == 0);
+    assert(state.reply.text().len == 0);
     assert(state.kept_count == 0);
 }
 
@@ -198,25 +188,16 @@ pub fn render(cx: *Cx) void {
     const state = cx.state(State);
     const length = revealed(state, cx.now());
     if (length < response.len) cx.requestRenderAfter(frame_ms);
-    // Parse and evaluate once per new chunk; frames in between only lay out the tree.
-    if (state.built_length != length) {
-        // Every limit is sized for `response`, so a build failure is a programmer error.
-        // While text arrives, show only complete statements, so each component appears
-        // once and whole; the stream's end builds everything, including the last one.
-        const source = response[0..length];
-        const root = openui.render.root_component;
-        const built = if (length < response.len)
-            state.program.buildCompleted(source, root)
-        else
-            state.program.build(source, root);
-        built catch |err| {
-            std.debug.panic("openui demo: build failed at {d} bytes: {t}", .{ length, err });
-        };
-        state.result = state.evaluator.run(&state.program, evaluate_options);
-        state.built_length = length;
-        if (length == response.len) sealReply(state);
+    // Route the newly revealed bytes as one chunk, as a model client would. Proof for
+    // the `catch unreachable`: `response` fits the source limit at comptime.
+    if (length > state.fed_length) {
+        state.reply.feed(response[state.fed_length..length]) catch unreachable;
+        state.fed_length = length;
+        if (length == response.len) {
+            state.reply.finish();
+            sealReply(state);
+        }
     }
-    const result = state.result;
     cx.beginBox(&.{ .style = .{
         .width = .{ .grow = 1 },
         .height = .{ .grow = 1 },
@@ -224,12 +205,8 @@ pub fn render(cx: *Cx) void {
         .gap = 16,
         .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
     } });
-    const store = &state.evaluator.store;
-    const stats = openui.render.render(cx, render_limits, store, result.root, .{
-        .on_button = cx.on(State.press, .{ .arg = @as(u32, 0) }),
-        .button_actions = &state.button_actions,
-    });
-    footer(cx, state, length, stats, result.limit);
+    const stats = state.reply.render(cx, cx.on(State.press, .{ .arg = @as(u32, 0) }));
+    footer(cx, state, length, stats, state.reply.status().limit);
     cx.endBox();
 }
 
@@ -240,7 +217,7 @@ fn sealReply(state: *State) void {
     // Proof for both `catch unreachable`s: every slot is released right after its seal,
     // so `begin` always finds one, and `response` fits the source limit at comptime.
     const slot = state.transcript.begin() catch unreachable;
-    state.transcript.append(slot, response) catch unreachable;
+    state.transcript.append(slot, state.reply.text()) catch unreachable;
     state.transcript.seal(slot);
     state.transcript.release(slot);
     state.sealed = slot;
