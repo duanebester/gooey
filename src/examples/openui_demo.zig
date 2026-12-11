@@ -69,7 +69,8 @@ const response =
     \\```openui
     \\$team = "Payments"
     \\root = Stack([header, summary, kpis, details, analysis, actions])
-    \\header = Text("Support tickets: " + $team, "heading")
+    \\header = Stack([Image("gooey-logo.png", "Gooey logo"), title])
+    \\title = Text("Support tickets: " + $team, "heading")
     \\summary = Text(
     \\  "Ticket volume rose this week after Tuesday's checkout release. Most " +
     \\  "new reports come from Safari users who see a blank payment form after " +
@@ -157,7 +158,28 @@ pub const State = struct {
     }
 };
 
-fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
+/// The reply's `Image` source. A real app fetches each source `Reply.imageSource` lists;
+/// this demo stands in for that fetch by reading the repo's logo once at init.
+const logo_source = "gooey-logo.png";
+const logo_path = "assets/gooey-logo-final.png";
+const logo_bytes_max: u32 = 64 * 1024;
+
+fn feedLogo(io: std.Io, effects: *gooey.Effects) void {
+    var buffer: [logo_bytes_max]u8 = undefined;
+    const bytes = std.Io.Dir.cwd().readFile(io, logo_path, &buffer) catch |err| {
+        std.log.warn("openui demo: {s} unavailable ({t}); the image stays empty", .{
+            logo_path, err,
+        });
+        return;
+    };
+    assert(bytes.len <= logo_bytes_max);
+    effects.feedImage(gooey.images.keyOf(logo_source), bytes) catch |err| {
+        std.log.warn("openui demo: feeding the logo failed: {t}", .{err});
+    };
+}
+
+fn onInit(state: *State, init: gooey.Init, effects: *gooey.Effects) void {
+    feedLogo(init.io, effects);
     state.reply.initInPlace(evaluate_options);
     state.transcript.initInPlace();
     assert(state.reply.text().len == 0);

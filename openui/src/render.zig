@@ -82,11 +82,24 @@ pub const Button = struct {
     variant: ?enum { primary, secondary } = null,
 };
 
-pub const components = [_]type{ Stack, Card, Text, Tag, Metric, Button };
+/// A picture by source, such as a URL. Gooey never fetches it: the app reads the sources
+/// `render` records, fetches the bytes, and calls `Effects.feedImage` under
+/// `gooey.images.keyOf(src)`. Until then the image's box stays empty.
+pub const Image = struct {
+    pub const openui_name = "Image";
+    src: []const u8,
+    alt: ?[]const u8 = null,
+};
+
+pub const components = [_]type{ Stack, Card, Text, Tag, Metric, Button, Image };
 pub const specs = catalog.specsOf(&components);
 pub const root_component = "Stack";
 
-const Kind = enum(u8) { stack, card, text, tag, metric, button };
+const Kind = enum(u8) { stack, card, text, tag, metric, button, image };
+
+/// The box a generated image draws in; images keep their aspect ratio inside it.
+const image_width: f32 = 320;
+const image_height: f32 = 200;
 
 comptime {
     // `Kind` follows `components`, so a spec index is its kind.
@@ -103,6 +116,12 @@ pub const Options = struct {
     /// Filled with each rendered button's evaluated action, by ordinal, so a click can
     /// run it with `Evaluator.runAction`. Buttons past its length get null.
     button_actions: []Value = &.{},
+    /// Filled with each rendered Image's key, by ordinal. The paint callback reads it
+    /// after the walk, so it must outlive the frame's build. Images past its length are
+    /// skipped and counted in `Stats.truncated`.
+    image_keys: []gooey.images.Key = &.{},
+    /// Filled with each rendered Image's `src` value, by ordinal, so the app can fetch it.
+    image_sources: []Value = &.{},
 };
 
 pub const Stats = struct {
@@ -110,6 +129,8 @@ pub const Stats = struct {
     pushes: u32 = 0,
     /// Buttons rendered, in tree order; a click sends the button's ordinal.
     buttons: u32 = 0,
+    /// Images rendered, in tree order, each with a key and source in the options' arrays.
+    images: u32 = 0,
     /// Components skipped or strings cut because a bound was reached.
     truncated: u32 = 0,
     /// The first bound reached this frame, the limit to raise.
@@ -149,6 +170,12 @@ pub fn render(
     assert(walker.stats.pushes <= limits.push_count_max);
     if (walker.stats.truncated > 0) assert(walker.stats.bound != null);
     return walker.stats;
+}
+
+fn paintImage(key: *const gooey.images.Key, painter: *ui.Painter) void {
+    assert(painter.bounds.width > 0);
+    assert(painter.bounds.height > 0);
+    painter.imageKey(key.*, painter.bounds, .{ .fit = .contain });
 }
 
 fn Walker(comptime limits: Limits) type {
@@ -262,6 +289,7 @@ fn Walker(comptime limits: Limits) type {
                 .tag => self.emitTag(props),
                 .metric => self.emitMetric(props),
                 .button => self.emitButton(props, id),
+                .image => self.emitImage(props),
             }
         }
 
@@ -325,6 +353,34 @@ fn Walker(comptime limits: Limits) type {
                 ui.text(label, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
                 ui.text(value, .{ .size = 28, .weight = .semibold }),
             }));
+        }
+
+        fn emitImage(self: *Self, props: []const Value) void {
+            assert(props.len == 2);
+            assert(self.options.image_keys.len == self.options.image_sources.len);
+            if (props[0].tag != .string) return;
+            const source = self.store.text(props[0]);
+            if (source.len == 0) return;
+            const ordinal = self.stats.images;
+            if (ordinal == self.options.image_keys.len) {
+                self.stats.truncated += 1;
+                return;
+            }
+            self.stats.images += 1;
+            self.options.image_keys[ordinal] = gooey.images.keyOf(source);
+            self.options.image_sources[ordinal] = props[0];
+            const alt = if (props[1].tag == .string) self.string(props[1]) else null;
+            self.cx.render(ui.box(.{
+                .style = .{
+                    .width = .{ .fixed = image_width },
+                    .height = .{ .fixed = image_height },
+                },
+                .a11y = .{ .role = .img, .label = alt orelse "" },
+            }, .{ui.paint(gooey.images.Key, &self.options.image_keys[ordinal], paintImage, .{
+                .width = .{ .grow = 1 },
+                .height = .{ .grow = 1 },
+            })}));
+            assert(self.stats.images <= self.options.image_keys.len);
         }
 
         fn emitButton(self: *Self, props: []const Value, id: u32) void {
