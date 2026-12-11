@@ -6,7 +6,7 @@
 //!   state as a fresh build of the whole text.
 //! - Determinism: the same text gives byte-identical output on every run.
 //! - Clean programs fit: a generated program never fails to build or reports a limit,
-//!   because the generator's byte budget keeps it inside `Program.Limits.small`.
+//!   because the generator's byte budget keeps it inside the test budget's program limits.
 //! - Damaged input never crashes: truncation, deleted ranges, and junk bytes may fail to
 //!   build or hit a limit, but every run ends in a result, and the result is deterministic.
 //!
@@ -18,6 +18,7 @@
 //! pending hole, well under 16 KiB. Output buffers are `output_bytes_max` each, heap
 //! allocated once by the test. The whole run takes well under a second in Debug.
 const std = @import("std");
+const test_limits = @import("test_limits.zig").limits;
 const catalog = @import("catalog.zig");
 const program_mod = @import("program.zig");
 const diagnostics = @import("diagnostics.zig");
@@ -40,11 +41,11 @@ const depth_max: u8 = 4;
 /// once per use, so a small program can describe a huge tree.
 const output_bytes_max: u32 = 256 * 1024;
 
-const Program = program_mod.Program(.small);
-const Evaluator = evaluate.Evaluator(.small, Program);
+const Program = program_mod.Program(test_limits.program);
+const Evaluator = evaluate.Evaluator(test_limits.evaluate, Program);
 
 comptime {
-    assert(source_bytes_max <= program_mod.Limits.small.source_bytes_max);
+    assert(source_bytes_max <= test_limits.program.source_bytes_max);
     assert(depth_max > 0);
 }
 
@@ -348,7 +349,7 @@ const Machine = struct {
 
     /// Builds and evaluates `source`, or returns the build error for damaged input.
     fn run(self: *Machine, source: []const u8, out: *Output) program_mod.Error!void {
-        assert(source.len <= program_mod.Limits.small.source_bytes_max);
+        assert(source.len <= test_limits.program.source_bytes_max);
         assert(out.bytes.len == output_bytes_max);
         try self.program.build(source, "Stack");
         var items: [128]diagnostics.Diagnostic = undefined;

@@ -116,7 +116,7 @@ pub const ResourceLimits = struct {
     openui: ?GenUILimits = null,
 
     pub const profile_names = rung_names ++ [_][]const u8{
-        "embedded", "iphone_standard", "video_4k", "genui",
+        "embedded", "iphone_standard", "video_4k",
     };
 
     pub const rung_names = [_][]const u8{ "nano", "small", "standard", "large", "ceiling" };
@@ -149,22 +149,6 @@ pub const ResourceLimits = struct {
         var value = large;
         value.textures = .video_4k;
         value.media = .one_video;
-        break :blk value;
-    };
-
-    /// Generated UI: `large` with the text path raised to the ceilings. A model's reply can
-    /// be long prose plus many components, and generated content must degrade, never
-    /// exhaust a pool, so frame text, glyphs, shaped runs, and measured strings get the
-    /// most the framework allows. Windows, events, and retained state stay at `large`.
-    pub const genui: ResourceLimits = blk: {
-        var value = large;
-        value.build.text_bytes_frame_max = BuildLimits.ceiling.text_bytes_frame_max;
-        // The ceiling less the debugger overlay's 300 glyphs, which Debug builds reserve
-        // on top of the app's budget.
-        value.paint.glyph_count_frame_max = MAX_GLYPHS_PER_FRAME - 300;
-        value.text = TextLimits.ceiling;
-        value.text.glyph_cache_count_max = TextLimits.ceiling.glyph_cache_count_max - 300;
-        value.openui = GenUILimits.standard;
         break :blk value;
     };
 
@@ -261,8 +245,9 @@ pub const ResourceLimits = struct {
         if (self.openui) |openui| {
             if (openui.check()) |violation| return violation;
             // Generated UI nests its boxes inside the app's own, so it needs headroom.
-            const depth = openui.render.box_depth_max;
-            if (depth >= self.build.box_depth_max) {
+            const reserve = GenUILimits.Render.app_box_depth_reserve;
+            const depth = openui.render.box_depth_max + reserve;
+            if (depth > self.build.box_depth_max) {
                 const bound = self.build.box_depth_max;
                 return relationship(.openui, "render.box_depth_max", depth, bound);
             }
@@ -983,9 +968,22 @@ fn textureViolation(
 }
 
 /// Generated UI capacities, one budget per stage of gooey-openui: parsing a reply into a
-/// program, evaluating it, and rendering the result. Core only holds and checks them;
-/// the package sizes its fixed storage from them at comptime and checks the
-/// relationships among them (`openui.program.validate` and the like).
+/// program, evaluating it, rendering the result, and keeping recent replies. Core only
+/// holds and checks them; the package sizes its fixed storage from them at comptime and
+/// checks the relationships among them (`openui.program.validate` and the like).
+///
+/// There are no named profiles: every app picks its own values, which it pays for in
+/// memory. The package README has a sane starting budget to copy. `ceiling` is the most
+/// the framework allows. Two kinds of ceiling sit in it:
+///
+/// - Hard: `render.box_depth_max` must leave `app_box_depth_reserve` under core's
+///   `box_depth_ceiling`, and `render.stack_count_max` sizes a walk stack on the native
+///   stack, 32 bytes an entry, so it stays at 2,048 (64 KiB) inside WASM's 1 MiB stack.
+///   `program.node_count_max` must stay under 2^31, because the diagnostics walk packs a
+///   flag into each node index's low bit.
+/// - Generous: every other field is memory or work the app pays for, so its ceiling is
+///   set far above any chat reply (16 MiB of source, 64 MiB of strings) only to catch a
+///   misconfigured budget, while every product the package forms still fits `u32`.
 pub const GenUILimits = struct {
     program: Program,
     evaluate: Evaluate,
@@ -1000,35 +998,15 @@ pub const GenUILimits = struct {
         extra_count_max: u32,
         unresolved_count_max: u32,
 
-        pub const small: Program = .{
-            .source_bytes_max = 16 * 1024,
-            .token_count_max = 4096,
-            .statement_count_max = 256,
-            .node_count_max = 4096,
-            .extra_count_max = 4096,
-            .unresolved_count_max = 64,
-        };
-
-        /// Long replies: 64 KiB of OpenUI per response.
-        pub const standard: Program = .{
-            .source_bytes_max = 64 * 1024,
-            .token_count_max = 16 * 1024,
-            .statement_count_max = 1024,
-            .node_count_max = 16 * 1024,
-            .extra_count_max = 16 * 1024,
-            .unresolved_count_max = 256,
-        };
-
-        /// Four times `standard`: 256 KiB of OpenUI, about 1 MiB of program storage, reserved
-        /// on the heap at init. A name lookup scans statements, so resolving is at most
-        /// 4,096 comparisons per reference.
+        /// A name lookup scans statements, so resolving costs at most 65,536 comparisons
+        /// per reference at the ceiling.
         pub const ceiling: Program = .{
-            .source_bytes_max = 256 * 1024,
-            .token_count_max = 64 * 1024,
-            .statement_count_max = 4096,
-            .node_count_max = 64 * 1024,
-            .extra_count_max = 64 * 1024,
-            .unresolved_count_max = 1024,
+            .source_bytes_max = 16 * 1024 * 1024,
+            .token_count_max = 4 * 1024 * 1024,
+            .statement_count_max = 64 * 1024,
+            .node_count_max = 4 * 1024 * 1024,
+            .extra_count_max = 4 * 1024 * 1024,
+            .unresolved_count_max = 64 * 1024,
         };
     };
 
@@ -1051,45 +1029,19 @@ pub const GenUILimits = struct {
         /// `@Each` loops open at once, counting loops in referenced statements.
         loop_depth_max: u32,
 
-        pub const small: Evaluate = .{
-            .value_count_max = 4096,
-            .string_bytes_max = 16 * 1024,
-            .work_count_max = 1024,
-            .stack_count_max = 1024,
-            .step_count_max = 16 * 1024,
-            .state_count_max = 64,
-            .sort_count_max = 256,
-            .override_text_bytes_max = 256,
-            .loop_depth_max = 8,
-        };
-
-        /// Four times `small`'s values and steps, and 256 KiB of strings, so a long
-        /// reply's prose and joined text fit in one run.
-        pub const standard: Evaluate = .{
-            .value_count_max = 16 * 1024,
-            .string_bytes_max = 256 * 1024,
-            .work_count_max = 4096,
-            .stack_count_max = 4096,
-            .step_count_max = 64 * 1024,
-            .state_count_max = 256,
-            .sort_count_max = 1024,
-            .override_text_bytes_max = 1024,
-            .loop_depth_max = 16,
-        };
-
-        /// Four times `standard`, with 1 MiB of strings. `@Sort` is an insertion sort, so
-        /// 4,096 elements cost at most about 8.4 million comparisons in one run. Override
-        /// text stays at 1 KiB, so every override's text still fits the string arena.
+        /// `@Sort` is an insertion sort, so 16,384 elements cost at most about 134 million
+        /// comparisons in one run. State names times override text (64 MiB) fits the
+        /// string arena, so the ceiling is itself a coherent budget.
         pub const ceiling: Evaluate = .{
-            .value_count_max = 64 * 1024,
-            .string_bytes_max = 1024 * 1024,
-            .work_count_max = 16 * 1024,
-            .stack_count_max = 16 * 1024,
-            .step_count_max = 256 * 1024,
-            .state_count_max = 1024,
-            .sort_count_max = 4096,
-            .override_text_bytes_max = 1024,
-            .loop_depth_max = 64,
+            .value_count_max = 4 * 1024 * 1024,
+            .string_bytes_max = 64 * 1024 * 1024,
+            .work_count_max = 1024 * 1024,
+            .stack_count_max = 1024 * 1024,
+            .step_count_max = 16 * 1024 * 1024,
+            .state_count_max = 16 * 1024,
+            .sort_count_max = 16 * 1024,
+            .override_text_bytes_max = 4 * 1024,
+            .loop_depth_max = 256,
         };
     };
 
@@ -1100,86 +1052,26 @@ pub const GenUILimits = struct {
         push_count_max: u32,
         text_bytes_max: u32,
 
-        pub const small: Render = .{
-            .box_depth_max = 32,
-            .visit_count_max = 512,
-            .stack_count_max = 1024,
-            .push_count_max = 4096,
-            .text_bytes_max = 256,
-        };
+        /// Boxes the app keeps open around the generated tree, root included. Both
+        /// `ResourceLimits.check` and the renderer's frame assert use it.
+        pub const app_box_depth_reserve: u32 = 8;
 
-        /// 2,048 components a frame and 16 KiB per string, a long paragraph, inside the
-        /// genui profile's 4 MiB of frame text. The walk stack stays 64 KiB.
-        pub const standard: Render = .{
-            .box_depth_max = 48,
-            .visit_count_max = 2048,
-            .stack_count_max = 2048,
-            .push_count_max = 16 * 1024,
-            .text_bytes_max = 16 * 1024,
-        };
-
-        /// Box depth stops one below core's `box_depth_ceiling`, so generated UI always
-        /// nests inside at least one app box. The walk stack lives on the native stack at
-        /// 32 bytes an entry, so it stays at `standard`'s 2,048 (64 KiB), well inside WASM's
-        /// 1 MiB stack.
         pub const ceiling: Render = .{
-            .box_depth_max = box_depth_ceiling - 1,
-            .visit_count_max = 8192,
+            .box_depth_max = box_depth_ceiling - app_box_depth_reserve,
+            .visit_count_max = 1024 * 1024,
             .stack_count_max = 2048,
-            .push_count_max = 64 * 1024,
-            .text_bytes_max = 64 * 1024,
+            .push_count_max = 4 * 1024 * 1024,
+            .text_bytes_max = 16 * 1024 * 1024,
         };
     };
 
-    /// Replies in three tiers: live (evaluated and drawn), recent (text in memory), and
-    /// the conversation's file, written and read by jobs.
+    /// Recent replies, kept as text in a FIFO the app releases (`openui.transcript`).
     pub const Transcript = struct {
-        /// Replies with their own program and evaluator, drawn every frame.
-        live_count_max: u32,
-        /// Reply texts in memory, live ones included.
         recent_count_max: u32,
-        /// Replies being read back from the file at once.
-        recall_count_max: u32,
-        /// Records the file may hold, superseded ones included, 16 bytes each in memory.
-        index_count_max: u32,
-        /// Appends in flight at once; their slots cannot be reused until they finish.
-        write_count_inflight_max: u32,
 
-        pub const small: Transcript = .{
-            .live_count_max = 1,
-            .recent_count_max = 4,
-            .recall_count_max = 1,
-            .index_count_max = 1024,
-            .write_count_inflight_max = 1,
-        };
-        pub const standard: Transcript = .{
-            .live_count_max = 4,
-            .recent_count_max = 16,
-            .recall_count_max = 2,
-            .index_count_max = 16 * 1024,
-            .write_count_inflight_max = 2,
-        };
-        pub const ceiling: Transcript = .{
-            .live_count_max = 16,
-            .recent_count_max = 256,
-            .recall_count_max = 8,
-            .index_count_max = 256 * 1024,
-            .write_count_inflight_max = 8,
-        };
+        pub const ceiling: Transcript = .{ .recent_count_max = 4096 };
     };
 
-    pub const small: GenUILimits = .{
-        .program = Program.small,
-        .evaluate = Evaluate.small,
-        .render = Render.small,
-        .transcript = Transcript.small,
-    };
-    pub const standard: GenUILimits = .{
-        .program = Program.standard,
-        .evaluate = Evaluate.standard,
-        .render = Render.standard,
-        .transcript = Transcript.standard,
-    };
     pub const ceiling: GenUILimits = .{
         .program = Program.ceiling,
         .evaluate = Evaluate.ceiling,
@@ -1191,35 +1083,14 @@ pub const GenUILimits = struct {
         if (checkCeilings(Program, .openui, &self.program)) |violation| return violation;
         if (checkCeilings(Evaluate, .openui, &self.evaluate)) |violation| return violation;
         if (checkCeilings(Render, .openui, &self.render)) |violation| return violation;
-        const transcript = &self.transcript;
-        if (checkCeilings(Transcript, .openui, transcript)) |violation| return violation;
-        // A seal needs a recent slot that is neither live nor still being written.
-        const recent_needed = transcript.live_count_max + transcript.write_count_inflight_max;
-        if (transcript.recent_count_max < recent_needed) {
-            return .{
-                .budget = .openui,
-                .field = "transcript.recent_count_max",
-                .rule = .below_relationship,
-                .value = transcript.recent_count_max,
-                .bound = recent_needed,
-            };
-        }
+        if (checkCeilings(Transcript, .openui, &self.transcript)) |violation| return violation;
         return null;
     }
 
     comptime {
-        assert(small.check() == null);
-        assert(standard.check() == null);
         assert(ceiling.check() == null);
-        // Ceilings sit above `standard`, so an app can grow past it.
-        for (.{ "program", "evaluate", "render", "transcript" }) |stage| {
-            const Stage = @TypeOf(@field(standard, stage));
-            for (@typeInfo(Stage).@"struct".field_names) |name| {
-                const value = @field(@field(standard, stage), name);
-                assert(value <= @field(@field(ceiling, stage), name));
-            }
-        }
-        assert(Render.ceiling.box_depth_max < box_depth_ceiling);
+        assert(Program.ceiling.node_count_max < 1 << 31);
+        assert(Render.ceiling.box_depth_max + Render.app_box_depth_reserve == box_depth_ceiling);
     }
 };
 
@@ -2222,8 +2093,6 @@ pub const FontLimits = struct {
 
     pub const video_4k: FontLimits = large;
 
-    pub const genui: FontLimits = ceiling;
-
     pub const ceiling: FontLimits = .{ .variants = &all_variants };
 
     const all_variants: [FontVariant.count]FontVariant = blk: {
@@ -3033,33 +2902,33 @@ fn expectViolation(
     try std.testing.expectEqual(bound, found.bound);
 }
 
-// Goal: the generated-UI budget is checked with the rest. Method: only the genui profile
-// opts in; an app box depth one above the render depth passes, and equal fails with the
-// relationship; a zero field fails too.
-test "the openui budget needs box depth headroom and nonzero fields" {
+// Goal: the generated-UI budget is checked with the rest. Method: no profile opts in.
+// An app box depth exactly the render depth plus the reserve passes, one less fails with
+// the relationship. Each stage's ceiling passes exactly and fails one past, and a zero
+// field fails.
+test "the openui budget needs box depth headroom, its ceilings, and nonzero fields" {
     inline for (ResourceLimits.profile_names) |name| {
-        const profile = @field(ResourceLimits, name);
-        const opted = comptime std.mem.eql(u8, name, "genui");
-        try std.testing.expectEqual(opted, profile.openui != null);
+        try std.testing.expect(@field(ResourceLimits, name).openui == null);
     }
-    var limits = ResourceLimits.genui;
-    const depth = limits.openui.?.render.box_depth_max;
-    limits.build.box_depth_max = depth + 1;
+    var limits = ResourceLimits.large;
+    limits.openui = GenUILimits.ceiling;
+    const reserve = GenUILimits.Render.app_box_depth_reserve;
+    const depth = GenUILimits.ceiling.render.box_depth_max;
+    limits.build.box_depth_max = depth + reserve;
     try std.testing.expect(limits.check() == null);
-    limits.build.box_depth_max = depth;
-    const violation = limits.check().?;
-    try std.testing.expectEqual(Violation.Budget.openui, violation.budget);
-    try std.testing.expectEqual(Violation.Rule.above_relationship, violation.rule);
-    limits.openui = GenUILimits.standard;
+    limits.build.box_depth_max = depth + reserve - 1;
+    const shallow = limits.check().?;
+    try std.testing.expectEqual(Violation.Budget.openui, shallow.budget);
+    try std.testing.expectEqual(Violation.Rule.above_relationship, shallow.rule);
+    limits.build.box_depth_max = depth + reserve;
+    limits.openui.?.program.source_bytes_max += 1;
+    const source = limits.check().?;
+    try std.testing.expectEqual(Violation.Rule.above_ceiling, source.rule);
+    try std.testing.expectEqualStrings("source_bytes_max", source.field);
+    limits.openui = GenUILimits.ceiling;
+    limits.openui.?.transcript.recent_count_max += 1;
+    try std.testing.expectEqual(Violation.Rule.above_ceiling, limits.check().?.rule);
+    limits.openui = GenUILimits.ceiling;
     limits.openui.?.evaluate.loop_depth_max = 0;
     try std.testing.expectEqual(Violation.Rule.zero, limits.check().?.rule);
-    // Recent slots must cover live ones plus writes in flight: exactly enough passes.
-    limits = ResourceLimits.genui;
-    const transcript = &limits.openui.?.transcript;
-    transcript.recent_count_max = transcript.live_count_max + transcript.write_count_inflight_max;
-    try std.testing.expect(limits.check() == null);
-    transcript.recent_count_max -= 1;
-    const short = limits.check().?;
-    try std.testing.expectEqual(Violation.Rule.below_relationship, short.rule);
-    try std.testing.expectEqualStrings("transcript.recent_count_max", short.field);
 }

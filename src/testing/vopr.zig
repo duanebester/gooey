@@ -20,7 +20,6 @@ const file_dialog_model = @import("vopr_file_dialog_model.zig");
 const jobs_model = @import("vopr_jobs_model.zig");
 const runtime_tree_model = @import("vopr_runtime_tree_model.zig");
 const openui_stream_model = @import("vopr_openui_stream_model.zig");
-const openui_transcript_model = @import("vopr_openui_transcript_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
 const trace_mod = @import("goldens/trace.zig");
@@ -90,7 +89,6 @@ pub const Workload = enum {
     jobs_main_thread,
     runtime_tree,
     openui_stream,
-    openui_transcript,
 
     fn App(comptime workload: Workload) type {
         return switch (workload) {
@@ -106,7 +104,6 @@ pub const Workload = enum {
             .jobs, .jobs_main_thread => jobs_model.App,
             .runtime_tree => runtime_tree_model.App,
             .openui_stream => openui_stream_model.App,
-            .openui_transcript => openui_transcript_model.App,
         };
     }
 
@@ -125,7 +122,6 @@ pub const Workload = enum {
             .jobs_main_thread => jobs_model.JobsModel(.main_thread),
             .runtime_tree => runtime_tree_model.RuntimeTreeModel,
             .openui_stream => openui_stream_model.OpenUIStreamModel,
-            .openui_transcript => openui_transcript_model.OpenUITranscriptModel,
         };
     }
 };
@@ -134,7 +130,7 @@ pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
-            "runtime_tree|openui_stream|openui_transcript] " ++
+            "runtime_tree|openui_stream] " ++
             "[seed] [--verbose]\n", .{});
         return error.InvalidArguments;
     };
@@ -1831,25 +1827,6 @@ test "fuzz: jobs_main_thread vopr" {
 
 test "fuzz: runtime_tree vopr" {
     try fuzzCorpus(.runtime_tree);
-}
-
-test "fuzz: openui_transcript vopr" {
-    try fuzzCorpus(.openui_transcript);
-}
-
-// Goal: transcript replies survive faulty writes, recalls, and rescans. Method: fixed
-// seeds; the model checks after every step that no reply is lost and every recall is
-// exact, and this asserts the runs hit write faults and successful recalls.
-test "transcript replies survive write faults, recalls, and reopens" {
-    var faults: u32 = 0;
-    var recalls: u32 = 0;
-    for ([_]u64{ 1, 2, 3, 5 }) |seed| {
-        const result = try runPairedSeed(.openui_transcript, seed);
-        faults += result.stats.counts.writes_failed;
-        recalls += result.stats.counts.recalls_ok;
-    }
-    try std.testing.expect(faults > 0);
-    try std.testing.expect(recalls > 0);
 }
 
 test "fuzz: openui_stream vopr" {

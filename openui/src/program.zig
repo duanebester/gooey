@@ -2,7 +2,7 @@
 //! then classify statements, choose the entry, and find references that do not resolve
 //! and statements the entry never reaches.
 //!
-//! Resource sketch, for `Limits.small` (a long chat response, 16 KiB of source):
+//! Resource sketch, for this package's test budget (a long chat response, 16 KiB of source):
 //! - Resident: about 200 KiB per program, all reserved when the program is created:
 //!   two prepare buffers (32 KiB), tokens (48 KiB), nodes (64 KiB), child lists and the
 //!   reachability stack (16 KiB each), and statement tables (under 8 KiB).
@@ -661,6 +661,8 @@ const test_limits: Limits = .{
     .unresolved_count_max = 4,
 };
 const TestProgram = Program(test_limits);
+/// The package-wide test budget, shared with the evaluator and renderer tests.
+const PackageProgram = Program(@import("test_limits.zig").limits.program);
 
 const Summary = struct {
     entry: []const u8 = "",
@@ -776,7 +778,7 @@ test "source and unresolved limits fill exactly and fail one past" {
 // the second statement builds one statement with `buildCompleted`, which reports it whole,
 // and two with `build`, which closes the tail implicitly.
 test "buildCompleted ignores the pending tail" {
-    const program = try std.testing.allocator.create(Program(.small));
+    const program = try std.testing.allocator.create(PackageProgram);
     defer std.testing.allocator.destroy(program);
 
     program.initInPlace();
@@ -795,7 +797,7 @@ test "buildCompleted ignores the pending tail" {
 // Method: `banner` tests `note`, `size` tests `banner`, and `root` places `body`, all
 // before their targets arrive; then `note` arrives and both computed statements return.
 test "buildCompleted holds statements until computed-with names resolve" {
-    const program = try std.testing.allocator.create(Program(.small));
+    const program = try std.testing.allocator.create(PackageProgram);
     defer std.testing.allocator.destroy(program);
 
     program.initInPlace();

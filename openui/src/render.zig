@@ -17,12 +17,13 @@
 //! evaluator resolves references, cycles, state, and expressions once per rebuild; the
 //! renderer only lays out components and runs every frame.
 //!
-//! Resource sketch, for `Limits.small`: per frame at most 512 components, each one
+//! Resource sketch, for this package's test budget: per frame at most 512 components, each one
 //! validation pass over at most 16 props and one box or text node, so at most 512 Gooey
 //! elements and 512 × 256 text bytes read from the evaluator's store, copied by Gooey
 //! into frame storage. The walker lives on the native stack: 1024 work items of 32 bytes,
 //! 32 KiB. At most 4096 pushes run.
 const std = @import("std");
+const test_limits = @import("test_limits.zig").limits;
 const gooey = @import("gooey");
 const catalog = @import("catalog.zig");
 const evaluate = @import("evaluate.zig");
@@ -32,8 +33,6 @@ const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Color = ui.Color;
 const Value = evaluate.Value;
-/// Boxes the app keeps open around the generated tree, root included.
-const app_box_depth_reserve: u32 = 8;
 
 /// The renderer's capacities, from the app's `ResourceLimits.openui.render`.
 pub const Limits = std.meta.Child(@FieldType(@import("gooey").ResourceLimits, "openui")).Render;
@@ -133,7 +132,7 @@ pub fn render(
 ) Stats {
     comptime validate(limits);
     // The root box and the app's own boxes need room above the generated tree.
-    assert(limits.box_depth_max + app_box_depth_reserve <= cx.limits().build.box_depth_max);
+    assert(limits.box_depth_max + Limits.app_box_depth_reserve <= cx.limits().build.box_depth_max);
     assert(root.tag == .component or root.tag == .null_value);
     const W = Walker(limits);
     var walker: W = .{ .cx = cx, .store = store, .options = options };
@@ -394,9 +393,9 @@ fn Walker(comptime limits: Limits) type {
 }
 
 const program_mod = @import("program.zig");
-const TestProgram = program_mod.Program(.small);
+const TestProgram = program_mod.Program(test_limits.program);
 
-const TestEvaluator = evaluate.Evaluator(.small, TestProgram);
+const TestEvaluator = evaluate.Evaluator(test_limits.evaluate, TestProgram);
 const test_options: evaluate.Options = .{ .specs = specs, .functions = &.{}, .actions = &.{} };
 
 const TestState = struct {
@@ -408,7 +407,7 @@ const TestState = struct {
 fn testRender(cx: *Cx) void {
     const state = cx.state(TestState);
     const store = &state.evaluator.store;
-    state.stats = render(cx, .small, store, state.root, .{ .on_button = null });
+    state.stats = render(cx, test_limits.render, store, state.root, .{ .on_button = null });
 }
 
 const TestApp = gooey.App(TestState, testRender, .{
@@ -458,7 +457,7 @@ const Harness = struct {
 
 /// `Stack([Stack([... Text("x") ...])])`, `levels` stacks deep.
 fn nested(levels: u32, buffer: []u8) []const u8 {
-    assert(levels <= Limits.small.box_depth_max + 1);
+    assert(levels <= test_limits.render.box_depth_max + 1);
     var writer = std.Io.Writer.fixed(buffer);
     writer.writeAll("root = ") catch unreachable;
     for (0..levels) |_| writer.writeAll("Stack([") catch unreachable;
@@ -473,10 +472,10 @@ test "box depth renders the last level and skips one past it" {
     var harness = try Harness.init();
     defer harness.deinit();
     var buffer: [1024]u8 = undefined;
-    const full = try harness.frame(nested(Limits.small.box_depth_max, &buffer));
+    const full = try harness.frame(nested(test_limits.render.box_depth_max, &buffer));
     try std.testing.expectEqual(@as(u32, 0), full.truncated);
-    try std.testing.expectEqual(Limits.small.box_depth_max + 1, full.visits);
-    const over = try harness.frame(nested(Limits.small.box_depth_max + 1, &buffer));
+    try std.testing.expectEqual(test_limits.render.box_depth_max + 1, full.visits);
+    const over = try harness.frame(nested(test_limits.render.box_depth_max + 1, &buffer));
     try std.testing.expectEqual(Bound.box_depth, over.bound.?);
     try std.testing.expectEqual(@as(u32, 1), over.truncated);
 }
@@ -494,9 +493,9 @@ test "exponential reuse stops at visit_count_max" {
     }
     try writer.writeAll("s12 = Text(\"leaf\")\n");
     const stats = try harness.frame(writer.buffered());
-    try std.testing.expectEqual(Limits.small.visit_count_max, stats.visits);
+    try std.testing.expectEqual(test_limits.render.visit_count_max, stats.visits);
     try std.testing.expect(stats.bound != null);
-    try std.testing.expect(stats.pushes <= Limits.small.push_count_max);
+    try std.testing.expect(stats.pushes <= test_limits.render.push_count_max);
 }
 
 // Goal: evaluation/003. A cycle renders each statement once on the path, then stops.
@@ -539,7 +538,7 @@ test "a long string is cut and names text_bytes" {
     var buffer: [512]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
     try writer.writeAll("root = Stack([Text(\"");
-    try writer.splatByteAll('a', Limits.small.text_bytes_max + 1);
+    try writer.splatByteAll('a', test_limits.render.text_bytes_max + 1);
     try writer.writeAll("\")])");
     const stats = try harness.frame(writer.buffered());
     try std.testing.expectEqual(Bound.text_bytes, stats.bound.?);
@@ -553,61 +552,4 @@ test "evaluated props render and a null required prop drops its component" {
     const stats = try harness.frame("root = Stack([Text(\"a\" + 1), Text($unset)])\n");
     try std.testing.expectEqual(@as(u32, 2), stats.visits);
     try std.testing.expectEqual(@as(u32, 0), stats.truncated);
-}
-
-const GenuiProgram = program_mod.Program(.standard);
-const GenuiEvaluator = evaluate.Evaluator(.standard, GenuiProgram);
-
-const GenuiState = struct {
-    evaluator: *GenuiEvaluator = undefined,
-    root: Value = evaluate.null_value,
-    stats: Stats = .{},
-};
-
-fn genuiRender(cx: *Cx) void {
-    const state = cx.state(GenuiState);
-    const store = &state.evaluator.store;
-    state.stats = render(cx, .standard, store, state.root, .{ .on_button = null });
-}
-
-const GenuiApp = gooey.App(GenuiState, genuiRender, .{
-    .title = "openui genui test",
-    .width = 400,
-    .height = 400,
-    .limits = .genui,
-});
-
-// Goal: the genui profiles carry long prose. Method: a 10 KiB paragraph, 40 times
-// `small`'s text cap, renders whole under core's `genui` limits with no bound reached.
-test "the genui profile renders a long paragraph without cutting it" {
-    const gpa = std.testing.allocator;
-    const program = try gpa.create(GenuiProgram);
-    defer gpa.destroy(program);
-
-    const evaluator = try gpa.create(GenuiEvaluator);
-    defer gpa.destroy(evaluator);
-
-    const app = try gpa.create(GenuiApp);
-    defer gpa.destroy(app);
-
-    const source = try gpa.alloc(u8, 11 * 1024);
-    defer gpa.free(source);
-
-    program.initInPlace();
-    evaluator.initInPlace();
-    try app.initHeadless(gpa, std.testing.io, .{ .scale_factor = 1 });
-    defer app.deinitHeadless();
-    var writer = std.Io.Writer.fixed(source);
-    try writer.writeAll("root = Stack([Text(\"");
-    for (0..10 * 1024 / 8) |_| try writer.writeAll("lorem i ");
-    try writer.writeAll("\")])\n");
-    try program.build(writer.buffered(), root_component);
-    const result = evaluator.run(program, test_options);
-    try std.testing.expectEqual(@as(?evaluate.Limit, null), result.limit);
-    app.state.evaluator = evaluator;
-    app.state.root = result.root;
-    app.window.render_requested = true;
-    app.tick(0);
-    try std.testing.expectEqual(@as(u32, 2), app.state.stats.visits);
-    try std.testing.expectEqual(@as(?Bound, null), app.state.stats.bound);
 }

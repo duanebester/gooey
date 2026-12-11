@@ -10,6 +10,7 @@
 //! Every case must pass unless `known_failures` lists it with a reason. A listed case that
 //! passes fails the run too, so the list always matches the implementation.
 const std = @import("std");
+const test_limits = @import("test_limits.zig").limits;
 const catalog = @import("catalog.zig");
 const program_mod = @import("program.zig");
 const diagnostics = @import("diagnostics.zig");
@@ -93,9 +94,9 @@ const functions = [_]catalog.FunctionSignature{
     .{ .name = "Upper", .params = catalog.propsOf(TextParams) },
     .{ .name = "CopyToClipboard", .params = catalog.propsOf(TextParams) },
 };
-const Program = program_mod.Program(.small);
-const Evaluator = evaluate.Evaluator(.small, Program);
-const Merger = merge.Merger(.small);
+const Program = program_mod.Program(test_limits.program);
+const Evaluator = evaluate.Evaluator(test_limits.evaluate, Program);
+const Merger = merge.Merger(test_limits.program);
 
 fn upper(store: *evaluate.Store, args: []const evaluate.Value) evaluate.Value {
     assert(args.len == 1);
@@ -252,7 +253,7 @@ fn mergePatch(
     };
     const merger = try arena.create(Merger);
     merger.initInPlace();
-    const out = try arena.alloc(u8, program_mod.Limits.small.source_bytes_max);
+    const out = try arena.alloc(u8, test_limits.program.source_bytes_max);
     const merged = try merger.merge(input, patch, out);
     assert(merged.len <= out.len);
     return merged;

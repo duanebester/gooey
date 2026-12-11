@@ -16,11 +16,12 @@
 //! comments are ignored. A statement whose value is missing an operand is not a statement
 //! (section 4, rule 2), so it neither replaces nor deletes anything.
 //!
-//! Resource sketch, for `Limits.small`: two programs (about 200 KiB each), the merged
+//! Resource sketch, for this package's test budget: two programs (about 200 KiB each), the merged
 //! text (16 KiB), and the name order (2 KiB), all reserved when the merger is created.
 //! Work per merge: three program builds, and one name comparison per pair of statements,
 //! at most 256 × 512 short comparisons.
 const std = @import("std");
+const test_limits = @import("test_limits.zig").limits;
 const program_mod = @import("program.zig");
 
 const assert = std.debug.assert;
@@ -183,7 +184,7 @@ fn append(out: []u8, used: u32, statement: []const u8) error{OutputTooLarge}!u32
     return start + @as(u32, @intCast(statement.len));
 }
 
-const TestMerger = Merger(.small);
+const TestMerger = Merger(test_limits.program);
 
 fn testMerge(merger: *TestMerger, existing: []const u8, patch: []const u8) ![]const u8 {
     const out = struct {

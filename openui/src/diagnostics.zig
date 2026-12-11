@@ -4,6 +4,7 @@
 //! component codes for their literal arguments. `runtime-error` needs evaluation and is
 //! not reported yet.
 const std = @import("std");
+const test_limits = @import("test_limits.zig").limits;
 const catalog = @import("catalog.zig");
 const expression = @import("expression.zig");
 
@@ -94,26 +95,29 @@ pub fn collect(program: anytype, options: Options, list: *List) void {
     assert(list.count <= list.items.len);
 }
 
+/// Walks one statement's tree on the program's `walk` buffer, reserved at init, so the
+/// stack never lands on the native stack (CLAUDE.md section 14). Each entry packs the
+/// node index with its value-position flag in the low bit.
 fn walkStatement(program: anytype, options: Options, statement: u32, list: *List) void {
     assert(statement < program.statement_count);
-    // Sized by the program's own node pool, so every program profile fits.
-    const walk_count_max = @TypeOf(program.*).node_count_max;
-    assert(program.pool.node_count <= walk_count_max);
-    var stack: [walk_count_max]Visit = undefined;
+    const stack = &program.walk;
+    comptime assert(@TypeOf(program.*).node_count_max <= std.math.maxInt(u32) >> 1);
+    assert(program.pool.node_count <= stack.len);
     assert(program.statement_table[statement].value < program.pool.node_count);
-    stack[0] = .{ .node = program.statement_table[statement].value, .value_position = false };
+    stack[0] = program.statement_table[statement].value << 1;
     var count: u32 = 1;
     while (count > 0) {
         count -= 1;
-        const visit = stack[count];
+        const entry = stack[count];
+        const visit: Visit = .{ .node = entry >> 1, .value_position = entry & 1 == 1 };
         const node = program.nodes[visit.node];
         const children_in_value = checkNode(program, options, visit, statement, list);
         const children = directChildren(program, node);
         for (children.slice()) |child| {
             // Each node is pushed once from its single parent, so the stack holds at most
-            // the node count, which `walk_count_max` is sized to.
-            assert(count < walk_count_max);
-            stack[count] = .{ .node = child, .value_position = children_in_value };
+            // the node count, which the walk buffer is sized to.
+            assert(count < stack.len);
+            stack[count] = (child << 1) | @intFromBool(children_in_value);
             count += 1;
         }
     }
@@ -368,7 +372,7 @@ test "a reference to data in a children slot is a type mismatch" {
         children: ?catalog.Children = null,
     };
     const specs = comptime catalog.specsOf(&.{ Text, Card });
-    const Program = @import("program.zig").Program(.small);
+    const Program = @import("program.zig").Program(test_limits.program);
     const program = try std.testing.allocator.create(Program);
     defer std.testing.allocator.destroy(program);
 
