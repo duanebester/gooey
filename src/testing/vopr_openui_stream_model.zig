@@ -75,7 +75,7 @@ const response =
     \\root = Stack([header, kpis, card, actions, banner])
     \\banner = note.length < 30 ? Card("Short note", [Text("a"), Text("b")]) : null
     \\note = "Two queues breached their response target"
-    \\header = Text("Tickets: " + $team, "heading")
+    \\header = Stack([Image(logo, "Logo"), Text("Tickets: " + $team, "heading")])
     \\counts = [42, 17, 8]
     \\kpis = Stack([Metric("Open", counts[0]), Metric("Total", @Sum(counts))], "row")
     \\card = Card("Needs attention", [queue, Text(@Count(counts) + " queues")])
@@ -83,29 +83,34 @@ const response =
     \\queues = ["Late", "VIP"]
     \\actions = Stack([Button("Assign"), Button("Snooze", "secondary"), cyc], "row")
     \\cyc = Card("Loop", [cyc])
+    \\logo = "team-" + $team + ".png"
     \\```
 ;
 
 /// Bytes revealed per rendered frame. Revealing by frame, not by time, keeps the stream
 /// partial for dozens of frames however far the simulation's waits jump the clock.
-const bytes_per_frame: u32 = 24;
+const bytes_per_frame: u32 = 32;
 const frame_ms: u32 = 16;
 const status_text_len: u32 = 16;
 /// Components or buttons one frame of `response` can hold; the walk asserts against it.
 const value_walk_max: u32 = 256;
 /// The complete response, counted by hand rather than by the parser the model shares with
-/// the app: Stack root, header Text, kpis Stack, two Metrics, the Card with its `@Each`
-/// Stack of two Tags (one per queue) and its Text, the actions Stack, two Buttons, and
+/// the app: Stack root, the header Stack with its Image and Text, kpis Stack, two Metrics,
+/// the Card with its `@Each` Stack of two Tags (one per queue) and its Text, the actions
+/// Stack, two Buttons, and
 /// `cyc`'s Card, whose self-reference is a cycle and renders nothing. `banner` is null:
 /// `note` is 41 bytes, not under 30. `queues` arrives after `queue`, so while streaming
-/// `queue` waits for it instead of showing an empty loop, and appears whole.
+/// `queue` waits for it instead of showing an empty loop, and appears whole. `logo` is the
+/// last statement, so the header waits for it too, and the app reports exactly one image
+/// source, `team-Payments.png`, once the stream ends.
 ///
 /// `banner` is why the tree grows only: it is complete before `note` arrives, and an
 /// unresolved `note` would read as null, so `null < 30` would show the banner's three
 /// components until `note` arrives and hides them (sections 2.3 and 3.1). Streaming
 /// builds hold `banner` back until `note` resolves, and `observe` checks that the
 /// component count never drops from one frame to the next.
-const complete_component_count: u32 = 14;
+const complete_component_count: u32 = 16;
+const complete_image_source = "team-Payments.png";
 const complete_button_count: u32 = 2;
 
 comptime {
@@ -253,6 +258,7 @@ pub const OpenUIStreamModel = struct {
             });
         }
         self.presses_seen = state.presses;
+        checkImages(state, step);
         self.counts.presses = state.presses;
     }
 
@@ -356,6 +362,21 @@ fn checkButtons(frame: *const records.Frame, buttons: u32) void {
 
 /// The complete response against the hand count, so a bug shared by the app and the model
 /// (both run the same parser and evaluator) still shows up.
+/// Once the full response has rendered, the app's Reply lists the one Image source.
+fn checkImages(state: *const State, step: u64) void {
+    const fed = state.fed_length orelse return;
+    if (fed < response.len) return;
+    const reply = &state.reply;
+    if (reply.imageCount() == 1) {
+        if (std.mem.eql(u8, reply.imageSource(0), complete_image_source)) return;
+    }
+    const source = if (reply.imageCount() > 0) reply.imageSource(0) else "none";
+    std.debug.panic("vopr openui: after step {d} the reply lists {d} images, first {s}; " ++
+        "the full response has one, {s}", .{
+        step, reply.imageCount(), source, complete_image_source,
+    });
+}
+
 fn checkComplete(frame: *const records.Frame, expected: Counts) void {
     assert(frame.frame_number > 0);
     if (expected.components == complete_component_count) {
