@@ -1182,7 +1182,8 @@ pub const AtlasLimits = struct {
         .upload_bytes_frame_max = 1024 * 1024,
         .text_size = 1_024,
         .svg_size = 512,
-        .image_size = 512,
+        // 1,024 px so a 512 px image, a 256 pt image at 2x, fits with its 1 px border.
+        .image_size = 1_024,
         .svg_icon_size_max = 128,
         .svg_path_bytes_max = 4 * 1024,
         .svg_path_vertex_count_max = 8 * 1024,
