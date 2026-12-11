@@ -61,6 +61,7 @@ pub fn Exports(comptime App: type) type {
             const self = app orelse return;
             const active = host.?;
             const now_ns = active.beginFrame(timestamp_ms);
+            active.startImageDecode();
             self.tick(now_ns);
             active.presentTextures();
             active.endFrame();
@@ -84,6 +85,13 @@ pub fn Exports(comptime App: type) type {
             });
         }
 
+        /// The browser's answer to `imageDecode`: 0 decoded into staging, 1 not an
+        /// image, 2 decoded but larger than staging.
+        fn imageDecoded(entry: u32, width: u32, height: u32, status: u32) callconv(.c) void {
+            const active = host orelse return;
+            active.finishImageDecode(entry, width, height, status);
+        }
+
         fn resize(width: u32, height: u32) callconv(.c) void {
             _ = width;
             _ = height;
@@ -94,6 +102,7 @@ pub fn Exports(comptime App: type) type {
             @export(&frame, .{ .name = "frame" });
             @export(&resize, .{ .name = "resize" });
             @export(&videoReport, .{ .name = "videoReport" });
+            @export(&imageDecoded, .{ .name = "imageDecoded" });
         }
     };
 }
@@ -117,6 +126,9 @@ pub const Host = struct {
     last_clear: ?records.Color,
     drew: bool,
     updated_mask: u16,
+    /// The fed image the browser is decoding; one at a time, as the loader's single
+    /// staging buffer allows.
+    image_decoding: ?u32,
 
     pub const Options = struct {
         title: []const u8,
@@ -156,6 +168,7 @@ pub const Host = struct {
         self.last_clear = null;
         self.drew = false;
         self.updated_mask = 0;
+        self.image_decoding = null;
         assert(self.scale_factor > 0);
         assert(std.meta.eql(self.renderer.size_px, self.viewport.size_px));
     }
@@ -185,6 +198,51 @@ pub const Host = struct {
             .write = clipboardWrite,
         };
         assert(core.file_dialog == null);
+    }
+
+    /// Hands the oldest fed image to the browser when none is decoding. Path images never
+    /// reach the queue on the web: `request` refuses them.
+    pub fn startImageDecode(self: *Host) void {
+        assert(self.core.phase == .idle);
+        if (self.image_decoding != null) return;
+        const loader = &self.core.images;
+        const entry = loader.takeStepped() orelse return;
+        const bytes = loader.fedBytes(entry);
+        assert(bytes.len > 0);
+        self.image_decoding = entry;
+        const staging = loader.staging;
+        const bytes_len: u32 = @intCast(bytes.len);
+        imports.imageDecode(entry, bytes.ptr, bytes_len, staging.ptr, @intCast(staging.len));
+    }
+
+    pub fn finishImageDecode(self: *Host, entry: u32, width: u32, height: u32, status: u32) void {
+        assert(status <= 2);
+        const decoding = self.image_decoding orelse unreachable;
+        assert(decoding == entry);
+        self.image_decoding = null;
+        const loader = &self.core.images;
+        const ok = status == 0 and width > 0 and height > 0;
+        const pixel_bytes = @as(u64, width) * height * 4;
+        if (ok and pixel_bytes <= loader.staging.len) {
+            // Records the high-water mark the release zeroes; the pixels are in place.
+            _ = loader.stagingStepped(@intCast(pixel_bytes));
+            self.core.completions.pushImage(.{
+                .entry = entry,
+                .width = width,
+                .height = height,
+                .pixel_offset = 0,
+                .failure = null,
+            });
+            return;
+        }
+        const failure: anyerror = if (status == 2) error.StagingExhausted else error.InvalidData;
+        self.core.completions.pushImage(.{
+            .entry = entry,
+            .width = 0,
+            .height = 0,
+            .pixel_offset = 0,
+            .failure = failure,
+        });
     }
 
     pub fn beginFrame(self: *Host, timestamp_ms: f64) u64 {

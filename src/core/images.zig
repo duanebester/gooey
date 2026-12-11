@@ -10,7 +10,12 @@ const assert = std.debug.assert;
 const ImageAtlas = image_mod.ImageAtlas;
 pub const ImageKey = image_mod.ImageKey;
 
+/// A decode worker reads and decodes path images (`Painter.image`) on native.
 pub const supported = !builtin.single_threaded and !builtin.cpu.arch.isWasm();
+
+/// Fed images decode everywhere: on native by the worker, on the web by the browser,
+/// which the host drives through the stepped calls one image at a time.
+pub const decodes_fed = supported or builtin.cpu.arch.isWasm();
 
 pub const worker_stack_bytes: usize = 8 * 1024 * 1024;
 
@@ -107,7 +112,9 @@ pub const Loader = struct {
         assert(limits.image_request_count_max > 0);
         assert(limits.image_decode_bytes_max > 0);
         assert(limits.image_path_bytes_max > 0);
-        if (mode == .stepped) assert(supported);
+        if (mode == .stepped) assert(decodes_fed);
+        // The web has no worker thread: only its host, stepping the loader, decodes.
+        if (builtin.cpu.arch.isWasm()) assert(mode == .stepped);
         self.io = io;
         self.asset_dir = null;
         self.mode = mode;
@@ -129,11 +136,11 @@ pub const Loader = struct {
         self.request_tail = .init(0);
         self.request_ready = .{ .permits = 0 };
         self.staging_free = .{ .permits = 1 };
-        self.staging = if (supported)
+        self.staging = if (decodes_fed)
             try reservation.reserve(u8, limits.image_decode_bytes_max)
         else
             &.{};
-        errdefer if (supported) reservation.release(u8, self.staging, 0);
+        errdefer if (decodes_fed) reservation.release(u8, self.staging, 0);
         self.staging_used_max = 0;
         try self.initFeedSlots(gpa, limits);
         errdefer self.deinitFeedSlots(gpa);
@@ -161,7 +168,7 @@ pub const Loader = struct {
             thread.join();
         }
         if (self.asset_dir) |dir| dir.close(self.io);
-        if (supported) reservation.release(u8, self.staging, self.staging_used_max);
+        if (decodes_fed) reservation.release(u8, self.staging, self.staging_used_max);
         self.deinitFeedSlots(gpa);
         gpa.free(self.requests);
         gpa.free(self.path_bytes);
@@ -179,8 +186,8 @@ pub const Loader = struct {
     pub fn request(self: *Loader, path: []const u8, key: ImageKey, frame_number: u64) void {
         assert(path.len > 0);
         assert(self.requests.len >= self.entries.len);
-        if (!supported) std.debug.panic("Painter.image(\"{s}\") needs the native decode " ++
-            "worker; the web keeps the browser's image path", .{path});
+        if (!supported) std.debug.panic("Painter.image(\"{s}\") reads a file, which the " ++
+            "web cannot; fetch the bytes and use Effects.feedImage", .{path});
         const path_bytes_max = self.entries[0].path.len;
         if (path.len > path_bytes_max) std.debug.panic("Painter.image path of {d} bytes " ++
             "exceeds ResourceLimits.atlas.image_path_bytes_max {d}, frame {d}: \"{s}\"", .{
@@ -215,7 +222,7 @@ pub const Loader = struct {
     ) !void {
         assert(limits.image_feed_count_max <= limits.image_request_count_max);
         assert(limits.image_feed_bytes_max < limits.image_decode_bytes_max);
-        const count = if (supported) limits.image_feed_count_max else 0;
+        const count = if (decodes_fed) limits.image_feed_count_max else 0;
         self.feed_slots = try gpa.alloc([]u8, count);
         errdefer gpa.free(self.feed_slots);
         self.feed_busy = try gpa.alloc(bool, count);
@@ -248,8 +255,6 @@ pub const Loader = struct {
     pub fn feed(self: *Loader, key: ImageKey, bytes: []const u8) FeedError!void {
         assert(bytes.len > 0);
         assert(self.feed_slots.len == self.feed_busy.len);
-        if (!supported) std.debug.panic("feedImage needs the native decode worker; the " ++
-            "web build does not decode fed images yet", .{});
         if (self.feed_slots.len == 0) return error.ImageBusy;
         if (bytes.len > self.feed_slots[0].len) return error.ImageTooLarge;
         const found = self.find(key.source_hash);
@@ -318,6 +323,16 @@ pub const Loader = struct {
         const index = self.takeRequest();
         assert(self.entries[index].state == .pending);
         return index;
+    }
+
+    /// The encoded bytes of a fed entry a stepping host took, to hand to its decoder.
+    pub fn fedBytes(self: *const Loader, index: u32) []const u8 {
+        assert(index < self.entries.len);
+        const entry = &self.entries[index];
+        assert(entry.state == .pending);
+        assert(entry.source == .fed);
+        assert(entry.feed_bytes <= self.feed_slots[entry.feed_slot].len);
+        return self.feed_slots[entry.feed_slot][0..entry.feed_bytes];
     }
 
     pub fn stagingStepped(self: *Loader, pixel_bytes: u32) []u8 {

@@ -427,7 +427,9 @@ pub fn App(
             assert(scale_factor > 0);
             try self.initCoreWith(io, &.{
                 .scale_factor = scale_factor,
-                .image_decodes = .worker,
+                // The web has no decode thread: its host steps the loader, and the
+                // browser decodes fed images.
+                .image_decodes = if (comptime builtin.cpu.arch.isWasm()) .stepped else .worker,
                 .job_runs = .host,
             });
         }
