@@ -150,10 +150,10 @@ test "profiles divide RAM_G between cell pages and the image mirror, or fail the
     try testing.expectEqual(@as(u32, 288 * 1024), embedded.image_bytes);
     try testing.expectEqual(@as(u32, 960 * 1024), embedded.snapshot_address);
     try testing.expectEqual(@as(u32, 13), chip.layout(&ResourceLimits.nano.atlas).cell_page_count);
-    try testing.expectEqual(@as(u32, 7), chip.layout(&ResourceLimits.small.atlas).cell_page_count);
     try testing.expect(chip.checkAtlas(&ResourceLimits.embedded.atlas) == null);
     try testing.expect(chip.checkAtlas(&ResourceLimits.nano.atlas) == null);
-    try testing.expect(chip.checkAtlas(&ResourceLimits.small.atlas) == null);
+    // small's 1,024 px image atlas, sized for 512 px Retina images, needs a 2 MiB mirror.
+    try testing.expect(chip.checkAtlas(&ResourceLimits.small.atlas) != null);
     try testing.expect(chip.checkAtlas(&ResourceLimits.standard.atlas) != null);
     var atlas = ResourceLimits.embedded.atlas;
     atlas.image_size = 512;
