@@ -15,6 +15,10 @@ const app_limits = gooey.ResourceLimits.genui;
 const genui_limits = app_limits.openui.?;
 const Program = openui.program.Program(genui_limits.program);
 const Evaluator = openui.evaluate.Evaluator(genui_limits.evaluate, Program);
+const Transcript = openui.transcript.Transcript(genui_limits);
+const Files = openui.transcript_file.Files(genui_limits, openui.transcript_file.OsDisk);
+/// The conversation file, relative to the working directory; one file per conversation.
+const transcript_path = "openui-demo.genui";
 const evaluate_options: openui.evaluate.Options = .{
     .specs = openui.render.specs,
     .functions = &.{},
@@ -94,6 +98,16 @@ pub const State = struct {
     /// The ordinal of the last pressed button, in tree order.
     pressed: ?u32 = null,
 
+    /// Finished replies, kept as text and appended to `transcript_path` on Save.
+    transcript: Transcript = undefined,
+    files: Files.Shared = undefined,
+    /// The slot this replay's reply was sealed into; null until the stream ends.
+    sealed: ?u32 = null,
+    write: ?struct { slot: openui.transcript.Write, input: Files.Write.Input } = null,
+    saved_count: u32 = 0,
+    save_failed_count: u32 = 0,
+    file_ready: bool = false,
+
     /// Each rendered button's action, by ordinal, from the latest frame.
     button_actions: [button_count_max]openui.evaluate.Value = undefined,
 
@@ -109,15 +123,58 @@ pub const State = struct {
 
     pub fn replay(self: *State) void {
         self.start_ns = null;
+        self.sealed = null;
         self.built_length = null;
         self.evaluator.clearOverrides();
         self.pressed = null;
     }
+
+    /// Starts the oldest due write; its `on_done` starts the next, so writes go one at a time.
+    pub fn save(self: *State, effects: *gooey.Effects) void {
+        if (!self.file_ready) return;
+        if (self.write != null) return;
+        const slot = self.transcript.nextWrite() orelse return;
+        const text = self.transcript.text(slot.slot);
+        // Proof for the `catch unreachable`: the reply fits the program's source limit,
+        // which sizes the record, and no write is pending, so the input is never null.
+        const prepared = Files.prepareWrite(&self.files, slot.reply_id, text, &.{});
+        const input = (prepared catch unreachable).?;
+        self.write = .{ .slot = slot, .input = input };
+        _ = effects.spawn(Files.Write, &input, .{
+            .on_done = effects.handler(State.onSaved),
+            .context = &self.files,
+        }) catch |err| switch (err) {
+            // Only this demo spawns, one write at a time, in a pool of 16.
+            error.JobBusy => unreachable,
+        };
+    }
+
+    pub fn onSaved(self: *State, effects: *gooey.Effects) void {
+        const done = effects.jobDone().?;
+        const write = self.write.?;
+        const ok = done.outcome == .finished;
+        self.write = null;
+        Files.finishWrite(&self.files, write.input, ok) catch {
+            // A full index stops saving; the replies stay in memory.
+            self.file_ready = false;
+        };
+        self.transcript.finishWrite(write.slot, ok);
+        if (ok) self.saved_count += 1 else self.save_failed_count += 1;
+        self.save(effects);
+    }
 };
 
-fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
+fn onInit(state: *State, init: gooey.Init, _: *gooey.Effects) void {
     state.program.initInPlace();
     state.evaluator.initInPlace();
+    state.transcript.initInPlace(.file);
+    state.files.disk = .{};
+    // A missing or unwritable file leaves the demo memory-only; it still renders.
+    if (Files.open(init.io, &state.files, transcript_path)) |_| {
+        state.file_ready = true;
+    } else |err| {
+        std.log.warn("openui demo: transcript file unavailable: {t}", .{err});
+    }
     assert(state.program.statement_count == 0);
 }
 
@@ -127,6 +184,7 @@ pub const App = gooey.App(State, render, .{
     .height = 940,
     .limits = app_limits,
     .on_init = onInit,
+    .jobs = &.{Files.Write},
 });
 
 pub const main = App.main;
@@ -161,6 +219,7 @@ pub fn render(cx: *Cx) void {
         };
         state.result = state.evaluator.run(&state.program, evaluate_options);
         state.built_length = length;
+        if (length == response.len) sealReply(state);
     }
     const result = state.result;
     cx.beginBox(&.{ .style = .{
@@ -179,6 +238,17 @@ pub fn render(cx: *Cx) void {
     cx.endBox();
 }
 
+/// Keeps the finished reply in the transcript, once per replay. A full transcript (every
+/// slot waiting on a write) skips it; Save frees slots.
+fn sealReply(state: *State) void {
+    if (state.sealed != null) return;
+    const slot = state.transcript.begin() catch return;
+    // Proof: `response` fits the source limit at comptime.
+    state.transcript.append(slot, response) catch unreachable;
+    state.transcript.seal(slot);
+    state.sealed = slot;
+}
+
 fn footer(
     cx: *Cx,
     state: *const State,
@@ -188,7 +258,7 @@ fn footer(
 ) void {
     assert(length <= response.len);
     assert(stats.visits <= render_limits.visit_count_max);
-    var buffer: [128]u8 = undefined;
+    var buffer: [160]u8 = undefined;
     var pressed_text: [16]u8 = undefined;
     // Proof for the `catch unreachable`: "button " and a `u32` fit 16 bytes.
     const pressed = if (state.pressed) |ordinal|
@@ -201,10 +271,11 @@ fn footer(
         @tagName(reached)
     else
         "none";
-    const format = "{d}/{d} bytes, {d} components, limit hit: {s}, pressed: {s}";
+    const format = "{d}/{d} bytes, {d} components, limit hit: {s}, pressed: {s}, " ++
+        "saved: {d}";
     // Five-digit counts, the longest limit name, and a button ordinal always fit.
     const status = std.fmt.bufPrint(&buffer, format, .{
-        length, response.len, stats.visits, bound, pressed,
+        length, response.len, stats.visits, bound, pressed, state.saved_count,
     }) catch unreachable;
     cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 12 } }, .{
         ui.text(status, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
@@ -215,5 +286,12 @@ fn footer(
             .focusable = true,
             .a11y = .{ .role = .button, .label = "Replay" },
         }, .{ui.text("Replay", .{ .size = 12, .color = .{ .rgba = .rgb(0.2, 0.4, 0.9) } })}),
+        ui.box(.{
+            .key = .{ .name = "save" },
+            .style = .{ .padding = .symmetric(10, 4), .corner_radius = .all(6) },
+            .on_click = cx.on(State.save, .{}),
+            .focusable = true,
+            .a11y = .{ .role = .button, .label = "Save" },
+        }, .{ui.text("Save", .{ .size = 12, .color = .{ .rgba = .rgb(0.2, 0.4, 0.9) } })}),
     }));
 }
