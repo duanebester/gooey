@@ -1,5 +1,7 @@
 # Platform notes
 
+See the [platform compatibility matrix](platform-compatibility.md) for reference chat checks.
+
 Facts the code depends on that are not visible in it.
 
 - `src/text/text_system.zig` (shape cache hit): cached glyphs are copied before the mutex is
