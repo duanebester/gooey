@@ -2041,6 +2041,32 @@ fn addJobsMainThreadTests(
     test_step.dependOn(&b.addRunArtifact(main_thread_tests).step);
 }
 
+fn addVoprGate(b: *std.Build, vopr: *std.Build.Step.Compile) void {
+    const coverage = @import("src/testing/vopr_coverage.zig");
+    const Workload = @import("src/testing/vopr_workload.zig").Workload;
+    const gate = b.step("vopr-gate", "Require critical transitions in fixed VOPR replays");
+
+    // A successful simulation alone must not turn a coverage miss green.
+    const miss = b.addRunArtifact(vopr);
+    miss.addArgs(&.{ "--app", "dynamic_counters", "1", "--require-coverage" });
+    miss.expectExitCode(1);
+    miss.expectStdErrMatch("dynamic_counters seed 1 passed: 12000 steps");
+    miss.expectStdErrMatch("coverage: dynamic_counters seed 1 presses_stale=0, minimum=1");
+
+    // Keep only one pair of simulated applications resident at a time.
+    var previous = &miss.step;
+    for (std.enums.values(Workload)) |workload| {
+        const run = b.addRunArtifact(vopr);
+        run.addArgs(&.{
+            "--app",              @tagName(workload), b.fmt("{d}", .{coverage.seed(workload)}),
+            "--require-coverage",
+        });
+        run.step.dependOn(previous);
+        previous = &run.step;
+    }
+    gate.dependOn(previous);
+}
+
 fn addVoprSoak(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -2057,6 +2083,7 @@ fn addVoprSoak(
         }),
     });
     if (wiring.compile_dependency) |dependency| vopr.step.dependOn(dependency);
+    addVoprGate(b, vopr);
     const soak = b.addExecutable(.{
         .name = "vopr-soak",
         .root_module = b.createModule(.{
@@ -2071,7 +2098,7 @@ fn addVoprSoak(
     run_soak.setCwd(b.path("."));
     run_soak.has_side_effects = true;
     const description = "Run the VOPR on random seeds: vopr-soak -- " ++
-        "[--app NAME] [--hours H | --minutes M] [--seeds N] [--jobs N] [--out DIR]";
+        "[--app NAME|all] [--hours H | --minutes M] [--seeds N] [--jobs N] [--out DIR]";
     b.step("vopr-soak", description).dependOn(&run_soak.step);
     addVoprSoakChecks(b, target, soak, test_step);
 }
@@ -2103,12 +2130,16 @@ fn addVoprSoakChecks(
         });
         const run = b.addRunArtifact(soak);
         run.addArtifactArg(child);
-        run.addArgs(&.{ "--app", "actions", "--seeds", seed_count, "--jobs", "2", "--out" });
+        run.addArgs(&.{ "--app", if (fails) "all" else "actions" });
+        run.addArgs(&.{ "--seeds", seed_count, "--jobs", "2", "--out" });
         _ = run.addOutputDirectoryArg("vopr-soak");
         if (fails) {
             run.expectExitCode(1);
             run.expectStdErrMatch("0 seeds passed, " ++ seed_count ++ " failed, done");
-            run.expectStdErrMatch("replay: zig build vopr -- --app actions ");
+            const replay = "replay: zig build vopr -Doptimize=safe -- --app ";
+            run.expectStdErrMatch(replay ++ "todo ");
+            run.expectStdErrMatch(replay ++ "drag_drop ");
+            run.expectStdErrMatch(replay ++ "virtual_list ");
         } else {
             run.expectExitCode(0);
             run.expectStdErrMatch(seed_count ++ " seeds passed, 0 failed, done");

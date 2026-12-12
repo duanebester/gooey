@@ -19,16 +19,18 @@ const Options = struct {
     minutes: u32,
     jobs: u32,
     out_dir: []const u8,
-    app: Workload,
+    app: ?Workload,
     /// Seeds to run in total before stopping early, or null to run until the deadline.
     seed_count_max: ?u64,
 };
+
+const Replay = struct { seed: u64, app: Workload };
 
 /// Exits 1 when any seed failed, after `results.txt` and stderr name every failing seed,
 /// so a CI job or script running the soak cannot mistake a failure for a pass.
 pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
-        std.debug.print("usage: vopr-soak VOPR [--app NAME] [--hours H | --minutes M] " ++
+        std.debug.print("usage: vopr-soak VOPR [--app NAME|all] [--hours H | --minutes M] " ++
             "[--seeds N] [--jobs N] [--out DIR]\nworkloads:", .{});
         for (std.meta.fieldNames(Workload)) |name| std.debug.print(" {s}", .{name});
         std.debug.print("\n", .{});
@@ -40,15 +42,18 @@ pub fn main(init: std.process.Init) !void {
 
 fn soakAll(init: std.process.Init, options: *const Options) !u64 {
     const io = init.io;
+    var revision_buffer: [64]u8 = undefined;
+    const revision = try read_revision(init, &revision_buffer);
+
     try Io.Dir.cwd().createDirPath(io, options.out_dir);
     var soak: Soak = undefined;
-    try soak.open(io, options);
+    try soak.open(io, options, revision);
     defer soak.close();
 
-    soak.log("soak: {d} min, {d} jobs, app {t}, vopr {s}\n", .{
+    soak.log("soak: {d} min, {d} jobs, app {s}, vopr {s}\n", .{
         options.minutes,
         options.jobs,
-        options.app,
+        if (options.app) |app| @tagName(app) else "all",
         options.vopr_path,
     });
     var threads: [jobs_max]std.Thread = undefined;
@@ -61,6 +66,26 @@ fn soakAll(init: std.process.Init, options: *const Options) !u64 {
     assert(soak.finished());
     soak.reportFailedSeeds();
     return soak.failed;
+}
+
+fn read_revision(init: std.process.Init, buffer: *[64]u8) ![]const u8 {
+    const revision = std.process.run(init.gpa, init.io, .{
+        .argv = &.{ "git", "describe", "--match", "", "--always", "--abbrev=40", "--dirty" },
+        .stdout_limit = .limited(256),
+        .stderr_limit = .limited(4096),
+    }) catch |err| switch (err) {
+        error.FileNotFound => return "unknown",
+        else => return err,
+    };
+    defer init.gpa.free(revision.stdout);
+    defer init.gpa.free(revision.stderr);
+
+    const text = std.mem.trimEnd(u8, revision.stdout, "\r\n");
+    if (text.len == 0) {
+        std.log.warn("no git revision: {s}", .{revision.stderr});
+        return "unknown";
+    }
+    return std.fmt.bufPrint(buffer, "{s}", .{text});
 }
 
 fn parseArgs(args: []const [*:0]const u8) ?Options {
@@ -86,7 +111,10 @@ fn parseArgs(args: []const [*:0]const u8) ?Options {
         }
         if (std.mem.eql(u8, arg, "--app")) {
             // An unknown name would fail every seed in the child; refuse it up front.
-            options.app = std.meta.stringToEnum(Workload, value) orelse return null;
+            options.app = if (std.mem.eql(u8, value, "all"))
+                null
+            else
+                std.meta.stringToEnum(Workload, value) orelse return null;
             continue;
         }
         const count = number orelse return null;
@@ -119,6 +147,7 @@ fn defaultJobs() u32 {
 const Soak = struct {
     io: Io,
     options: *const Options,
+    revision: []const u8,
     deadline: Io.Timestamp,
     start: Io.Timestamp,
     mutex: Io.Mutex,
@@ -130,18 +159,20 @@ const Soak = struct {
     failed: u64,
     /// Seeds workers have started, checked against `seed_count_max`.
     claimed: u64,
-    failed_seeds: [failed_seed_report_max]u64,
+    failed_seeds: [failed_seed_report_max]Replay,
     running: u32,
 
-    fn open(self: *Soak, io: Io, options: *const Options) !void {
+    fn open(self: *Soak, io: Io, options: *const Options, revision: []const u8) !void {
         assert(options.minutes > 0);
+        assert(revision.len > 0);
+        self.revision = revision;
         self.io = io;
         self.options = options;
         self.mutex = .init;
         self.passed = 0;
         self.failed = 0;
         self.claimed = 0;
-        self.failed_seeds = @splat(0);
+        self.failed_seeds = undefined;
         self.running = options.jobs;
         self.start = Io.Timestamp.now(io, .awake);
         const minutes: i64 = options.minutes;
@@ -150,6 +181,7 @@ const Soak = struct {
         errdefer self.results.close(io);
         self.results_len = try self.results.length(io);
         self.progress = try openAppend(io, options.out_dir, "progress.log");
+        errdefer self.progress.close(io);
         self.progress_len = try self.progress.length(io);
     }
 
@@ -165,27 +197,27 @@ const Soak = struct {
             self.running -= 1;
             self.mutex.unlock(self.io);
         }
-        var seed_index: u64 = 0;
-        while (self.claimSeed()) : (seed_index += 1) {
-            assert(seed_index < std.math.maxInt(u64));
+        while (self.claimSeed()) |app| {
             var seed: u64 = 0;
             self.io.random(std.mem.asBytes(&seed));
-            self.runSeed(gpa, seed);
+            self.runSeed(gpa, .{ .seed = seed, .app = app });
         }
     }
 
-    /// Whether this worker may start another seed: before the deadline and, with
-    /// `--seeds`, while fewer than that many have started.
-    fn claimSeed(self: *Soak) bool {
-        if (!self.beforeDeadline()) return false;
+    /// Rotate by global claim order so fast workers cannot skip slow workloads.
+    fn claimSeed(self: *Soak) ?Workload {
+        if (!self.beforeDeadline()) return null;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.options.seed_count_max) |count_max| {
             assert(self.claimed <= count_max);
-            if (self.claimed == count_max) return false;
+            if (self.claimed == count_max) return null;
         }
+        const workloads = std.enums.values(Workload);
+        const app = self.options.app orelse workloads[@intCast(self.claimed % workloads.len)];
+        assert(self.claimed < std.math.maxInt(u64));
         self.claimed += 1;
-        return true;
+        return app;
     }
 
     fn beforeDeadline(self: *const Soak) bool {
@@ -193,12 +225,12 @@ const Soak = struct {
         return now.toNanoseconds() < self.deadline.toNanoseconds();
     }
 
-    fn runSeed(self: *Soak, gpa: std.mem.Allocator, seed: u64) void {
+    fn runSeed(self: *Soak, gpa: std.mem.Allocator, replay: Replay) void {
         var seed_buffer: [24]u8 = undefined;
         comptime assert(std.fmt.count("{d}", .{std.math.maxInt(u64)}) <= seed_buffer.len);
-        const seed_text = std.fmt.bufPrint(&seed_buffer, "{d}", .{seed}) catch unreachable;
+        const seed_text = std.fmt.bufPrint(&seed_buffer, "{d}", .{replay.seed}) catch unreachable;
         const vopr = self.options.vopr_path;
-        const argv = [_][]const u8{ vopr, "--app", @tagName(self.options.app), seed_text };
+        const argv = [_][]const u8{ vopr, "--app", @tagName(replay.app), seed_text };
         const timeout: Io.Clock.Duration = .{
             .raw = .fromSeconds(seed_timeout_seconds),
             .clock = .awake,
@@ -209,7 +241,7 @@ const Soak = struct {
             .stderr_limit = .limited(stderr_bytes_max),
             .timeout = .{ .duration = timeout },
         }) catch |err| {
-            self.recordFailure(seed, @errorName(err), "");
+            self.record(replay, @errorName(err), "");
             return;
         };
         defer gpa.free(result.stdout);
@@ -219,31 +251,50 @@ const Soak = struct {
             else => false,
         };
         if (passed) {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            self.passed += 1;
+            self.record(replay, null, result.stderr);
             return;
         }
         var term_buffer: [64]u8 = undefined;
         const term = std.fmt.bufPrint(&term_buffer, "{f}", .{result.term}) catch "failed";
-        self.recordFailure(seed, term, result.stderr);
+        self.record(replay, term, result.stderr);
     }
 
-    fn recordFailure(self: *Soak, seed: u64, how: []const u8, stderr: []const u8) void {
+    // Append one header and at most 16 KiB of child diagnostics under the same lock.
+    // The final stats line is the model's coverage; a crash may never produce one.
+    fn record(self: *Soak, replay: Replay, failure: ?[]const u8, stderr: []const u8) void {
         const tail = stderr[stderr.len - @min(stderr.len, stderr_tail_bytes_max) ..];
+        const marker = " stats: ";
+        const coverage = if (std.mem.indexOf(u8, tail, marker)) |index|
+            tail[index + marker.len ..]
+        else
+            "unavailable\n";
         var header_buffer: [512]u8 = undefined;
-        const header_format = "\n== seed {d}: {s}\n" ++
-            "replay: zig build vopr -- --app {t} {d} --verbose\n";
-        const header_args = .{ seed, how, self.options.app, seed };
+        const header_format = "\n== revision={s} mode=safe workload={t} seed={d} result={s}\n" ++
+            "replay: zig build vopr -Doptimize=safe -- --app {t} {d} --verbose\n" ++
+            "coverage: ";
+        const header_args = .{
+            self.revision,
+            replay.app,
+            replay.seed,
+            failure orelse "passed",
+            replay.app,
+            replay.seed,
+        };
         assert(std.fmt.count(header_format, header_args) <= header_buffer.len);
         const header = std.fmt.bufPrint(&header_buffer, header_format, header_args) catch
             unreachable;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.failed < failed_seed_report_max) self.failed_seeds[self.failed] = seed;
-        self.failed += 1;
+        assert(self.passed + self.failed < self.claimed);
+        if (failure != null) {
+            if (self.failed < failed_seed_report_max) self.failed_seeds[self.failed] = replay;
+            self.failed += 1;
+        } else {
+            self.passed += 1;
+        }
         appendTo(self.io, self.results, &self.results_len, header);
-        appendTo(self.io, self.results, &self.results_len, tail);
+        appendTo(self.io, self.results, &self.results_len, coverage);
+        if (failure != null) appendTo(self.io, self.results, &self.results_len, tail);
     }
 
     fn reportUntilDeadline(self: *Soak) !void {
@@ -265,9 +316,11 @@ const Soak = struct {
     fn reportFailedSeeds(self: *Soak) void {
         assert(self.finished());
         const reported = @min(self.failed, failed_seed_report_max);
-        for (self.failed_seeds[0..reported]) |seed| {
-            std.debug.print("vopr-soak: failed seed {d}; replay: zig build vopr -- --app {t} " ++
-                "{d} --verbose\n", .{ seed, self.options.app, seed });
+        for (self.failed_seeds[0..reported]) |replay| {
+            std.debug.print("vopr-soak: failed seed {d}; replay: zig build vopr " ++
+                "-Doptimize=safe -- --app {t} {d} --verbose\n", .{
+                replay.seed, replay.app, replay.seed,
+            });
         }
         if (self.failed > reported) {
             std.debug.print("vopr-soak: {d} more failed seeds are in {s}/results.txt\n", .{
@@ -318,8 +371,7 @@ fn openAppend(io: Io, dir_path: []const u8, name: []const u8) !Io.File {
 
 fn appendTo(io: Io, file: Io.File, len: *u64, bytes: []const u8) void {
     file.writePositionalAll(io, bytes, len.*) catch |err| {
-        std.log.err("vopr-soak: write failed: {s}", .{@errorName(err)});
-        return;
+        std.debug.panic("vopr-soak: write failed: {s}", .{@errorName(err)});
     };
     len.* += bytes.len;
 }

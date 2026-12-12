@@ -1373,9 +1373,22 @@ zig build typecheck-macos       # analyze the macOS backend from any host
 zig build goldens               # rewrite src/testing/goldens after an intended change
 zig build vopr -- [seed]        # simulate the todo example for one (random) seed
 zig build vopr -- --app drag_drop [seed]  # the same for the drag_drop example
-zig build vopr-soak -- --hours 8  # random seeds in child processes; zig-out/vopr-soak/
+zig build vopr-gate             # fixed seeds and minimum transition counts, as in Linux CI
+zig build vopr-soak -- --app all --hours 8  # rotate workloads; --app NAME pins one
 zig fmt --check src/ charts/
 ```
+
+To gate a transition, count it in the model's `Stats` when the model checks the effect.
+Print it in `Stats.format` for soak reports. In `src/testing/vopr_coverage.zig`, choose a
+replay in `seed` and add a positive minimum in `check`. The gate visits every `Workload`.
+Run `zig build vopr -Doptimize=safe -- --app dynamic_counters 12 --require-coverage` to
+check one seed. Seed 1 passes the simulation with zero stale presses, so CI also checks
+that the same command with seed 1 fails specifically on that minimum.
+
+The nightly 30-minute soak records each random seed in `zig-out/vopr-soak/results.txt`
+and uploads the directory even on failure. Use the recorded revision and replay command.
+A crash before the final stats line leaves coverage unavailable. Random seeds need not hit
+every fixed-seed minimum.
 
 On Linux without `glslc`, add `-Dskip-shader-compile=true`. CI (`.github/workflows/ci.yml`)
 runs tests on Linux and macOS, builds every optimize mode on both, builds the WASM targets,

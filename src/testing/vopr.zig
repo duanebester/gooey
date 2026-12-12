@@ -122,7 +122,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
             "runtime_tree|openui_stream|dynamic_counters|retained_counters] " ++
-            "[seed] [--verbose]\n", .{});
+            "[seed] [--verbose] [--require-coverage]\n", .{});
         return error.InvalidArguments;
     };
     const seed = options.seed orelse seed: {
@@ -162,6 +162,9 @@ fn runCli(
     if (@sizeOf(Model.Stats) > 0) {
         std.debug.print("vopr: {s} seed {d} stats: {f}\n", .{ name, seed, result.stats });
     }
+    if (options.require_coverage) {
+        try @import("vopr_coverage.zig").check(workload, seed, &result.stats);
+    }
 }
 
 /// Runs one seed exactly as `vopr --app <workload> <seed>` does, so a test can keep a
@@ -191,6 +194,7 @@ const CliOptions = struct {
     workload: Workload,
     seed: ?u64,
     verbose: bool,
+    require_coverage: bool = false,
 };
 
 fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
@@ -205,6 +209,10 @@ fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
         const arg = std.mem.span(args[index]);
         if (std.mem.eql(u8, arg, "--verbose")) {
             options.verbose = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--require-coverage")) {
+            options.require_coverage = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--app")) {

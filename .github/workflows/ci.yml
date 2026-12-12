@@ -121,6 +121,9 @@ jobs:
       - name: Run tests
         run: zig build test -Dskip-shader-compile=true
 
+      - name: Require fixed-seed VOPR transition coverage
+        run: zig build vopr-gate -Dskip-shader-compile=true
+
       # The fbdev build links no Wayland or Vulkan library, so only a linked
       # test binary shows that its tests reach neither.
       - name: Run tests (fbdev backend)
