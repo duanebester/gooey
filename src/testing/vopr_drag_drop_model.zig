@@ -25,12 +25,15 @@ const event_count_max: u32 = drag_drop.App.limits.events.queue_count_max;
 const announcement_count_max: u32 =
     drag_drop.App.limits.a11y.announcement_polite_pending_max + 1;
 const click_slop_px: f32 = internals.window.Capture.click_slop_px;
+const finger_slop_px: f32 = internals.touch.press_slop_points;
 const pick_up_prefix = "Picked up.";
 
 comptime {
     assert(item_count > 0);
     assert(event_count_max >= 3);
     assert(announcement_count_max > 0);
+    // A finger jitters more than a mouse, so its press tolerates a wider slop.
+    assert(finger_slop_px > click_slop_px);
 }
 
 pub const DragDropModel = struct {
@@ -48,7 +51,8 @@ pub const DragDropModel = struct {
     step_last: u64,
 
     /// The left button may be a finger: a touch press, drag, and release must drag and
-    /// drop exactly as the mouse does. The app has no scroll box, so no finger scrolls.
+    /// drop as the mouse does, except that a finger's move must leave the wider touch
+    /// slop to start the drag. The app has no scroll box, so no finger scrolls.
     pub const touch_as_pointer = true;
 
     pub const action_kinds: []const vopr.ActionKind = &.{
@@ -133,6 +137,7 @@ pub const DragDropModel = struct {
     const Event = union(enum) {
         moved: Point,
         dragged: Press,
+        touch_moved: Point,
         down: Press,
         up: Press,
         key_down: Action.Chord,
@@ -261,6 +266,22 @@ pub const DragDropModel = struct {
             });
         }
         assert(window.keymap.len == 0);
+        // The harness chooses the device after queuing the model action. Read only the
+        // device from the folded input, keeping the model's own coordinates. One pass
+        // over at most event_count_max pairs needs no extra event storage.
+        for (self.events[0..self.event_count], window.queue.pending()) |*event, *sent| {
+            if (event.* != .dragged) continue;
+            assert(sent.* == .input);
+            switch (sent.input) {
+                .touch_moved => {
+                    assert(event.dragged.button == .left);
+                    const point = event.dragged.point;
+                    event.* = .{ .touch_moved = point };
+                },
+                .mouse_dragged => |mouse| assert(mouse.button == event.dragged.button),
+                else => unreachable,
+            }
+        }
         self.focus = window.focus;
         self.frame_number_begin = window.rendered().frame_number;
     }
@@ -318,8 +339,9 @@ pub const DragDropModel = struct {
 
     fn route(self: *DragDropModel, frame: *const records.Frame, event: *const Event) void {
         switch (event.*) {
-            .moved => |point| self.pointerMoved(point),
-            .dragged => |held| self.pointerMoved(held.point),
+            .moved => |point| self.pointerMoved(point, click_slop_px),
+            .dragged => |held| self.pointerMoved(held.point, click_slop_px),
+            .touch_moved => |point| self.pointerMoved(point, finger_slop_px),
             .down => |press_event| self.press(frame, press_event),
             .up => |release_event| self.release(frame, release_event),
             .key_down => |chord| {
@@ -337,12 +359,14 @@ pub const DragDropModel = struct {
         }
     }
 
-    fn pointerMoved(self: *DragDropModel, point: Point) void {
+    /// A mouse move still uses mouse slop while a finger is down.
+    fn pointerMoved(self: *DragDropModel, point: Point, slop_px: f32) void {
+        assert(slop_px == click_slop_px or slop_px == finger_slop_px);
         if (self.drag.phase != .armed) return;
         assert(!self.drag.keyboard);
         const dx = point.x - self.drag.start.x;
         const dy = point.y - self.drag.start.y;
-        if (dx * dx + dy * dy <= click_slop_px * click_slop_px) return;
+        if (dx * dx + dy * dy <= slop_px * slop_px) return;
         self.drag.phase = .active;
         self.counts.drags_started += 1;
     }
@@ -734,4 +758,73 @@ fn checkPartition(state: *const drag_drop.State, step: u64) void {
         }
     }
     assert(total == item_count);
+}
+
+// Releasing on the source list moves the card to the end only if the drag started.
+test "a finger drag starts only past the touch slop" {
+    const V = vopr.Vopr(drag_drop.App, DragDropModel);
+    const instance = try std.testing.allocator.create(V);
+    defer std.testing.allocator.destroy(instance);
+    const swarm_bytes: [64]u8 = @splat(0);
+    var smith: std.testing.Smith = .{ .in = &swarm_bytes };
+    try instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    defer instance.deinit();
+    instance.left_touch = true;
+    instance.quiesce();
+
+    const start = cardCentre(instance.driver.app.window.rendered(), 0);
+    fingerDrag(instance, start, finger_slop_px);
+    const stats = instance.model.stats();
+    try std.testing.expectEqual(@as(u32, 0), stats.drags_started);
+    try std.testing.expectEqual(@as(u32, 1), stats.clicks);
+    const state = &instance.driver.app.state;
+    try std.testing.expectEqualSlices(ItemId, &.{ 0, 1, 2, 3 }, state.list(.left).slice());
+
+    fingerDrag(instance, start, finger_slop_px + 1);
+    try std.testing.expectEqual(@as(u32, 1), instance.model.stats().drags_completed);
+    try std.testing.expectEqualSlices(ItemId, &.{ 1, 2, 3, 0 }, state.list(.left).slice());
+}
+
+test "drag_drop seeds with small finger movements" {
+    for ([_]u64{ 1, 4, 5 }) |seed| {
+        const result = try vopr.runSeed(
+            .drag_drop,
+            std.testing.allocator,
+            std.testing.io,
+            seed,
+            false,
+        );
+        try std.testing.expect(result.stats.drags_completed > 0);
+        try std.testing.expect(result.stats.clicks > 0);
+    }
+}
+
+fn fingerDrag(
+    instance: *vopr.Vopr(drag_drop.App, DragDropModel),
+    start: DragDropModel.Point,
+    distance: f32,
+) void {
+    assert(instance.left_touch);
+    assert(distance > click_slop_px);
+    // Release includes a final move, just like the held-button release in seed 1.
+    for ([_]@FieldType(Action.Gesture, "kind"){ .press, .release }) |kind| {
+        instance.perform(.{ .drag = .{
+            .kind = kind,
+            .button = .left,
+            .x = if (kind == .press) start.x else start.x + distance,
+            .y = start.y,
+            .releases_held = false,
+        } });
+    }
+    instance.quiesce();
+    assert(instance.finger == null);
+}
+
+fn cardCentre(frame: *const records.Frame, id: ItemId) DragDropModel.Point {
+    assert(id < item_count);
+    for (frame.hits[0..frame.hit_count]) |*record| {
+        if (record.drag_type == 0 or record.drag_payload != id) continue;
+        return centreOf(record.bounds);
+    }
+    std.debug.panic("vopr model: card {d} is not on screen", .{id});
 }

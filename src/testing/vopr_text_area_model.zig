@@ -1124,3 +1124,116 @@ fn nextWordEnd(text: []const u8, index: u32) u32 {
     assert(position <= text.len);
     return position;
 }
+
+const AreaSimulation = vopr.Vopr(text_area.App, TextAreaModel);
+
+fn startArea() !*AreaSimulation {
+    const instance = try std.testing.allocator.create(AreaSimulation);
+    errdefer std.testing.allocator.destroy(instance);
+
+    const swarm_bytes: [64]u8 = @splat(0);
+    var smith: std.testing.Smith = .{ .in = &swarm_bytes };
+    try instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    instance.quiesce();
+    return instance;
+}
+
+// Seed 1: select more rows than fit and compose before the next build. The committed
+// cursor is on the last line, but the composition replaces the selection on line zero.
+test "a composition over a selection keeps its caret on the selection's first line" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    click(instance, buttonCentre(window.rendered(), "Sample"));
+    click(instance, areaCentre(window.rendered()));
+    instance.quiesce();
+    const lines = std.mem.count(u8, text_area.sample, "\n") + 1;
+
+    const carets_before = instance.model.stats().checks.carets_in_view;
+    instance.perform(.{ .key = .{ .key = .a, .modifiers = .{ .ctrl = true } } });
+    instance.perform(.{ .compose = "b1" });
+    instance.quiesce();
+    const engine = findEngine(window);
+    try std.testing.expectEqual(@as(u32, text_area.sample.len), engine.cursor);
+    try std.testing.expectEqual(@as(u32, 0), engine.anchor);
+    try std.testing.expectEqualStrings("b1", engine.preeditText());
+    try std.testing.expectEqual(@as(f32, 0), engine.scroll_y);
+    try std.testing.expect(lines > text_area.rows);
+    try std.testing.expect(instance.model.stats().checks.carets_in_view > carets_before);
+}
+
+// Seed 3: replace the binding, refocus and press Shift+Down before a build can sync
+// the new text. The old composition must not swallow the first command on the sample.
+test "an assignment ends a stale composition before the next key" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    const area = areaCentre(window.rendered());
+    const sample_button = buttonCentre(window.rendered(), "Sample");
+    click(instance, area);
+    instance.perform(.{ .compose = "ba1" });
+    instance.quiesce();
+    try std.testing.expectEqualStrings("ba1", findEngine(window).preeditText());
+
+    click(instance, sample_button);
+    click(instance, area);
+    instance.perform(.{ .key = .{ .key = .down, .modifiers = .{ .shift = true } } });
+    instance.quiesce();
+    const engine = findEngine(window);
+    const first_line_len: u32 = @intCast(std.mem.indexOfScalar(u8, text_area.sample, '\n').?);
+    try std.testing.expectEqualStrings(text_area.sample, engine.text());
+    try std.testing.expectEqual(@as(u32, 0), engine.preedit_len);
+    try std.testing.expectEqual(@as(u32, 0), engine.anchor);
+    try std.testing.expectEqual(first_line_len + 1, engine.cursor);
+}
+
+test "text_area seeds with composition and selection changes" {
+    for ([_]u64{ 1, 3 }) |seed| {
+        const result = try vopr.runSeed(
+            .text_area,
+            std.testing.allocator,
+            std.testing.io,
+            seed,
+            false,
+        );
+        try std.testing.expect(result.stats.checks.carets_in_view > 0);
+        try std.testing.expect(result.stats.vertical_moves > 0);
+    }
+}
+
+fn click(instance: *AreaSimulation, at: Point) void {
+    instance.perform(.{ .pointer = .{
+        .kind = .click,
+        .button = .left,
+        .x = at.x,
+        .y = at.y,
+        .click_count = 1,
+        .releases_held = false,
+    } });
+}
+
+fn areaCentre(frame: *const records.Frame) Point {
+    const index = findHit(frame, areaId(frame)).?;
+    return centreOf(frame.hits[index].bounds);
+}
+
+fn buttonCentre(frame: *const records.Frame, name: []const u8) Point {
+    assert(name.len > 0);
+    for (frame.hits[0..frame.hit_count]) |*record| {
+        if (record.on_click == records.index_none) continue;
+        const node = findA11y(frame, record.id) orelse continue;
+        const label = frame.text(node.name) orelse continue;
+        if (std.mem.eql(u8, label, name)) return centreOf(record.bounds);
+    }
+    std.debug.panic("vopr text_area: no button \"{s}\" on screen", .{name});
+}
+
+fn centreOf(bounds: records.Rect) Point {
+    assert(bounds.width > 0);
+    assert(bounds.height > 0);
+    return .{ .x = bounds.x + bounds.width / 2, .y = bounds.y + bounds.height / 2 };
+}

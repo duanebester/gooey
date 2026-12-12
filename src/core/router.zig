@@ -1388,7 +1388,7 @@ fn focusComposing(window: *const Window) bool {
     const type_id = handler.target.type_id;
     inline for (text_engines) |E| {
         if (type_id == handler_mod.typeId(E)) {
-            return window.store.resolve(E, handler.target).preedit_len > 0;
+            return window.store.resolve(E, handler.target).composingLive();
         }
     }
     return false;
