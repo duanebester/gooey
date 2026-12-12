@@ -8,6 +8,7 @@ const input = @import("../input/mod.zig");
 const render_stats = @import("render_stats.zig");
 const layout_types = @import("../layout/types.zig");
 const packed_mod = @import("packed_frame.zig");
+const budget = @import("resource_inspector.zig");
 
 const assert = std.debug.assert;
 
@@ -54,7 +55,7 @@ pub fn appPaintCount(frame: *const records.Frame) u32 {
     return frame.overlay_start;
 }
 
-pub fn checkAppPacked(target: *const packed_mod.PackedFrame) void {
+pub fn checkAppPacked(target: *packed_mod.PackedFrame) void {
     if (comptime !enabled) return;
     assert(target.limits.quad_count_frame_max > overlay_quad_count_max);
     assert(target.limits.glyph_count_frame_max > overlay_glyph_count_max);
@@ -62,6 +63,7 @@ pub fn checkAppPacked(target: *const packed_mod.PackedFrame) void {
     const glyphs_declared = target.limits.glyph_count_frame_max - overlay_glyph_count_max;
     const quads_used = target.counts[@backingInt(packed_mod.Pool.quads)];
     const glyphs_used = target.counts[@backingInt(packed_mod.Pool.glyphs)];
+    target.app_counts = .{ .quads = quads_used, .glyphs = glyphs_used };
     if (quads_used > quads_declared) {
         const frame = target.frame_number;
         appExhausted("Packed pool 'quads'", "paint", quads_declared, quads_used, frame);
@@ -74,7 +76,7 @@ pub fn checkAppPacked(target: *const packed_mod.PackedFrame) void {
 
 fn appExhausted(
     pool: []const u8,
-    budget: []const u8,
+    section: []const u8,
     capacity: u32,
     used: u32,
     frame_number: u64,
@@ -85,7 +87,7 @@ fn appExhausted(
         "frame {d}. Raise the app's ResourceLimits.", .{
         pool,
         capacity,
-        budget,
+        section,
         used,
         frame_number,
     });
@@ -113,7 +115,7 @@ pub fn nodeSource(source: ?std.builtin.SourceLocation) NodeSource {
     return .{ .file = location.file.ptr, .line = location.line };
 }
 
-pub const Mode = enum { disabled, inspector, profiler };
+pub const Mode = enum { disabled, inspector, profiler, resources };
 
 pub const ElementInfo = struct {
     kind: window_mod.NodeKind,
@@ -128,6 +130,7 @@ pub const ElementInfo = struct {
 
 pub const Debugger = struct {
     mode: Mode,
+    usage: budget.Usage = .{},
     selected: ElementId,
     info: ?ElementInfo,
     build_ns: u64,
@@ -185,15 +188,34 @@ pub fn isToggle(key: *const input.KeyEvent) bool {
     return key.modifiers.cmd or key.modifiers.ctrl;
 }
 
+pub fn navigates(window: *const Window, key: *const input.KeyEvent) bool {
+    if (comptime !enabled) return false;
+    if (window.debugger.mode != .resources) return false;
+    if (key.modifiers.cmd or key.modifiers.ctrl or key.modifiers.alt or key.modifiers.shift) {
+        return false;
+    }
+    return switch (key.key) {
+        .up, .down, .left, .right => true,
+        else => false,
+    };
+}
+
 pub fn routeKey(window: *Window, event: *const input.InputEvent) bool {
     if (comptime !enabled) return false;
+    if (event.* == .key_up) return navigates(window, &event.key_up);
     if (event.* != .key_down) return false;
-    if (!isToggle(&event.key_down)) return false;
     const state = &window.debugger;
+    if (navigates(window, &event.key_down)) {
+        state.usage.move(event.key_down.key);
+        window.render_requested = true;
+        return true;
+    }
+    if (!isToggle(&event.key_down)) return false;
     state.mode = switch (state.mode) {
         .disabled => .inspector,
         .inspector => .profiler,
-        .profiler => .disabled,
+        .profiler => .resources,
+        .resources => .disabled,
     };
     if (state.mode == .disabled) {
         state.selected = .root;
@@ -254,7 +276,7 @@ pub fn finishBuild(window: *Window, stamps: BuildStamps) void {
     }
     if (state.mode == .disabled) return;
     frame.overlay_start = app_paint_count;
-    recordFrame(window, state);
+    if (state.mode != .resources) recordFrame(window, state);
     paintOverlay(window, state);
     assert(frame.paint_count - app_paint_count <= overlay_paint_record_count_max);
     if (state.mode == .profiler) window.render_requested = true;
@@ -412,15 +434,19 @@ fn paintOverlay(window: *Window, state: *Debugger) void {
         .painter = .{ .bounds = .{ .x = 0, .y = 0, .width = window.width, .height = window.height } },
     };
     const painter = &paint_target.painter;
+    const text = Text{ .painter = painter, .size = text_size };
+    if (state.mode == .resources) {
+        paint_budget(text, window);
+        return;
+    }
     const selected = findNode(window, state.selected);
     state.info = if (selected) |index| elementInfo(window, index) else null;
     const hovered = if (window.pointer) |point| nodeAt(window, point.x, point.y) else null;
     paintOutlines(window, painter, hovered, selected);
-    const text = Text{ .painter = painter, .size = text_size };
     switch (state.mode) {
         .inspector => paintInspector(text, window.width, state.info),
         .profiler => paintProfiler(text, window.width, state),
-        .disabled => unreachable,
+        .resources, .disabled => unreachable,
     }
 }
 
@@ -473,7 +499,91 @@ const Text = struct {
         if (content.len == 0) return;
         _ = self.painter.text(content, x, y, .{ .size = self.size, .color = color });
     }
+
+    fn right(self: Text, content: []const u8, x: f32, y: f32, color: Color) void {
+        const width = self.painter.measureText(content, .{ .size = self.size, .color = color });
+        self.line(content, x - width, y, color);
+    }
 };
+
+const budget_title = "Resources";
+const budget_pages = [budget.page_count][]const u8{
+    "Last frame  1/3", "Live pools  2/3", "Last drain  3/3",
+};
+const budget_headers = [_][]const u8{ "Resource", "Now", "Peak", "Limit" };
+const budget_keys = "Up/down: row    Left/right: page";
+const budget_keep = "Keep limit";
+const budget_try = "Try ";
+
+fn paint_budget(base: Text, window: *const Window) void {
+    const usage = &window.debugger.usage;
+    const samples = usage.page(window);
+    const page = usage.page_index;
+    const selected = budget.starts[page] + usage.row;
+    const footer = 66 + 26 * @as(f32, @floatFromInt(usage.rows()));
+    const scale = @min(1, window.width / 410, window.height / 310);
+    assert(scale > 0);
+    assert(page < budget_pages.len);
+    const w = 390 * scale;
+    const x = window.width - w - 10 * scale;
+    const y = 10 * scale;
+    const left = x + 14 * scale;
+    const right = x + w - 14 * scale;
+    const size: u16 = @intFromFloat(14 * scale);
+    const text = Text{ .painter = base.painter, .size = @max(1, size) };
+    panel(text.painter, .{ .x = x, .y = y, .width = w, .height = (footer + 68) * scale });
+    text.line(budget_title, left, y + 10 * scale, text_primary);
+    text.right(budget_pages[page], right, y + 10 * scale, text_value);
+    const header_y = y + 37 * scale;
+    text.line(budget_headers[0], left, header_y, text_secondary);
+    const ends = [_]f32{ right - 146 * scale, right - 73 * scale, right };
+    for (ends, budget_headers[1..]) |end, label| text.right(label, end, header_y, text_secondary);
+    var buffer: [16]u8 = undefined;
+    for (samples[0..usage.rows()], 0..) |sample, i| {
+        const index: u8 = budget.starts[page] + @as(u8, @intCast(i));
+        const limit = budget.capacity(&window.limits, index);
+        assert(sample.current <= sample.peak);
+        assert(sample.peak <= limit);
+        const top = y + (60 + 26 * @as(f32, @floatFromInt(i))) * scale;
+        const ratio = @as(f32, @floatFromInt(sample.peak)) / @as(f32, @floatFromInt(limit));
+        const color = if (ratio >= 0.95) color_bad else if (ratio >= 0.8) color_ok else text_value;
+        if (index == selected) {
+            const highlight = Rect{
+                .x = x,
+                .y = top - 3 * scale,
+                .width = w,
+                .height = 26 * scale,
+            };
+            text.painter.fill(highlight, color_hover);
+        }
+        const bar = Rect{
+            .x = left,
+            .y = top + 18 * scale,
+            .width = 110 * scale,
+            .height = 2 * scale,
+        };
+        text.painter.fill(bar, panel_border);
+        if (sample.peak > 0) {
+            var fill = bar;
+            fill.width = @max(scale, bar.width * ratio);
+            text.painter.fill(fill, color);
+        }
+        text.line(budget.fields[index].label, left, top, text_primary);
+        for (ends, [_]u32{ sample.current, sample.peak, limit }, 0..) |end, value, column| {
+            const ink = if (column == 1) color else text_primary;
+            text.right(countText(&buffer, value), end, top, ink);
+        }
+    }
+    text.line(budget.fields[selected].path, left, y + footer * scale, text_value);
+    const sample = samples[usage.row];
+    const hint_y = y + (footer + 21) * scale;
+    if (budget.suggestion(&window.limits, selected, sample)) |value| {
+        const style = emit_mod.TextStyle{ .size = text.size, .color = text_primary };
+        const width = text.painter.text(budget_try, left, hint_y, style);
+        text.line(countText(&buffer, value), left + width, hint_y, text_primary);
+    } else text.line(budget_keep, left, hint_y, text_primary);
+    text.line(budget_keys, left, y + (footer + 42) * scale, text_secondary);
+}
 
 const InspectorText = struct {
     id: [18]u8,
@@ -765,7 +875,27 @@ fn profilerGlyphCountMax() u32 {
     return fps_line + stage_lines + counts_line + shaping_line;
 }
 
+fn budget_glyph_count_max() u32 {
+    var maximum: u32 = 0;
+    for (budget_pages, 0..) |title, page| {
+        var count: u32 = budget_title.len + title.len + budget_keys.len;
+        count += byteCount(&budget_headers);
+        var path: u32 = 0;
+        const start = budget.starts[page];
+        for (budget.fields[start..budget.starts[page + 1]], start..) |field, index| {
+            const limit = budget.capacity(&ResourceLimits.ceiling, index);
+            count += field.label.len + 3 * std.fmt.count("{d}", .{limit});
+            path = @max(path, field.path.len);
+        }
+        maximum = @max(maximum, count + path + @max(budget_keep.len, budget_try.len + 10));
+    }
+    return maximum;
+}
+
 comptime {
+    // The budget panel replaces outlines: panel, selection, and two bars per row.
+    assert(2 + 2 * budget.page_size <= overlay_quad_count_max);
+    assert(budget_glyph_count_max() <= overlay_glyph_count_max);
     const quad_count = outline_count_max + @max(profiler_quad_count_max, inspector_quad_count_max);
     const glyph_count = @max(inspectorGlyphCountMax(), profilerGlyphCountMax());
     assert(quad_count <= overlay_quad_count_max);

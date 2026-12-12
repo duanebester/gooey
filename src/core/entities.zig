@@ -1,4 +1,5 @@
 const std = @import("std");
+const debugger = @import("debugger.zig");
 
 const assert = std.debug.assert;
 
@@ -16,6 +17,7 @@ pub const Pool = struct {
     states: []SlotState,
     free: []u32,
     free_count: u32,
+    peak: if (debugger.enabled) u32 else void,
     removed: []u32,
     removed_count: u32,
 
@@ -45,6 +47,7 @@ pub const Pool = struct {
         @memset(self.states, .free);
         for (self.free, 0..) |*slot, index| slot.* = count - 1 - @as(u32, @intCast(index));
         self.free_count = count;
+        if (comptime debugger.enabled) self.peak = 0;
         self.removed_count = 0;
         assert(self.capacity() == count);
     }
@@ -66,6 +69,10 @@ pub const Pool = struct {
         assert(self.free_count <= self.capacity());
         if (self.free_count == 0) return null;
         self.free_count -= 1;
+        // A removal does not return capacity until the end of the drain.
+        if (comptime debugger.enabled) {
+            self.peak = @max(self.peak, self.capacity() - self.free_count);
+        }
         const slot = self.free[self.free_count];
         assert(slot < self.capacity());
         assert(self.states[slot] == .free);

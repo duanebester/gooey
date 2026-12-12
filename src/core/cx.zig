@@ -539,6 +539,8 @@ pub const Cx = opaque {
         const frame = window.built();
         const text_len = frame.text_len;
         const staged = stageSpans(window, spans, &style);
+        // Measuring rich text borrows frame bytes that will not appear in the final count.
+        if (comptime debugger.enabled) window.debugger.usage.measured(frame.text_len);
         defer frame.text_len = text_len;
         const joined = frame.text(staged.text) orelse "";
         const runs = window.span_runs[staged.spans.offset..][0..staged.spans.len];

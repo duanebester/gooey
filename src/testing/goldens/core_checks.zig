@@ -5103,6 +5103,17 @@ test "dynamic_counters creates, removes within a drain, and reuses entity slots"
     app.tick(now);
     const pool = &app.entity_pools[0];
     try testing.expectEqual(@as(u32, 2), app.state.counter_count);
+    if (comptime internals.debugger.enabled) {
+        const usage = &app.window.debugger.usage;
+        usage.move(.right);
+        const live = usage.page(&app.window);
+        try testing.expectEqual(2, live[4].current);
+        try testing.expectEqual(3, live[4].peak);
+        usage.move(.right);
+        const queues = usage.page(&app.window);
+        try testing.expectEqual(4, queues[0].current);
+        try testing.expectEqual(4, queues[0].peak);
+    }
     try testing.expectEqual(@as(u32, 1), pool.generations[2]);
     for (pool.valueBytes(2)) |byte| try testing.expectEqual(@as(u8, 0), byte);
     try testing.expect(countersButtonIndex(app, "+", 2) == null);
@@ -5207,6 +5218,19 @@ test "the inspector selects the element under a press and shows its source" {
     scrollMouse(app, &now, toggle);
     try testing.expectEqual(.profiler, app.window.debugger.mode);
     scrollMouse(app, &now, toggle);
+    try testing.expectEqual(.resources, app.window.debugger.mode);
+    const usage = &app.window.debugger.usage;
+    scrollMouse(app, &now, .{ .key_down = chord(.up, .{}) });
+    try testing.expectEqual(5, usage.row);
+    scrollMouse(app, &now, .{ .key_down = chord(.right, .{}) });
+    try testing.expectEqual(4, usage.row);
+    scrollMouse(app, &now, .{ .key_down = chord(.left, .{ .shift = true }) });
+    try testing.expectEqual(1, usage.page_index);
+    scrollMouse(app, &now, .{ .key_down = chord(.down, .{}) });
+    try testing.expectEqual(0, usage.row);
+    scrollMouse(app, &now, .{ .key_down = chord(.left, .{}) });
+    try testing.expectEqual(0, usage.page_index);
+    scrollMouse(app, &now, toggle);
     try testing.expectEqual(.disabled, app.window.debugger.mode);
     try testing.expect(app.window.debugger.info == null);
 }
@@ -5307,6 +5331,16 @@ test "the debugger opens over an app filled to exactly its limits" {
     const profiled = paintCounts(app.window.rendered());
     try testing.expect(profiled.quads >= app_counts.quads + 4);
     try testing.expect(glyphs.* > paint_limits.glyph_count_frame_max);
+
+    scrollMouse(app, &now, toggle);
+    try testing.expectEqual(.resources, app.window.debugger.mode);
+    try testing.expect(glyphs.* > paint_limits.glyph_count_frame_max);
+    const usage = &app.window.debugger.usage;
+    const expected = [_]u32{ app_counts.glyphs, app_counts.quads, app_counts.records };
+    for (usage.frame[2..5], expected) |sample, count| {
+        try testing.expectEqual(count, sample.current);
+        try testing.expectEqual(count, sample.peak);
+    }
 }
 
 fn todoButton(app: *todo.App, name: []const u8) ?gooey.ui.Rect {
