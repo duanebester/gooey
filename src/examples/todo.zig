@@ -126,24 +126,19 @@ pub const App = gooey.App(State, render, .{
 
 pub const main = App.main;
 
-const spacer = ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } } }, .{});
+const spacer = ui.box(.{ .style = .{ .width = .fill, .height = .fill } }, .{});
 
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = cx.safeArea().plus(.all(24)),
         .gap = 16,
         .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
     } }, .{
         ui.text("Todos", .{ .size = 28, .color = .{ .rgba = .rgb(0.1, 0.1, 0.15) } }),
-        ui.box(.{ .style = .{
-            .direction = .row,
-            .width = .{ .grow = 1 },
-            .gap = 8,
-            .alignment = .center_cross,
-        } }, .{
+        ui.row(.{ .width = .fill, .gap = 8, .alignment = .center_cross }, .{
             TextInput{
                 .key = "new-todo",
                 .placeholder = "What needs doing?",
@@ -169,8 +164,8 @@ fn emptyHint(cx: *Cx) void {
 
 fn todoList(cx: *Cx) void {
     cx.render(ui.box(.{ .key = .{ .name = "todo-list" }, .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .gap = 8,
         .scroll = .{},
     } }, .{TodoItems{}}));
@@ -179,7 +174,7 @@ fn todoList(cx: *Cx) void {
 const FilterBar = struct {
     pub fn render(_: FilterBar, cx: *Cx) void {
         const s = cx.state(State);
-        cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+        cx.render(ui.row(.{ .gap = 8 }, .{
             FilterButton{ .label = "All", .filter = .all, .active = s.filter == .all },
             FilterButton{ .label = "Active", .filter = .active, .active = s.filter == .active },
             FilterButton{ .label = "Done", .filter = .done, .active = s.filter == .done },
@@ -214,7 +209,7 @@ const TodoItems = struct {
 
 const row_style: ui.Style = .{
     .direction = .row,
-    .width = .{ .grow = 1 },
+    .width = .fill,
     .gap = 12,
     .alignment = .center_cross,
     .padding = .all(10),
@@ -249,12 +244,8 @@ const TodoRow = struct {
 const Footer = struct {
     pub fn render(_: Footer, cx: *Cx) void {
         const s = cx.state(State);
-        var buffer: [32]u8 = undefined;
-        comptime assert(std.fmt.count("{d} left", .{std.math.maxInt(u32)}) <= buffer.len);
-        const left = std.fmt.bufPrint(&buffer, "{d} left", .{s.remaining()}) catch unreachable;
-        cx.render(ui.box(.{
-            .style = .{ .direction = .row, .gap = 12, .alignment = .center_cross },
-        }, .{
+        const left = cx.fmt("{d} left", .{s.remaining()});
+        cx.render(ui.row(.{ .gap = 12, .alignment = .center_cross }, .{
             ui.text(left, .{ .size = 14, .color = .{ .rgba = .rgb(0.4, 0.4, 0.45) } }),
             spacer,
             Button{

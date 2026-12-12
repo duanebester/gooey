@@ -474,6 +474,55 @@ test "an ellipsis cuts a line at the shaped glyph that passes its width" {
     }
 }
 
+test "cx.fmt keeps sibling labels alive and charges plain text once across frame reuse" {
+    // Render out of allocation order and cycle both frame buffers with changing UTF-8 text.
+    const State = struct {
+        value: i32 = 0,
+
+        fn render(cx: *Cx) void {
+            const first = cx.fmt("é{d}", .{cx.state(@This()).value});
+            const second = cx.fmt("[{s}]", .{first});
+            cx.render(ui.row(.{ .width = .fill }, .{
+                ui.text(second, .{}),
+                ui.text(first, .{}),
+            }));
+        }
+    };
+    const App = gooey.App(State, State.render, .{
+        .title = "Labels",
+        .width = 300,
+        .height = 100,
+        .limits = .nano,
+    });
+
+    const app = try testing.allocator.create(App);
+    defer testing.allocator.destroy(app);
+
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+
+    const labels = [_][]const u8{ "é-2147483648", "é42", "é0" };
+    for ([_]i32{ std.math.minInt(i32), 42, 0 }, labels, 0..) |value, label, tick| {
+        app.state.value = value;
+        app.window.render_requested = true;
+        app.tick(tick);
+        const frame = app.window.rendered();
+        try testing.expectEqual(label.len * 2 + 2, frame.text_len);
+        var count: u32 = 0;
+        for (app.window.nodes[0..app.window.node_count]) |*node| {
+            const text = frame.text(node.text) orelse continue;
+            if (count == 0) {
+                try testing.expectEqual(label.len + 2, text.len);
+                try testing.expectEqualStrings(label, text[1 .. text.len - 1]);
+            } else {
+                try testing.expectEqualStrings(label, text);
+            }
+            count += 1;
+        }
+        try testing.expectEqual(2, count);
+    }
+}
+
 test "cx.measureText sizes a text as layout lays it out" {
     const app = try testing.allocator.create(MeasureApp);
     defer testing.allocator.destroy(app);
@@ -5040,6 +5089,8 @@ test "dynamic_counters creates, removes within a drain, and reuses entity slots"
     try testing.expectEqual(@as(i32, -1), countersValue(app, 0).count);
     try testing.expectEqual(@as(i32, 2), countersValue(app, 2).count);
 
+    const removed_key = app.state.counters[2].key();
+    try testing.expectEqual(2, removed_key.index);
     const remove = nodeNamed(&app.window, .button, "- Remove Counter").?.bounds;
     const plus = countersButton(app, "+", 2).bounds;
     for ([_]gooey.ui.Rect{ remove, plus }) |bounds| {
@@ -5060,6 +5111,8 @@ test "dynamic_counters creates, removes within a drain, and reuses entity slots"
     const reused = app.state.counters[2];
     try testing.expectEqual(@as(u32, 2), reused.slot);
     try testing.expectEqual(@as(u32, 1), reused.generation);
+    try testing.expectEqual(0x1_0000_0002, reused.key().index);
+    try testing.expect(reused.key().hash() != removed_key.hash());
     try testing.expectEqual(@as(i32, 0), countersValue(app, 2).count);
     try testing.expectEqualStrings("Counter C", countersValue(app, 2).label);
 

@@ -1288,6 +1288,7 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "16 bytes while the lifecycle is running" },
     .{ .mode = "core-duplicate-key", .stderr = "duplicate key \"twin\" under element" },
     .{ .mode = "core-opacity-range", .stderr = "Style.opacity 1.01 is outside 0 to 1" },
+    .{ .mode = "core-fmt-full", .stderr = "in use, 1 requested, frame 1" },
     .{ .mode = "core-grow-weight", .stderr = "Sizing.grow weight 0: a weight must be " ++
         "finite and greater than 0" },
     .{ .mode = "core-wrap-column", .stderr = "Style.wrap: only a .row wraps; " ++

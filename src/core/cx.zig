@@ -285,6 +285,28 @@ pub const Cx = opaque {
         windowOf(self).retained.release(T, handle);
     }
 
+    /// The result lives through this build. Siblings share text_bytes_frame_max, with
+    /// one write per output byte and no additional storage for plain ui.text labels.
+    pub fn fmt(self: *Cx, comptime format: []const u8, args: anytype) []const u8 {
+        const window = windowOf(self);
+        window.assertPhase(.build);
+        const frame = window.built();
+        assert(frame.text_len <= frame.text_bytes.len);
+        const available = frame.text_bytes[frame.text_len..];
+        const label = std.fmt.bufPrint(available, format, args) catch {
+            std.debug.panic("cx.fmt: build.text_bytes_frame_max exhausted: capacity {d} bytes, " ++
+                "{d} in use, {d} requested, frame {d}", .{
+                frame.text_bytes.len,
+                frame.text_len,
+                std.fmt.count(format, args),
+                frame.frame_number,
+            });
+        };
+        assert(label.len <= available.len);
+        frame.text_len += @intCast(label.len);
+        return label;
+    }
+
     pub fn render(self: *Cx, child: anytype) void {
         const window = windowOf(self);
         window.assertPhase(.build);
@@ -437,7 +459,7 @@ pub const Cx = opaque {
         const window = windowOf(self);
         checkTextStyle(textName(content), style);
         const node = addTextNode(window, style);
-        node.text = window.built().copyText(content);
+        node.text = window.built().plainText(content);
         assert(node.text.len == content.len);
         assert(node.spans.len == 0);
         window.layout.text(content, textConfig(window, style)) catch |err| {
