@@ -94,7 +94,11 @@ fn checkCaret(window: *Window, frame: *const records.Frame, options: Options) vo
     if (!options.moved) return;
     const line_height = ime.cursor_rect.height;
     assert(line_height > 0);
-    const row: f32 = @floatFromInt(std.mem.count(u8, engine.text()[0..engine.cursor], "\n"));
+    // A composition is drawn in place of the selection, on one line, so its caret sits on
+    // the line where the selection starts, however far the committed cursor reaches.
+    const caret = if (engine.preedit_len > 0) start else engine.cursor;
+    assert(caret <= engine.cursor);
+    const row: f32 = @floatFromInt(std.mem.count(u8, engine.text()[0..caret], "\n"));
     const top = row * line_height - engine.scroll_y;
     const view_height = line_height * @as(f32, @floatFromInt(text_area.rows));
     if (top < -epsilon or top + line_height > view_height + epsilon) {

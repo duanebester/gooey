@@ -283,11 +283,28 @@ pub fn Engine(comptime kind: Kind) type {
             assert(!self.pointer.has_origin);
         }
 
+        /// Key queries cannot mutate the engine. Ignore a preedit that the next sync
+        /// will discard because the app replaced the bound text between builds.
+        pub fn composingLive(self: *const Self) bool {
+            assert(self.preedit_len <= self.preedit.len);
+            if (self.preedit_len == 0) return false;
+            const binding = self.bind orelse return true;
+            return self.holds(binding.*);
+        }
+
+        /// Mirrored bindings cost a pointer check. Equal-length external bindings need
+        /// at most one sequential comparison of the field's configured byte capacity.
+        fn holds(self: *const Self, value: []const u8) bool {
+            assert(self.len <= self.bytes.len);
+            if (value.len != self.len) return false;
+            if (value.ptr == self.bytes.ptr) return true;
+            return std.mem.eql(u8, value, self.text());
+        }
+
         pub fn syncBound(self: *Self, binding: *[]const u8) void {
             self.bind = binding;
             const value = binding.*;
-            const mirrors = value.ptr == self.bytes.ptr and value.len == self.len;
-            if (mirrors) return;
+            if (self.holds(value)) return;
             if (value.len > 0 and value.ptr == self.bytes.ptr and value.len < self.len) {
                 self.len = @intCast(value.len);
                 self.revision +%= 1;
@@ -298,7 +315,6 @@ pub fn Engine(comptime kind: Kind) type {
                 self.invalidatePointer();
                 return;
             }
-            if (value.len == self.len and std.mem.eql(u8, value, self.text())) return;
             const cursor = self.cursor;
             const anchor = self.anchor;
             self.setText(value);
