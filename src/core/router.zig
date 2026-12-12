@@ -87,6 +87,7 @@ pub const Query = struct {
     pub fn keymapClaims(self: *const Query, key: input.KeyEvent) bool {
         assert(self.window.phase != .build);
         if (debugger.isToggle(&key)) return true;
+        if (debugger.navigates(self.window, &key)) return true;
         if (focusComposing(self.window)) return false;
         return findAction(self.window, &key) != null;
     }

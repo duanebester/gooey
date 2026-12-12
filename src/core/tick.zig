@@ -143,6 +143,8 @@ fn flipPresented(window: *Window) void {
     if (window.frame_in_flight.load(.acquire)) return;
     window.awaiting_flip = false;
     window.built_index ^= 1;
+    // Only read packed counts after acquiring the render thread's completed frame.
+    if (comptime debugger.enabled) window.debugger.usage.presented(window);
     router.updateHover(window);
     screen_reader.publish(
         window.screen_reader,
@@ -187,7 +189,7 @@ fn routeVideos(window: *Window, videos: u16) void {
 fn drain(window: *Window) bool {
     window.setPhase(.idle, .drain);
     const videos = if (window.media.count_max > 0) window.media.pending_mask.load(.acquire) else 0;
-    window.completions.drainInto(
+    const completions = window.completions.drainInto(
         &window.queue,
         &window.images.landed,
         &window.job_inbox,
@@ -195,6 +197,12 @@ fn drain(window: *Window) bool {
     );
     if (window.images.landed != null) window.render_requested = true;
     const pending = window.queue.pending();
+    if (comptime debugger.enabled) {
+        const queues = &window.debugger.usage.queues;
+        queues[0].record(window.queue.count);
+        queues[1].record(window.queue.text_len);
+        queues[2].record(completions);
+    }
     for (pending) |*event| router.route(window, event);
     window.queue.clear();
     for (window.job_inbox.pending()) |*entry| router.routeJob(window, entry);

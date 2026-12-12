@@ -1,4 +1,5 @@
 const std = @import("std");
+const debugger = @import("debugger.zig");
 const geometry = @import("../geometry/geometry.zig");
 const limits_mod = @import("limits.zig");
 const reservation = @import("reservation.zig");
@@ -189,6 +190,11 @@ pub const PackedFrame = struct {
     draws: []Draw,
     draw_count: u32,
     counts: [pool_count]u32,
+    // The render thread snapshots the app prefix before packing debugger draws.
+    app_counts: if (debugger.enabled) struct {
+        quads: u32 = 0,
+        glyphs: u32 = 0,
+    } else void,
     limits: limits_mod.PaintLimits,
     frame_number: u64,
     edge_table: mesh_edges.EdgeTable,
@@ -280,6 +286,7 @@ pub const PackedFrame = struct {
         self.texture_mask = 0;
         self.draw_count = 0;
         self.counts = @splat(0);
+        if (comptime debugger.enabled) self.app_counts = .{};
         self.mesh_points = mesh_points;
         self.params = &.{};
         self.shader_time_s = 0;

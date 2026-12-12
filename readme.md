@@ -1162,9 +1162,24 @@ the browser. Linux has no screen reader support yet. See
 
 ## Debugging and logging
 
-Debug and ReleaseSafe builds include an inspector and profiler, toggled with
-Cmd/Ctrl+Shift+I. Set `.source = @src()` on a `Style` to show where an element was built.
-ReleaseFast and ReleaseSmall compile both out.
+In Debug and ReleaseSafe, press Cmd/Ctrl+Shift+I to cycle through the element inspector,
+profiler, resource inspector and off. Set `.source = @src()` on a `Style` to show where an
+element was built. ReleaseFast and ReleaseSmall compile the debugger out.
+
+In **Resources**, use left/right to change pages and up/down to select a `ResourceLimits`
+field. Peaks accumulate even with the panel closed. The bars show peak use against capacity.
+
+- Last frame shows the last presented app frame, excluding debugger drawing. Text peaks
+  include temporary bytes used to measure rich text.
+- Live pools shows retained slots by size and the busiest entity type. Peaks include slots
+  claimed and released within a single frame.
+- Last drain shows event count, event text bytes and completions in the last batch. The
+  completion ring rounds its capacity up to a power of two.
+
+`Try` suggests a single override with 25% above the observed peak, cutting the current limit
+by at most half. Gooey checks the proposed budget with and without debugger headroom. It never
+resizes pools. Exercise your busiest screens and replay the workload after changing a limit:
+the session peak is a starting point, not a bound on future use.
 
 `gooey.log` works on native and WASM without configuration:
 

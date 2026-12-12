@@ -569,13 +569,14 @@ pub const CompletionRing = struct {
         image: *?ImageDecoded,
         jobs: *JobInbox,
         actions: *A11yActions,
-    ) void {
+    ) u32 {
         assert(jobs.count == 0);
         assert(jobs.entries.len >= self.slots.len);
         assert(actions.len == 0);
         const head = self.head.load(.acquire);
         var tail = self.tail.load(.monotonic);
-        assert(head -% tail <= self.slots.len);
+        const batch_count = head -% tail;
+        assert(batch_count <= self.slots.len);
         while (tail != head) : (tail +%= 1) {
             const slot = &self.slots[tail & (@as(u32, @intCast(self.slots.len)) - 1)];
             switch (slot.kind) {
@@ -592,6 +593,7 @@ pub const CompletionRing = struct {
         }
         self.tail.store(tail, .release);
         self.drainA11yActions(actions);
+        return batch_count;
     }
 
     fn slotOutcome(self: *const CompletionRing, slot: *const Slot) Completion.Outcome {
@@ -719,7 +721,7 @@ test "completion ring delivers distinct outcomes in order" {
     var job_entries: [8]JobEntry = undefined;
     var jobs: JobInbox = .{ .entries = &job_entries, .count = 0 };
     var actions: A11yActions = .{};
-    ring.drainInto(&queue, &image, &jobs, &actions);
+    try std.testing.expectEqual(4, ring.drainInto(&queue, &image, &jobs, &actions));
     try std.testing.expectEqual(@as(u32, 0), jobs.count);
     const events = queue.pending();
     try std.testing.expectEqual(@as(usize, 3), events.len);
@@ -766,7 +768,7 @@ test "completion ring holds a selection of exactly the dialog path budget per re
     var job_entries: [8]JobEntry = undefined;
     var jobs: JobInbox = .{ .entries = &job_entries, .count = 0 };
     var actions: A11yActions = .{};
-    ring.drainInto(&queue, &image, &jobs, &actions);
+    try std.testing.expectEqual(2, ring.drainInto(&queue, &image, &jobs, &actions));
     try std.testing.expectEqual(@as(u32, 0), jobs.count);
     const events = queue.pending();
     try std.testing.expectEqual(@as(usize, 2), events.len);

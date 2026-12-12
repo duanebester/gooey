@@ -1,4 +1,5 @@
 const std = @import("std");
+const debugger = @import("debugger.zig");
 const id_mod = @import("id.zig");
 const handler_mod = @import("handler.zig");
 
@@ -52,6 +53,7 @@ pub const Slab = struct {
     generations: []u32,
     free: []u32,
     free_count: u32,
+    peak: if (debugger.enabled) u32 else void,
     index: []u32,
 
     pub fn initInPlace(
@@ -85,6 +87,7 @@ pub const Slab = struct {
             self.free[slot_count - 1 - slot] = @intCast(slot);
         }
         self.free_count = slot_count;
+        if (comptime debugger.enabled) self.peak = 0;
         assert(self.index.len >= slot_count * 2);
     }
 
@@ -141,6 +144,8 @@ pub const Slab = struct {
             });
         }
         self.free_count -= 1;
+        // An owned handle can be released again before the frame is emitted.
+        if (comptime debugger.enabled) self.peak = @max(self.peak, self.liveCount());
         const slot = self.free[self.free_count];
         assert(!self.meta[slot].in_use);
         self.meta[slot] = .{
@@ -353,4 +358,5 @@ test "retained entries live by lifetime and old handles fail" {
     try std.testing.expectEqual(@as(u32, 7), retained.get(Counter, again).value);
     retained.release(Counter, owned);
     try std.testing.expectEqual(@as(u32, 1), retained.slabs[0].liveCount());
+    if (comptime debugger.enabled) try std.testing.expectEqual(3, retained.slabs[0].peak);
 }
