@@ -17,4 +17,5 @@ pub const Workload = enum {
     openui_stream,
     dynamic_counters,
     retained_counters,
+    animation,
 };

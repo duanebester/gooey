@@ -14,6 +14,13 @@ pub fn seed(workload: Workload) u64 {
 // One comparison per named counter after each 12,000-step replay. No frame work or storage.
 pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !void {
     const minimum = comptime switch (workload) {
+        .animation => .{
+            .before = 100,
+            .exact = 100,
+            .after = 100,
+            .repeated = 100,
+            .deferred = 100,
+        },
         .todo => .{ .toggles = 1, .deletes = 1 },
         .drag_drop => .{ .drags_completed = 10, .drags_cancelled = 10, .clicks = 10 },
         .virtual_list => .{ .tops = 1, .bottoms = 1, .jumps = 1, .frames_covered = 10 },

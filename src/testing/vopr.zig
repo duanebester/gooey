@@ -4,6 +4,7 @@ const todo = @import("todo_example");
 const drag_drop = @import("drag_drop_example");
 const virtual_list = @import("virtual_list_example");
 const splitter = @import("splitter_example");
+const animation_model = @import("vopr_animation_model.zig");
 const actions_model = @import("vopr_actions_model.zig");
 const nested_overlay = @import("nested_overlay_example");
 const text_area = @import("text_area_example");
@@ -94,6 +95,7 @@ fn WorkloadApp(comptime workload: Workload) type {
         .openui_stream => openui_stream_model.App,
         .dynamic_counters => counters_model.App,
         .retained_counters => counters_model.RetainedApp,
+        .animation => animation_model.App,
     };
 }
 
@@ -114,6 +116,7 @@ fn WorkloadModel(comptime workload: Workload) type {
         .openui_stream => openui_stream_model.OpenUIStreamModel,
         .dynamic_counters => counters_model.DynamicCountersModel,
         .retained_counters => counters_model.RetainedCountersModel,
+        .animation => animation_model.AnimationModel,
     };
 }
 
@@ -121,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
-            "runtime_tree|openui_stream|dynamic_counters|retained_counters] " ++
+            "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation] " ++
             "[seed] [--verbose] [--require-coverage]\n", .{});
         return error.InvalidArguments;
     };
@@ -937,9 +940,13 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                     .{ .scroll = self.generateScroll(smith) }
                 else
                     .tick_main,
-                .wait_ns => .{ .wait_ns = gap_ns_choices[
-                    choose(smith, gap_ns_choices.len, "gap")
-                ] },
+                .wait_ns => .{ .wait_ns = if (@hasDecl(Model, "deadlineGap"))
+                    self.model.deadlineGap(.{
+                        .now_ns = self.driver.now_ns,
+                        .boundary = choose(smith, 3, "deadline boundary"),
+                    })
+                else
+                    gap_ns_choices[choose(smith, gap_ns_choices.len, "gap")] },
                 .tick_main => .tick_main,
                 .present => if (in_flight) .present else .tick_main,
                 .resize => if (self.queueHasRoom(1, 0))
@@ -1179,12 +1186,15 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         /// Deadlines still in the future and external work the simulation has not answered
         /// stay pending, as they would on a real idle window.
         pub fn quiesce(self: *Self) void {
+            const now_ns = self.driver.now_ns;
             const rounds_first = self.settle();
             self.checkStableRebuild();
             const rounds_second = self.settle();
+            assert(self.driver.now_ns == now_ns);
             self.quiescence_round_count = rounds_first + rounds_second;
             assert(self.quiescence_round_count <= quiescence_round_max * 2);
             const win = self.window();
+            if (@hasDecl(Model, "checkQuiescent")) self.model.checkQuiescent(win, now_ns);
             assert(win.queue.count == 0);
             assert(!win.awaiting_flip);
             assert(!win.render_requested);
@@ -1342,6 +1352,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             self.model.beginDrain(win);
             const opened_count_before = self.dialogs.opened_count;
             const published = tick.tickMain(&self.driver.app, win, self.driver.now_ns);
+            assert(win.now_ns == self.driver.now_ns);
             if (published) assert(win.frame_in_flight.load(.acquire));
             if (job_runs != .main_thread) assert(!ringPending(win));
             self.ring_answer_count = 0;
@@ -1999,6 +2010,10 @@ test "fuzz: openui_stream vopr" {
 
 test "fuzz: dynamic_counters vopr" {
     try fuzzCorpus(.dynamic_counters);
+}
+
+test "fuzz: animation vopr" {
+    try fuzzCorpus(.animation);
 }
 
 test "fuzz: retained_counters vopr" {
