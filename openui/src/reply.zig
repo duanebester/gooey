@@ -33,7 +33,10 @@ pub const FeedError = error{TextTooLarge};
 
 pub fn Reply(comptime limits: GenUILimits) type {
     const text_bytes_max = limits.program.source_bytes_max;
-    const button_count_max = limits.render.visit_count_max;
+    const button_count_max = @min(
+        limits.render.visit_count_max,
+        @divFloor(limits.render.element_count_frame_max, 2),
+    );
     const Program = program_mod.Program(limits.program);
     const Evaluator = evaluate.Evaluator(limits.evaluate, Program);
     comptime {
@@ -45,6 +48,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
         text_bytes: u32,
         program: Program,
         evaluator: Evaluator,
+        stack: [limits.render.stack_count_max]render_mod.Item,
         options: evaluate.Options,
         result: evaluate.Result,
         /// Each rendered Button's action, by ordinal, from the latest frame.
@@ -179,7 +183,8 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.update();
             assert(!self.stale);
             const store = &self.evaluator.store;
-            const stats = render_mod.render(cx, limits.render, store, self.result.root, .{
+            const stats = render_mod.render(cx, limits.render, store, self.result.root, &.{
+                .stack = &self.stack,
                 .on_button = on_button,
                 .button_actions = &self.button_actions,
                 .button_labels = &self.button_labels,

@@ -18,11 +18,9 @@
 //! evaluator resolves references, cycles, state, and expressions once per rebuild; the
 //! renderer only lays out components and runs every frame.
 //!
-//! Resource sketch, for this package's test budget: per frame at most 512 components, each one
-//! validation pass over at most 16 props and one box or text node, so at most 512 Gooey
-//! elements and 512 × 256 text bytes read from the evaluator's store, copied by Gooey
-//! into frame storage. The walker lives on the native stack: 1024 work items of 32 bytes,
-//! 32 KiB. At most 4096 pushes run.
+//! Each visit emits at most three elements. A button spends two elements, one key, one
+//! handler and two label copies. Check the whole component before emitting any of it.
+//! The reply owns the walk stack (at most 2048 × 32 bytes), off the WASM call stack.
 const std = @import("std");
 const test_limits = @import("test_limits.zig").limits;
 const gooey = @import("gooey");
@@ -46,6 +44,7 @@ pub fn validate(comptime self: Limits) void {
     assert(self.stack_count_max >= self.box_depth_max * 2);
     assert(self.push_count_max >= self.stack_count_max);
     assert(self.text_bytes_max > 0);
+    assert(self.text_bytes_max <= self.text_bytes_frame_max);
 }
 
 pub const Bound = enum(u8) {
@@ -54,6 +53,9 @@ pub const Bound = enum(u8) {
     stack_count,
     push_count,
     text_bytes,
+    text_bytes_frame,
+    element_count_frame,
+    button_count,
 };
 
 /// The standard catalog. Field order is positional argument order.
@@ -104,6 +106,7 @@ comptime {
 }
 
 pub const Options = struct {
+    stack: []Item,
     /// Bound by the app with a `u32` argument; a click sends the button's ordinal in tree
     /// order among this frame's buttons.
     on_button: ?gooey.Handler,
@@ -116,6 +119,8 @@ pub const Options = struct {
 };
 
 pub const Stats = struct {
+    elements: u32 = 0,
+    text_bytes: u32 = 0,
     visits: u32 = 0,
     pushes: u32 = 0,
     /// Buttons rendered, in tree order; a click sends the button's ordinal.
@@ -126,7 +131,7 @@ pub const Stats = struct {
     bound: ?Bound = null,
 };
 
-const Item = struct {
+pub const Item = struct {
     tag: enum(u8) { visit, close },
     /// `visit`: the value to render. `close`: unused.
     value: Value,
@@ -138,14 +143,30 @@ pub fn render(
     comptime limits: Limits,
     store: *const evaluate.Store,
     root: Value,
-    options: Options,
+    options: *const Options,
 ) Stats {
     comptime validate(limits);
     // The root box and the app's own boxes need room above the generated tree.
     assert(limits.box_depth_max + Limits.app_box_depth_reserve <= cx.limits().build.box_depth_max);
     assert(root.tag == .component or root.tag == .null_value);
-    const W = Walker(limits);
-    var walker: W = .{ .cx = cx, .store = store, .options = options };
+    assert(options.stack.len == limits.stack_count_max);
+    const window = gooey.internals.cx.windowOf(cx);
+    const frame = window.built();
+    const host = cx.limits();
+    var walker: Walker(limits) = .{
+        .cx = cx,
+        .store = store,
+        .options = options,
+        .depth_max = @min(limits.box_depth_max, host.build.box_depth_max - window.open_depth),
+        .elements_max = @min(limits.element_count_frame_max, window.nodes.len - window.node_count),
+        .bytes_max = @min(limits.text_bytes_frame_max, frame.text_bytes.len - frame.text_len),
+        .buttons_max = @min(
+            host.build.key_count_frame_max -| window.keys.count,
+            frame.handlers.len - frame.handler_count,
+        ),
+    };
+    const start_nodes = window.node_count;
+    const start_bytes = frame.text_len;
     if (root.tag != .component) return walker.stats;
     _ = walker.push(.{ .tag = .visit, .value = root });
     var guard: u32 = 0;
@@ -153,8 +174,10 @@ pub fn render(
         // Every iteration pops one item, and only `push_count_max` pushes ever happen.
         assert(guard < limits.push_count_max);
         walker.count -= 1;
-        walker.step(walker.stack[walker.count]);
+        walker.step(options.stack[walker.count]);
     }
+    assert(window.node_count - start_nodes == walker.stats.elements);
+    assert(frame.text_len - start_bytes == walker.stats.text_bytes);
     assert(walker.depth == 0);
     assert(walker.stats.pushes <= limits.push_count_max);
     if (walker.stats.truncated > 0) assert(walker.stats.bound != null);
@@ -165,8 +188,11 @@ fn Walker(comptime limits: Limits) type {
     return struct {
         cx: *Cx,
         store: *const evaluate.Store,
-        options: Options,
-        stack: [limits.stack_count_max]Item = undefined,
+        options: *const Options,
+        depth_max: u32,
+        elements_max: u32,
+        bytes_max: u32,
+        buttons_max: u32,
         count: u32 = 0,
         depth: u32 = 0,
         stats: Stats = .{},
@@ -191,7 +217,7 @@ fn Walker(comptime limits: Limits) type {
                 self.note(.stack_count);
                 return false;
             }
-            self.stack[self.count] = item;
+            self.options.stack[self.count] = item;
             self.count += 1;
             self.stats.pushes += 1;
             assert(self.count <= limits.stack_count_max);
@@ -256,13 +282,14 @@ fn Walker(comptime limits: Limits) type {
                             .width = .{ .grow = 1 },
                         },
                     };
-                    if (!self.open(&box)) return;
+                    if (!self.open(&box, null)) return;
                     self.pushList(props[0]);
                 },
                 .card => self.emitCard(props),
                 .text => {
                     const heading = (self.choice(kind, 1, props[1]) orelse 0) == 1;
                     const content = self.string(props[0]) orelse return;
+                    if (!self.claim(.{ .elements = 1, .bytes = content.len })) return;
                     self.cx.render(ui.text(content, .{
                         .size = if (heading) 20 else 14,
                         .weight = if (heading) .semibold else .regular,
@@ -277,25 +304,40 @@ fn Walker(comptime limits: Limits) type {
 
         /// Opens a box and queues its close. At full depth, or with a full work stack, the
         /// component is skipped instead of exceeding core's limit.
-        fn open(self: *Self, box: *const ui.Box) bool {
-            assert(self.depth <= limits.box_depth_max);
-            if (self.depth == limits.box_depth_max) {
-                self.note(.box_depth);
+        fn open(self: *Self, box: *const ui.Box, title: ?[]const u8) bool {
+            if (!self.box_fits()) return false;
+            if (!self.push(.{ .tag = .close, .value = evaluate.null_value })) return false;
+            const elements: u32 = if (title == null) 1 else 2;
+            const bytes = if (title) |text| text.len else 0;
+            if (!self.claim(.{ .elements = elements, .bytes = bytes })) {
+                self.count -= 1;
                 return false;
             }
-            if (!self.push(.{ .tag = .close, .value = evaluate.null_value })) return false;
             self.cx.beginBox(box);
             self.depth += 1;
             assert(self.depth <= limits.box_depth_max);
             return true;
         }
 
-        /// Whether a leaf drawn as one box (Tag, Metric, Button) fits. Leaves count
-        /// toward `box_depth_max` like containers: a leaf under a container at full depth
-        /// would open one box past core's limit, so it is skipped instead.
-        fn leafFits(self: *Self) bool {
-            assert(self.depth <= limits.box_depth_max);
-            if (self.depth < limits.box_depth_max) return true;
+        fn claim(self: *Self, cost: struct { elements: u32, bytes: usize }) bool {
+            assert(self.stats.elements <= self.elements_max);
+            assert(self.stats.text_bytes <= self.bytes_max);
+            if (cost.elements > self.elements_max - self.stats.elements) {
+                self.note(.element_count_frame);
+                return false;
+            }
+            if (cost.bytes > self.bytes_max - self.stats.text_bytes) {
+                self.note(.text_bytes_frame);
+                return false;
+            }
+            self.stats.elements += cost.elements;
+            self.stats.text_bytes += @intCast(cost.bytes);
+            return true;
+        }
+
+        fn box_fits(self: *Self) bool {
+            assert(self.depth <= self.depth_max);
+            if (self.depth < self.depth_max) return true;
             self.note(.box_depth);
             return false;
         }
@@ -311,7 +353,7 @@ fn Walker(comptime limits: Limits) type {
                 .corner_radius = .all(10),
                 .width = .{ .grow = 1 },
             } };
-            if (!self.open(&box)) return;
+            if (!self.open(&box, title)) return;
             assert(self.depth > 0);
             self.cx.render(ui.text(title, .{ .size = 16, .weight = .semibold }));
             self.pushList(props[1]);
@@ -326,7 +368,8 @@ fn Walker(comptime limits: Limits) type {
                 2 => .rgb(0.75, 0.2, 0.2),
                 else => .rgb(0.4, 0.4, 0.45),
             };
-            if (!self.leafFits()) return;
+            if (!self.box_fits()) return;
+            if (!self.claim(.{ .elements = 2, .bytes = content.len })) return;
             self.cx.render(ui.box(.{ .style = .{
                 .padding = .symmetric(8, 3),
                 .background = .{ .rgba = color.withAlpha(0.12) },
@@ -342,7 +385,8 @@ fn Walker(comptime limits: Limits) type {
             var number_text: [evaluate.number_text_bytes_max]u8 = undefined;
             const value = evaluate.formatNumber(props[1].number, &number_text);
             assert(value.len <= number_text.len);
-            if (!self.leafFits()) return;
+            if (!self.box_fits()) return;
+            if (!self.claim(.{ .elements = 3, .bytes = label.len + value.len })) return;
             self.cx.render(ui.box(.{ .style = .{ .gap = 2, .width_min = 120 } }, .{
                 ui.text(label, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
                 ui.text(value, .{ .size = 28, .weight = .semibold }),
@@ -355,7 +399,12 @@ fn Walker(comptime limits: Limits) type {
             const label = self.string(props[0]) orelse return;
             const primary = (self.choice(.button, 2, props[2]) orelse 0) == 0;
             // A skipped button takes no ordinal, so later buttons keep theirs.
-            if (!self.leafFits()) return;
+            if (!self.box_fits()) return;
+            if (self.stats.buttons == self.buttons_max) {
+                self.note(.button_count);
+                return;
+            }
+            if (!self.claim(.{ .elements = 2, .bytes = label.len * 2 })) return;
             // The button's ordinal in tree order: stable while text streams in after it,
             // unlike a store index, which every rebuild reuses. A click handled after a
             // rebuild names a button by position, never a stale or out-of-range index.
@@ -425,6 +474,7 @@ const TestEvaluator = evaluate.Evaluator(test_limits.evaluate, TestProgram);
 const test_options: evaluate.Options = .{ .specs = specs, .functions = &.{}, .actions = &.{} };
 
 const TestState = struct {
+    stack: [test_limits.render.stack_count_max]Item = undefined,
     evaluator: *TestEvaluator = undefined,
     root: Value = evaluate.null_value,
     stats: Stats = .{},
@@ -437,7 +487,10 @@ fn testRender(cx: *Cx) void {
     const store = &state.evaluator.store;
     const app_boxes = Limits.app_box_depth_reserve - 1;
     for (0..app_boxes) |_| cx.beginBox(&.{});
-    state.stats = render(cx, test_limits.render, store, state.root, .{ .on_button = null });
+    state.stats = render(cx, test_limits.render, store, state.root, &.{
+        .on_button = null,
+        .stack = &state.stack,
+    });
     for (0..app_boxes) |_| cx.endBox();
 }
 
@@ -546,6 +599,42 @@ test "a boxed leaf at full box depth is skipped, one level up it renders" {
         try std.testing.expectEqual(depth_max + 1, full.visits);
         try std.testing.expectEqual(@as(u32, 0), full.buttons);
     }
+}
+
+// A button copies its label twice. Six uses of the same 256-byte label fill 3072 bytes;
+// the next byte cannot fit, even though evaluation stored the label only once.
+test "frame text charges every use and both button label copies" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writer.writeAll("b = Button(\"");
+    try writer.splatByteAll('x', 256);
+    try writer.writeAll("\")\nroot = Stack([b,b,b,b,b,b,Text(\"!\")])");
+    const stats = try harness.frame(writer.buffered());
+    try std.testing.expectEqual(6, stats.buttons);
+    try std.testing.expectEqual(13, stats.elements);
+    try std.testing.expectEqual(3072, stats.text_bytes);
+    try std.testing.expectEqual(1, stats.truncated);
+    try std.testing.expectEqual(Bound.text_bytes_frame, stats.bound.?);
+}
+
+// Three Stacks, 126 Metrics (three nodes each), a Tag and a Text fill all 384 elements.
+test "the element budget charges compound leaves before emission" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writer.writeAll("m = Metric(\"a\", 42)\ngroup = Stack([m");
+    for (0..62) |_| try writer.writeAll(",m");
+    try writer.writeAll("])\nroot = Stack([group,group,Tag(\"ok\"),Text(\"a\"),Text(\"!\")])");
+    const stats = try harness.frame(writer.buffered());
+    try std.testing.expectEqual(384, stats.elements);
+    try std.testing.expectEqual(381, stats.text_bytes);
+    try std.testing.expectEqual(1, stats.truncated);
+    try std.testing.expectEqual(Bound.element_count_frame, stats.bound.?);
 }
 
 // Goal: reuse that doubles per level (2^12 = 4096 leaves) stops at the visit cap.

@@ -251,6 +251,29 @@ pub const ResourceLimits = struct {
                 const bound = self.build.box_depth_max;
                 return relationship(.openui, "render.box_depth_max", depth, bound);
             }
+            const elements = openui.render.element_count_frame_max;
+            const available = @min(self.build.element_count_frame_max, self.a11y.element_count_max);
+            if (elements + reserve > available) {
+                return relationship(
+                    .openui,
+                    "render.element_count_frame_max",
+                    elements + reserve,
+                    available,
+                );
+            }
+            const buttons = @divFloor(elements, 2);
+            const controls = @min(
+                self.build.key_count_frame_max,
+                self.records.handler_count_frame_max,
+            );
+            if (buttons > controls) {
+                return relationship(.openui, "render.buttons", buttons, controls);
+            }
+            const bytes = openui.render.text_bytes_frame_max;
+            const text = @min(self.build.text_bytes_frame_max, self.paint.glyph_count_frame_max);
+            if (bytes > text) {
+                return relationship(.openui, "render.text_bytes_frame_max", bytes, text);
+            }
         }
         if (self.checkTextureRelationships()) |violation| return violation;
         return self.checkCoreRelationships();
@@ -967,23 +990,7 @@ fn textureViolation(
     return .{ .budget = .textures, .field = field, .rule = rule, .value = value, .bound = bound };
 }
 
-/// Generated UI capacities, one budget per stage of gooey-openui: parsing a reply into a
-/// program, evaluating it, and rendering the result. Core only
-/// holds and checks them; the package sizes its fixed storage from them at comptime and
-/// checks the relationships among them (`openui.program.validate` and the like).
-///
-/// There are no named profiles: every app picks its own values, which it pays for in
-/// memory. The package README has a sane starting budget to copy. `ceiling` is the most
-/// the framework allows. Two kinds of ceiling sit in it:
-///
-/// - Hard: `render.box_depth_max` must leave `app_box_depth_reserve` under core's
-///   `box_depth_ceiling`, and `render.stack_count_max` sizes a walk stack on the native
-///   stack, 32 bytes an entry, so it stays at 2,048 (64 KiB) inside WASM's 1 MiB stack.
-///   `program.node_count_max` must stay under 2^31, because the diagnostics walk packs a
-///   flag into each node index's low bit.
-/// - Generous: every other field is memory or work the app pays for, so its ceiling is
-///   set far above any chat reply (16 MiB of source, 64 MiB of strings) only to catch a
-///   misconfigured budget, while every product the package forms still fits `u32`.
+/// One streamed reply. The host owns the rest of the frame, including any surrounding UI.
 pub const GenUILimits = struct {
     program: Program,
     evaluate: Evaluate,
@@ -997,8 +1004,6 @@ pub const GenUILimits = struct {
         extra_count_max: u32,
         unresolved_count_max: u32,
 
-        /// A name lookup scans statements, so resolving costs at most 65,536 comparisons
-        /// per reference at the ceiling.
         pub const ceiling: Program = .{
             .source_bytes_max = 16 * 1024 * 1024,
             .token_count_max = 4 * 1024 * 1024,
@@ -1028,9 +1033,7 @@ pub const GenUILimits = struct {
         /// `@Each` loops open at once, counting loops in referenced statements.
         loop_depth_max: u32,
 
-        /// `@Sort` is an insertion sort, so 16,384 elements cost at most about 134 million
-        /// comparisons in one run. State names times override text (64 MiB) fits the
-        /// string arena, so the ceiling is itself a coherent budget.
+        /// The string arena can hold the overrides of every state name at the ceiling.
         pub const ceiling: Evaluate = .{
             .value_count_max = 4 * 1024 * 1024,
             .string_bytes_max = 64 * 1024 * 1024,
@@ -1050,6 +1053,9 @@ pub const GenUILimits = struct {
         stack_count_max: u32,
         push_count_max: u32,
         text_bytes_max: u32,
+        /// Charge every use of a shared value, including accessibility label copies.
+        text_bytes_frame_max: u32,
+        element_count_frame_max: u32,
 
         /// Boxes the app keeps open around the generated tree, root included. Both
         /// `ResourceLimits.check` and the renderer's frame assert use it.
@@ -1060,7 +1066,9 @@ pub const GenUILimits = struct {
             .visit_count_max = 1024 * 1024,
             .stack_count_max = 2048,
             .push_count_max = 4 * 1024 * 1024,
-            .text_bytes_max = 16 * 1024 * 1024,
+            .text_bytes_max = MAX_GLYPHS_PER_FRAME,
+            .text_bytes_frame_max = MAX_GLYPHS_PER_FRAME,
+            .element_count_frame_max = a11y_element_count_ceiling - app_box_depth_reserve,
         };
     };
 
@@ -2900,7 +2908,7 @@ test "the openui budget needs box depth headroom, its ceilings, and nonzero fiel
     inline for (ResourceLimits.profile_names) |name| {
         try std.testing.expect(@field(ResourceLimits, name).openui == null);
     }
-    var limits = ResourceLimits.large;
+    var limits = ResourceLimits.ceiling;
     limits.openui = GenUILimits.ceiling;
     const reserve = GenUILimits.Render.app_box_depth_reserve;
     const depth = GenUILimits.ceiling.render.box_depth_max;

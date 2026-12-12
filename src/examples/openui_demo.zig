@@ -48,7 +48,9 @@ const app_limits = blk: {
             .visit_count_max = 2048,
             .stack_count_max = 2048,
             .push_count_max = 16 * 1024,
-            .text_bytes_max = 16 * 1024,
+            .text_bytes_max = 4096,
+            .text_bytes_frame_max = 6144,
+            .element_count_frame_max = 1024,
         },
     };
     break :blk value;

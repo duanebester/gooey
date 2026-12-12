@@ -58,6 +58,8 @@ const app_limits = blk: {
             .stack_count_max = 1024,
             .push_count_max = 4096,
             .text_bytes_max = 256,
+            .text_bytes_frame_max = 3072,
+            .element_count_frame_max = 384,
         },
     };
     break :blk value;
