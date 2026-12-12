@@ -52,8 +52,12 @@ pub fn nextTabStop(frame: *const records.Frame, focus: ElementId, backward: bool
     const start = frame.modal_hit_start;
     const count = frame.hit_count - start;
     if (count == 0) return focus;
-    const current = findHit(frame, focus);
-    var index: u32 = if (current) |found| found - start else if (backward) count else count - 1;
+    // A modal can open between the focus request and the next Tab. A blocked target
+    // has no position in the new tab order, just like an absent target.
+    var index: u32 = if (backward) 0 else count - 1;
+    if (findHit(frame, focus)) |found| {
+        if (found >= start) index = found - start;
+    }
     var step: u32 = 0;
     while (step < count) : (step += 1) {
         index = if (backward) (index + count - 1) % count else (index + 1) % count;
@@ -78,4 +82,21 @@ pub fn findA11y(frame: *const records.Frame, id: ElementId) ?*const records.A11y
         if (node.id == id) return node;
     }
     return null;
+}
+
+pub fn validBounds(rect: records.Rect) bool {
+    const finite = std.math.isFinite;
+    return finite(rect.x) and finite(rect.y) and finite(rect.width) and finite(rect.height) and
+        rect.width >= 0 and rect.height >= 0 and finite(rect.x + rect.width) and
+        finite(rect.y + rect.height);
+}
+
+test "empty clipped bounds are valid but nonfinite edges are not" {
+    var rect: records.Rect = .{ .x = -4, .y = 0, .width = 0, .height = 5 };
+    try std.testing.expect(validBounds(rect));
+    rect.y = std.math.nan(f32);
+    try std.testing.expect(!validBounds(rect));
+    rect.y = std.math.floatMax(f32);
+    rect.height = rect.y;
+    try std.testing.expect(!validBounds(rect));
 }
