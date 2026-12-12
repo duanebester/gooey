@@ -14,6 +14,8 @@ const Mode = enum {
     @"core-duplicate-key",
     @"core-component-depth",
     @"core-box-depth",
+    @"core-begin-box-depth",
+    @"core-begin-box-unclosed",
     @"core-layout-elements",
     @"core-layer-count",
     @"core-a11y-elements",
@@ -93,6 +95,8 @@ fn runMode(init: std.process.Init, mode: Mode) void {
         .@"core-duplicate-key" => coreTick(init.gpa, init.io, CoreApp.duplicateKey),
         .@"core-component-depth" => coreTick(init.gpa, init.io, CoreApp.nested),
         .@"core-box-depth" => coreTick(init.gpa, init.io, CoreApp.deepBoxes),
+        .@"core-begin-box-depth" => coreTick(init.gpa, init.io, CoreApp.deepRuntimeBoxes),
+        .@"core-begin-box-unclosed" => coreTick(init.gpa, init.io, CoreApp.unclosedBox),
         .@"core-layout-elements" => coreTick(init.gpa, init.io, CoreApp.manyBoxes),
         .@"core-layer-count" => coreTick(init.gpa, init.io, CoreApp.manyLayers),
         .@"core-a11y-elements" => coreTick(init.gpa, init.io, CoreApp.manyAccessible),
@@ -558,6 +562,18 @@ const CoreApp = struct {
     fn deepBoxes(cx: *gooey.Cx) void {
         const box_count = gooey.ResourceLimits.nano.build.box_depth_max;
         cx.render(NestBoxes{ .remaining = box_count });
+    }
+
+    // The root holds one open slot, so box_depth_max runtime boxes is one past full.
+    fn deepRuntimeBoxes(cx: *gooey.Cx) void {
+        const box_count = gooey.ResourceLimits.nano.build.box_depth_max;
+        const pad: gooey.ui.Box = .{ .style = .{ .padding = .all(1) } };
+        for (0..box_count) |_| cx.beginBox(&pad);
+        unreachable;
+    }
+
+    fn unclosedBox(cx: *gooey.Cx) void {
+        cx.beginBox(&.{});
     }
 
     fn manyBoxes(cx: *gooey.Cx) void {

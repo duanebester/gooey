@@ -68,6 +68,7 @@ const apple_examples = [_]ExampleDefinition{
     .{ .name = "shaders", .source = "src/examples/shaders.zig" },
     .{ .name = "shader-button-hover", .source = "src/examples/shader_button_hover.zig" },
     .{ .name = "video-player", .source = "src/examples/video_player.zig" },
+    .{ .name = "openui-demo", .source = "src/examples/openui_demo.zig" },
 };
 
 pub fn build(b: *std.Build) void {
@@ -197,6 +198,13 @@ pub fn build(b: *std.Build) void {
         });
         charts_mod.addImport("gooey", mod);
 
+        const openui_mod = b.addModule("gooey-openui", .{
+            .root_source_file = b.path("openui/src/root.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        openui_mod.addImport("gooey", mod);
+
         var todo_exe: ?*std.Build.Step.Compile = null;
         for (apple_examples) |example| {
             const example_exe = addNativeExample(
@@ -211,6 +219,9 @@ pub fn build(b: *std.Build) void {
                 example.source,
             );
             if (std.mem.eql(u8, example.name, "todo")) todo_exe = example_exe;
+            if (std.mem.eql(u8, example.name, "openui-demo")) {
+                example_exe.root_module.addImport("gooey-openui", openui_mod);
+            }
         }
         const exe = todo_exe.?;
         // CI builds only this example in release modes, where optimizing every example
@@ -254,6 +265,11 @@ pub fn build(b: *std.Build) void {
         });
         const run_charts_tests = b.addRunArtifact(charts_tests);
 
+        const openui_tests = b.addTest(.{ .root_module = openui_mod });
+        const run_openui_tests = b.addRunArtifact(openui_tests);
+        // The conformance runner reads openui/fixtures relative to the repository root.
+        run_openui_tests.setCwd(b.path("."));
+
         const objc_tests = b.addTest(.{ .root_module = objc_mod });
         const run_objc_tests = b.addRunArtifact(objc_tests);
 
@@ -264,6 +280,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_exe_tests.step);
         addGoldens(b, target, optimize, .{ .objc = objc_mod }, test_step);
         test_step.dependOn(&run_charts_tests.step);
+        test_step.dependOn(&run_openui_tests.step);
         test_step.dependOn(&run_objc_tests.step);
         test_step.dependOn(&run_compare_tests.step);
         test_step.dependOn(&run_bench_tests.step);
@@ -371,6 +388,14 @@ pub fn build(b: *std.Build) void {
         bench_all_step.dependOn(&core_bench_run.step);
         bench_all_step.dependOn(&text_bench_run.step);
         bench_all_step.dependOn(&accessibility_bench_run.step);
+        addOpenUIBench(b, .{
+            .target = target,
+            .gooey = bench_gooey_mod,
+            .bench = bench_mod,
+            .all = bench_all_step,
+            .json_dir = bench_json_dir,
+            .linux_backend = null,
+        });
 
         const watcher_exe = b.addExecutable(.{
             .name = "gooey-hot",
@@ -513,6 +538,13 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         charts_mod.addImport("gooey", mod);
+
+        const openui_mod = b.addModule("gooey-openui", .{
+            .root_source_file = b.path("openui/src/root.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        openui_mod.addImport("gooey", mod);
 
         const linux_examples = [_]ExampleDefinition{
             .{ .name = "lucide-demo", .source = "src/examples/lucide_demo.zig" },
@@ -671,6 +703,14 @@ pub fn build(b: *std.Build) void {
         bench_all_step.dependOn(&core_bench_run.step);
         bench_all_step.dependOn(&text_bench_run.step);
         bench_all_step.dependOn(&accessibility_bench_run.step);
+        addOpenUIBench(b, .{
+            .target = target,
+            .gooey = bench_gooey_mod,
+            .bench = bench_mod,
+            .all = bench_all_step,
+            .json_dir = bench_json_dir,
+            .linux_backend = linux_backend,
+        });
 
         const mod_tests = b.addTest(.{
             .root_module = mod,
@@ -696,6 +736,13 @@ pub fn build(b: *std.Build) void {
         if (!skip_shader_compile) charts_tests.step.dependOn(compile_shaders_step);
         const run_charts_tests = b.addRunArtifact(charts_tests);
 
+        const openui_tests = b.addTest(.{ .root_module = openui_mod, .use_llvm = true });
+        linkLinuxLibraries(openui_tests, linux_backend);
+        if (!skip_shader_compile) openui_tests.step.dependOn(compile_shaders_step);
+        const run_openui_tests = b.addRunArtifact(openui_tests);
+        // The conformance runner reads openui/fixtures relative to the repository root.
+        run_openui_tests.setCwd(b.path("."));
+
         const watcher_tests = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/tools/watcher.zig"),
@@ -711,6 +758,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_mod_tests.step);
         test_step.dependOn(&run_components_tests.step);
         test_step.dependOn(&run_charts_tests.step);
+        test_step.dependOn(&run_openui_tests.step);
         test_step.dependOn(&run_watcher_tests.step);
         addGoldens(b, target, optimize, .{
             .linux_backend = linux_backend,
@@ -1302,6 +1350,10 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "build.component_depth_max 64 rendering fail_fast_check.CoreApp.Nest" },
     .{ .mode = "core-box-depth", .stderr = "build pool 'box depth' exhausted: capacity 64, " ++
         "64 in use, 1 requested, frame 1. Raise ResourceLimits.build.box_depth_max." },
+    .{ .mode = "core-begin-box-depth", .stderr = "build pool 'box depth' exhausted: " ++
+        "capacity 64, 64 in use, 1 requested, frame 1. Raise ResourceLimits.build.box_depth_max." },
+    .{ .mode = "core-begin-box-unclosed", .stderr = "build ended with 1 boxes open: " ++
+        "a cx.beginBox has no cx.endBox" },
     .{ .mode = "core-layout-elements", .stderr = "build pool 'elements' exhausted: " ++
         "capacity 512, 512 in use, 1 requested, frame 1. Raise " ++
         "ResourceLimits.build.element_count_frame_max." },
@@ -1700,6 +1752,33 @@ fn addLinuxDefaultSteps(
     run_cmd.addPassthruArgs();
     run_cmd.step.dependOn(&install.step);
     run_step.dependOn(&run_cmd.step);
+}
+
+fn addOpenUIBench(b: *std.Build, options: struct {
+    target: std.Build.ResolvedTarget,
+    gooey: *std.Build.Module,
+    bench: *std.Build.Module,
+    all: *std.Build.Step,
+    json_dir: ?[]const u8,
+    linux_backend: ?LinuxBackend,
+}) void {
+    const exe = b.addExecutable(.{
+        .name = "openui-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("openui/src/benchmarks.zig"),
+            .target = options.target,
+            .optimize = .fast,
+            .imports = &.{
+                .{ .name = "gooey", .module = options.gooey },
+                .{ .name = "bench", .module = options.bench },
+            },
+        }),
+    });
+    if (options.linux_backend) |backend| linkLinuxLibraries(exe, backend);
+    const run = b.addRunArtifact(exe);
+    if (options.json_dir) |dir| run.addArgs(&.{ "--json-dir", dir });
+    b.step("bench-openui", "Run headless OpenUI frame benchmarks").dependOn(&run.step);
+    options.all.dependOn(&run.step);
 }
 
 fn benchOptionsModule(b: *std.Build, values: struct { fixed_iterations: bool }) *std.Build.Module {
@@ -2162,6 +2241,12 @@ fn goldensImports(
         .optimize = optimize,
         .imports = example_imports,
     });
+    const openui_mod = b.createModule(.{
+        .root_source_file = b.path("openui/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "gooey", .module = gooey_mod }},
+    });
     const vopr_invariants_mod = b.createModule(.{
         .root_source_file = b.path("src/testing/vopr_invariants.zig"),
         .target = target,
@@ -2170,6 +2255,7 @@ fn goldensImports(
     });
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "vopr_invariants", .module = vopr_invariants_mod },
+        .{ .name = "gooey-openui", .module = openui_mod },
         .{ .name = "accessible_form_example", .module = accessible_form_mod },
         .{ .name = "background_example", .module = background_mod },
         .{ .name = "actions_example", .module = actions_mod },

@@ -18,6 +18,8 @@ const TextAreaModel = @import("vopr_text_area_model.zig").TextAreaModel;
 const images_model = @import("vopr_images_model.zig");
 const file_dialog_model = @import("vopr_file_dialog_model.zig");
 const jobs_model = @import("vopr_jobs_model.zig");
+const runtime_tree_model = @import("vopr_runtime_tree_model.zig");
+const openui_stream_model = @import("vopr_openui_stream_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
 const trace_mod = @import("goldens/trace.zig");
@@ -85,6 +87,8 @@ pub const Workload = enum {
     file_dialog,
     jobs,
     jobs_main_thread,
+    runtime_tree,
+    openui_stream,
 
     fn App(comptime workload: Workload) type {
         return switch (workload) {
@@ -98,6 +102,8 @@ pub const Workload = enum {
             .images => images_model.App,
             .file_dialog => file_dialog_model.App,
             .jobs, .jobs_main_thread => jobs_model.App,
+            .runtime_tree => runtime_tree_model.App,
+            .openui_stream => openui_stream_model.App,
         };
     }
 
@@ -114,6 +120,8 @@ pub const Workload = enum {
             .file_dialog => file_dialog_model.FileDialogModel,
             .jobs => jobs_model.JobsModel(.stepped),
             .jobs_main_thread => jobs_model.JobsModel(.main_thread),
+            .runtime_tree => runtime_tree_model.RuntimeTreeModel,
+            .openui_stream => openui_stream_model.OpenUIStreamModel,
         };
     }
 };
@@ -121,7 +129,8 @@ pub const Workload = enum {
 pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
-            "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread] " ++
+            "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
+            "runtime_tree|openui_stream] " ++
             "[seed] [--verbose]\n", .{});
         return error.InvalidArguments;
     };
@@ -1814,6 +1823,43 @@ test "fuzz: jobs vopr" {
 
 test "fuzz: jobs_main_thread vopr" {
     try fuzzCorpus(.jobs_main_thread);
+}
+
+test "fuzz: runtime_tree vopr" {
+    try fuzzCorpus(.runtime_tree);
+}
+
+test "fuzz: openui_stream vopr" {
+    try fuzzCorpus(.openui_stream);
+}
+
+// Goal: streamed OpenUI frames always match a fresh evaluation of their prefix. Method:
+// run fixed seeds; the model rebuilds every frame's prefix, and this asserts the runs
+// checked both partial and complete frames.
+test "streamed openui frames match their evaluated prefix" {
+    var partial: u32 = 0;
+    var complete: u32 = 0;
+    for ([_]u64{ 1, 2, 3, 5 }) |seed| {
+        const result = try runPairedSeed(.openui_stream, seed);
+        partial += result.stats.partial_frames;
+        complete += result.stats.complete_frames;
+    }
+    try std.testing.expect(partial > 0);
+    try std.testing.expect(complete > 0);
+}
+
+// Goal: random input reshapes runtime trees and reaches the box depth boundary. Method: run
+// fixed seeds; the model checks every node per frame, and this asserts the run reseeded the
+// tree and built at least one frame whose chain fills box_depth_max exactly.
+test "runtime trees reshape under clicks and reach the full box depth" {
+    var clicks: u32 = 0;
+    for ([_]u64{ 1, 2, 3, 4 }) |seed| {
+        const result = try runPairedSeed(.runtime_tree, seed);
+        try std.testing.expect(result.stats.full_depth_frames > 0);
+        try std.testing.expect(result.stats.frames > 10);
+        clicks += result.stats.clicks;
+    }
+    try std.testing.expect(clicks > 0);
 }
 
 fn runPairedSeed(comptime workload: Workload, prng_seed: u64) !Result(workload.Model()) {

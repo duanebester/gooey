@@ -112,6 +112,10 @@ pub const ResourceLimits = struct {
     menu: MenuLimits,
     textures: TextureLimits = .none,
     media: MediaLimits = .none,
+    /// Generated UI (the gooey-openui package): null unless the app renders model replies.
+    openui: ?GenUILimits = null,
+
+    pub const OpenUI = GenUILimits;
 
     pub const profile_names = rung_names ++ [_][]const u8{
         "embedded", "iphone_standard", "video_4k",
@@ -240,6 +244,39 @@ pub const ResourceLimits = struct {
         if (self.menu.check()) |violation| return violation;
         if (self.textures.check()) |violation| return violation;
         if (self.media.check()) |violation| return violation;
+        if (self.openui) |openui| {
+            if (openui.check()) |violation| return violation;
+            // Generated UI nests its boxes inside the app's own, so it needs headroom.
+            const reserve = GenUILimits.Render.app_box_depth_reserve;
+            const depth = openui.render.box_depth_max + reserve;
+            if (depth > self.build.box_depth_max) {
+                const bound = self.build.box_depth_max;
+                return relationship(.openui, "render.box_depth_max", depth, bound);
+            }
+            const elements = openui.render.element_count_frame_max;
+            const available = @min(self.build.element_count_frame_max, self.a11y.element_count_max);
+            if (elements + reserve > available) {
+                return relationship(
+                    .openui,
+                    "render.element_count_frame_max",
+                    elements + reserve,
+                    available,
+                );
+            }
+            const buttons = @divFloor(elements, 2);
+            const controls = @min(
+                self.build.key_count_frame_max,
+                self.records.handler_count_frame_max,
+            );
+            if (buttons > controls) {
+                return relationship(.openui, "render.buttons", buttons, controls);
+            }
+            const bytes = openui.render.text_bytes_frame_max;
+            const text = @min(self.build.text_bytes_frame_max, self.paint.glyph_count_frame_max);
+            if (bytes > text) {
+                return relationship(.openui, "render.text_bytes_frame_max", bytes, text);
+            }
+        }
         if (self.checkTextureRelationships()) |violation| return violation;
         return self.checkCoreRelationships();
     }
@@ -954,6 +991,148 @@ fn textureViolation(
 ) Violation {
     return .{ .budget = .textures, .field = field, .rule = rule, .value = value, .bound = bound };
 }
+
+/// One streamed reply. The host owns the rest of the frame, including any surrounding UI.
+pub const GenUILimits = struct {
+    program: Program,
+    evaluate: Evaluate,
+    render: Render,
+
+    /// A 64 KiB source reply with room for the surrounding UI on ResourceLimits.standard.
+    pub const chat: GenUILimits = .{
+        .program = .{
+            .source_bytes_max = 64 * 1024,
+            .token_count_max = 16 * 1024,
+            .statement_count_max = 1024,
+            .node_count_max = 16 * 1024,
+            .extra_count_max = 16 * 1024,
+            .unresolved_count_max = 256,
+        },
+        .evaluate = .{
+            .value_count_max = 16 * 1024,
+            .string_bytes_max = 256 * 1024,
+            .work_count_max = 4096,
+            .stack_count_max = 4096,
+            .step_count_max = 64 * 1024,
+            .state_count_max = 256,
+            .sort_count_max = 1024,
+            .override_text_bytes_max = 1024,
+            .loop_depth_max = 16,
+        },
+        .render = .{
+            .box_depth_max = 48,
+            .visit_count_max = 2048,
+            .stack_count_max = 2048,
+            .push_count_max = 16 * 1024,
+            .text_bytes_max = 4096,
+            .text_bytes_frame_max = 6144,
+            .element_count_frame_max = 1024,
+        },
+    };
+
+    pub const Program = struct {
+        source_bytes_max: u32,
+        token_count_max: u32,
+        statement_count_max: u32,
+        node_count_max: u32,
+        extra_count_max: u32,
+        unresolved_count_max: u32,
+
+        pub const ceiling: Program = .{
+            .source_bytes_max = 16 * 1024 * 1024,
+            .token_count_max = 4 * 1024 * 1024,
+            .statement_count_max = 64 * 1024,
+            .node_count_max = 4 * 1024 * 1024,
+            .extra_count_max = 4 * 1024 * 1024,
+            .unresolved_count_max = 64 * 1024,
+        };
+    };
+
+    pub const Evaluate = struct {
+        /// Elements, object pairs, component props, and action steps across one run.
+        value_count_max: u32,
+        string_bytes_max: u32,
+        /// Pending tasks of the post-order walk; bounds nesting depth times fan-out.
+        work_count_max: u32,
+        /// Operands waiting for their parent; bounds nesting depth times arity.
+        stack_count_max: u32,
+        /// Tasks per evaluation, and independently lists and arguments per click.
+        step_count_max: u32,
+        /// `$` names, declared or read.
+        state_count_max: u32,
+        /// Elements one `@Sort` call may sort.
+        sort_count_max: u32,
+        /// Bytes of one user-set string value kept across runs (`@Set`).
+        override_text_bytes_max: u32,
+        /// `@Each` loops open at once, counting loops in referenced statements.
+        loop_depth_max: u32,
+
+        /// The string arena can hold the overrides of every state name at the ceiling.
+        pub const ceiling: Evaluate = .{
+            .value_count_max = 4 * 1024 * 1024,
+            .string_bytes_max = 64 * 1024 * 1024,
+            .work_count_max = 1024 * 1024,
+            .stack_count_max = 1024 * 1024,
+            .step_count_max = 16 * 1024 * 1024,
+            .state_count_max = 16 * 1024,
+            .sort_count_max = 16 * 1024,
+            .override_text_bytes_max = 4 * 1024,
+            .loop_depth_max = 256,
+        };
+    };
+
+    pub const Render = struct {
+        box_depth_max: u32,
+        visit_count_max: u32,
+        stack_count_max: u32,
+        push_count_max: u32,
+        text_bytes_max: u32,
+        /// Charge every use of a shared value, including accessibility label copies.
+        text_bytes_frame_max: u32,
+        element_count_frame_max: u32,
+
+        /// Boxes the app keeps open around the generated tree, root included. Both
+        /// `ResourceLimits.check` and the renderer's frame assert use it.
+        pub const app_box_depth_reserve: u32 = 8;
+
+        pub const ceiling: Render = .{
+            .box_depth_max = box_depth_ceiling - app_box_depth_reserve,
+            .visit_count_max = 1024 * 1024,
+            .stack_count_max = 2048,
+            .push_count_max = 4 * 1024 * 1024,
+            .text_bytes_max = MAX_GLYPHS_PER_FRAME,
+            .text_bytes_frame_max = MAX_GLYPHS_PER_FRAME,
+            .element_count_frame_max = a11y_element_count_ceiling - app_box_depth_reserve,
+        };
+    };
+
+    pub const ceiling: GenUILimits = .{
+        .program = Program.ceiling,
+        .evaluate = Evaluate.ceiling,
+        .render = Render.ceiling,
+    };
+
+    pub fn check(self: *const GenUILimits) ?Violation {
+        if (checkCeilings(Program, .openui, &self.program)) |violation| return violation;
+        if (checkCeilings(Evaluate, .openui, &self.evaluate)) |violation| return violation;
+        if (checkCeilings(Render, .openui, &self.render)) |violation| return violation;
+        if (self.render.text_bytes_max > self.render.text_bytes_frame_max) {
+            return relationship(
+                .openui,
+                "render.text_bytes_max",
+                self.render.text_bytes_max,
+                self.render.text_bytes_frame_max,
+            );
+        }
+        return null;
+    }
+
+    comptime {
+        assert(ceiling.check() == null);
+        assert(Program.ceiling.node_count_max < 1 << 31);
+        assert(Render.ceiling.box_depth_max + Render.app_box_depth_reserve == box_depth_ceiling);
+    }
+};
 
 pub const MediaLimits = struct {
     video_player_count_max: u32,
@@ -1855,6 +2034,7 @@ pub const Violation = struct {
         menu,
         textures,
         media,
+        openui,
     };
     pub const Rule = enum {
         zero,
@@ -2760,4 +2940,54 @@ fn expectViolation(
     try std.testing.expectEqualStrings(field, found.field);
     try std.testing.expectEqual(rule, found.rule);
     try std.testing.expectEqual(bound, found.bound);
+}
+
+// Goal: the generated-UI budget is checked with the rest. Method: no profile opts in.
+// An app box depth exactly the render depth plus the reserve passes, one less fails with
+// the relationship. Each stage's ceiling passes exactly and fails one past, and a zero
+// field fails.
+test "the openui budget needs box depth headroom, its ceilings, and nonzero fields" {
+    inline for (ResourceLimits.profile_names) |name| {
+        try std.testing.expect(@field(ResourceLimits, name).openui == null);
+    }
+    var limits = ResourceLimits.ceiling;
+    limits.openui = GenUILimits.ceiling;
+    const reserve = GenUILimits.Render.app_box_depth_reserve;
+    const depth = GenUILimits.ceiling.render.box_depth_max;
+    limits.build.box_depth_max = depth + reserve;
+    try std.testing.expect(limits.check() == null);
+    limits.build.box_depth_max = depth + reserve - 1;
+    const shallow = limits.check().?;
+    try std.testing.expectEqual(Violation.Budget.openui, shallow.budget);
+    try std.testing.expectEqual(Violation.Rule.above_relationship, shallow.rule);
+    limits.build.box_depth_max = depth + reserve;
+    limits.openui.?.program.source_bytes_max += 1;
+    const source = limits.check().?;
+    try std.testing.expectEqual(Violation.Rule.above_ceiling, source.rule);
+    try std.testing.expectEqualStrings("source_bytes_max", source.field);
+    limits.openui = GenUILimits.ceiling;
+    limits.openui.?.render.visit_count_max += 1;
+    try std.testing.expectEqual(Violation.Rule.above_ceiling, limits.check().?.rule);
+    limits.openui = GenUILimits.ceiling;
+    limits.openui.?.evaluate.loop_depth_max = 0;
+    try std.testing.expectEqual(Violation.Rule.zero, limits.check().?.rule);
+}
+
+test "chat fits standard and rejects generated work beyond the host frame" {
+    var limits = ResourceLimits.standard;
+    limits.openui = .chat;
+    try std.testing.expect(limits.check() == null);
+    const render = &limits.openui.?.render;
+    const reserve = GenUILimits.Render.app_box_depth_reserve;
+    render.element_count_frame_max = limits.a11y.element_count_max - reserve;
+    render.text_bytes_frame_max = limits.paint.glyph_count_frame_max;
+    try std.testing.expect(limits.check() == null);
+    render.element_count_frame_max += 1;
+    try std.testing.expectEqualStrings("render.element_count_frame_max", limits.check().?.field);
+    render.element_count_frame_max -= 1;
+    render.text_bytes_frame_max += 1;
+    try std.testing.expectEqualStrings("render.text_bytes_frame_max", limits.check().?.field);
+    render.text_bytes_frame_max -= 1;
+    render.text_bytes_max = render.text_bytes_frame_max + 1;
+    try std.testing.expectEqualStrings("render.text_bytes_max", limits.check().?.field);
 }
