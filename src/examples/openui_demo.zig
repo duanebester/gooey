@@ -50,13 +50,11 @@ const app_limits = blk: {
             .push_count_max = 16 * 1024,
             .text_bytes_max = 16 * 1024,
         },
-        .transcript = .{ .recent_count_max = 16 },
     };
     break :blk value;
 };
 const genui_limits = app_limits.openui.?;
 const Reply = openui.Reply(genui_limits);
-const Transcript = openui.transcript.Transcript(genui_limits);
 const evaluate_options: openui.evaluate.Options = .{
     .specs = openui.render.specs,
     .functions = &.{},
@@ -134,13 +132,6 @@ pub const State = struct {
     /// The ordinal of the last pressed button, in tree order.
     pressed: ?u32 = null,
 
-    /// The latest finished replies. This demo saves nothing, so it releases each reply
-    /// as soon as it is sealed, and the transcript keeps the most recent ones as a ring.
-    transcript: Transcript = undefined,
-    /// The slot this replay's reply was sealed into; null until the stream ends.
-    sealed: ?u32 = null,
-    kept_count: u32 = 0,
-
     /// A generated Button was clicked; `render` bound this with the button's ordinal.
     pub fn press(self: *State, ordinal: u32) void {
         assert(ordinal < render_limits.visit_count_max);
@@ -150,7 +141,6 @@ pub const State = struct {
 
     pub fn replay(self: *State) void {
         self.start_ns = null;
-        self.sealed = null;
         self.fed_length = 0;
         self.reply.reset();
         self.pressed = null;
@@ -159,9 +149,7 @@ pub const State = struct {
 
 fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
     state.reply.initInPlace(evaluate_options);
-    state.transcript.initInPlace();
     assert(state.reply.text().len == 0);
-    assert(state.kept_count == 0);
 }
 
 pub const App = gooey.App(State, render, .{
@@ -195,7 +183,6 @@ pub fn render(cx: *Cx) void {
         state.fed_length = length;
         if (length == response.len) {
             state.reply.finish();
-            sealReply(state);
         }
     }
     cx.beginBox(&.{ .style = .{
@@ -208,20 +195,6 @@ pub fn render(cx: *Cx) void {
     const stats = state.reply.render(cx, cx.on(State.press, .{ .arg = @as(u32, 0) }));
     footer(cx, state, length, stats, state.reply.status().limit);
     cx.endBox();
-}
-
-/// Keeps the finished reply in the transcript, once per replay. An app that saves replies
-/// would release each one after saving it; this one keeps nothing, so it releases at once.
-fn sealReply(state: *State) void {
-    if (state.sealed != null) return;
-    // Proof for both `catch unreachable`s: every slot is released right after its seal,
-    // so `begin` always finds one, and `response` fits the source limit at comptime.
-    const slot = state.transcript.begin() catch unreachable;
-    state.transcript.append(slot, state.reply.text()) catch unreachable;
-    state.transcript.seal(slot);
-    state.transcript.release(slot);
-    state.sealed = slot;
-    state.kept_count = @min(state.kept_count + 1, genui_limits.transcript.recent_count_max);
 }
 
 fn footer(
@@ -246,11 +219,10 @@ fn footer(
         @tagName(reached)
     else
         "none";
-    const format = "{d}/{d} bytes, {d} components, limit hit: {s}, pressed: {s}, " ++
-        "kept: {d}";
+    const format = "{d}/{d} bytes, {d} components, limit hit: {s}, pressed: {s}";
     // Five-digit counts, the longest limit name, and a button ordinal always fit.
     const status = std.fmt.bufPrint(&buffer, format, .{
-        length, response.len, stats.visits, bound, pressed, state.kept_count,
+        length, response.len, stats.visits, bound, pressed,
     }) catch unreachable;
     cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 12 } }, .{
         ui.text(status, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),

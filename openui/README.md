@@ -56,17 +56,11 @@ const app_limits = blk: {
             // Bytes of one rendered string, such as a paragraph of prose.
             .text_bytes_max = 16 * 1024,
         },
-        // Latest replies kept in memory (see "Recent replies").
-        .transcript = .{ .recent_count_max = 16 },
     };
     break :blk value;
 };
 ```
 
-These values reserve about 2.9 MiB at initialization: 0.8 MiB for a program, 1.1 MiB for
-an evaluator, and 1.0 MiB for 16 recent replies of 64 KiB. Long prose also needs Gooey's
-own text budget raised; the demo raises `build.text_bytes_frame_max` and `text` to their
-ceilings.
 
 The relationships between fields are checked at comptime when you instantiate a stage,
 for example that `node_count_max >= token_count_max`, and `ResourceLimits.check` makes
@@ -82,12 +76,3 @@ the native stack and must fit WASM's 1 MiB stack. `program.node_count_max` stays
 
 Every other ceiling is generous, such as 16 MiB of source and 64 MiB of strings. It is
 there only to catch a misconfigured budget; below it, you choose what to pay for.
-
-## Recent replies
-
-`transcript.Transcript(limits)` keeps the latest `recent_count_max` replies as text in a
-fixed FIFO. Gooey does not save replies anywhere. When a reply's stream ends, `seal` it,
-save it however your app does, then `release` it; only released slots are reused, oldest
-first, so no reply is dropped before you are done with it. When every slot is still held,
-`begin` returns `error.TranscriptBusy`. An app that saves nothing releases right after
-`seal`, which makes the transcript a ring of the latest replies.

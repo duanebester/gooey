@@ -10,8 +10,6 @@ pub const catalog = @import("catalog.zig");
 pub const render = @import("render.zig");
 pub const diagnostics = @import("diagnostics.zig");
 pub const evaluate = @import("evaluate.zig");
-pub const merge = @import("merge.zig");
-pub const transcript = @import("transcript.zig");
 pub const reply = @import("reply.zig");
 pub const Reply = reply.Reply;
 
@@ -35,8 +33,6 @@ test {
     _ = catalog;
     _ = render;
     _ = diagnostics;
-    _ = merge;
-    _ = transcript;
     _ = reply;
     _ = @import("conformance.zig");
     _ = @import("simulation.zig");

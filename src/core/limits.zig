@@ -968,7 +968,7 @@ fn textureViolation(
 }
 
 /// Generated UI capacities, one budget per stage of gooey-openui: parsing a reply into a
-/// program, evaluating it, rendering the result, and keeping recent replies. Core only
+/// program, evaluating it, and rendering the result. Core only
 /// holds and checks them; the package sizes its fixed storage from them at comptime and
 /// checks the relationships among them (`openui.program.validate` and the like).
 ///
@@ -988,7 +988,6 @@ pub const GenUILimits = struct {
     program: Program,
     evaluate: Evaluate,
     render: Render,
-    transcript: Transcript,
 
     pub const Program = struct {
         source_bytes_max: u32,
@@ -1065,25 +1064,16 @@ pub const GenUILimits = struct {
         };
     };
 
-    /// Recent replies, kept as text in a FIFO the app releases (`openui.transcript`).
-    pub const Transcript = struct {
-        recent_count_max: u32,
-
-        pub const ceiling: Transcript = .{ .recent_count_max = 4096 };
-    };
-
     pub const ceiling: GenUILimits = .{
         .program = Program.ceiling,
         .evaluate = Evaluate.ceiling,
         .render = Render.ceiling,
-        .transcript = Transcript.ceiling,
     };
 
     pub fn check(self: *const GenUILimits) ?Violation {
         if (checkCeilings(Program, .openui, &self.program)) |violation| return violation;
         if (checkCeilings(Evaluate, .openui, &self.evaluate)) |violation| return violation;
         if (checkCeilings(Render, .openui, &self.render)) |violation| return violation;
-        if (checkCeilings(Transcript, .openui, &self.transcript)) |violation| return violation;
         return null;
     }
 
@@ -2926,7 +2916,7 @@ test "the openui budget needs box depth headroom, its ceilings, and nonzero fiel
     try std.testing.expectEqual(Violation.Rule.above_ceiling, source.rule);
     try std.testing.expectEqualStrings("source_bytes_max", source.field);
     limits.openui = GenUILimits.ceiling;
-    limits.openui.?.transcript.recent_count_max += 1;
+    limits.openui.?.render.visit_count_max += 1;
     try std.testing.expectEqual(Violation.Rule.above_ceiling, limits.check().?.rule);
     limits.openui = GenUILimits.ceiling;
     limits.openui.?.evaluate.loop_depth_max = 0;

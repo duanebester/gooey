@@ -31,5 +31,4 @@ pub const limits: GenUILimits = .{
         .push_count_max = 4096,
         .text_bytes_max = 256,
     },
-    .transcript = .{ .recent_count_max = 4 },
 };
