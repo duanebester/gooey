@@ -233,6 +233,20 @@ pub fn Engine(comptime kind: Kind) type {
             return self.anchor != self.cursor;
         }
 
+        // Predict syncBound without mutating the field during menu and keymap queries.
+        pub fn selection_live(self: *const Self) bool {
+            assert(self.cursor <= self.len);
+            if (!self.hasSelection()) return false;
+            const binding = self.bind orelse return true;
+            const value = binding.*;
+            if (value.ptr == self.bytes.ptr) return self.selectionStart() < value.len;
+            const kept = clipboard_mod.prefixFitting(value, self.bytes.len);
+            const text_bytes = value[0..kept];
+            const end: u32 = @intCast(kept);
+            return boundaryAtOrBefore(text_bytes, @min(self.anchor, end)) !=
+                boundaryAtOrBefore(text_bytes, @min(self.cursor, end));
+        }
+
         pub fn selectionStart(self: *const Self) u32 {
             return @min(self.anchor, self.cursor);
         }
@@ -904,6 +918,12 @@ pub fn Engine(comptime kind: Kind) type {
                     .scroll = &self.scroll_x,
                     .scroll_max = scroll_max,
                 });
+            }
+            // During composition the displayed caret stays at the selection start. Scrolling
+            // toward the drag endpoint would move that caret offscreen and fight follow().
+            if (self.preedit_len > 0) {
+                self.pointer.autoscroll_ns = 0;
+                return false;
             }
             const text_top = bounds.y + origin.text_y;
             const scroll_max = self.scrollMax(line_height, origin.viewport_height);
@@ -1811,6 +1831,24 @@ test "a paste and an IME phrase are undo steps of their own" {
         engine.undo();
         try std.testing.expectEqualStrings(expected, engine.text());
     }
+}
+
+// A replacement can clamp both endpoints to the same UTF-8 boundary before the next build.
+test "selection queries predict binding changes without applying them" {
+    var t: TestEngine = undefined;
+    t.init();
+    const engine = &t.engine;
+    var binding: []const u8 = "ab";
+    engine.syncBound(&binding);
+    engine.moveTo(0, false);
+    engine.moveTo(1, true);
+    try std.testing.expect(engine.selection_live());
+    binding = "é";
+    try std.testing.expect(!engine.selection_live());
+    try std.testing.expectEqualStrings("ab", engine.text());
+    try std.testing.expectEqual(1, engine.cursor);
+    engine.syncBound(&binding);
+    try std.testing.expect(!engine.hasSelection());
 }
 
 test "copy, cut, and paste go through the clipboard; line commands miss an input" {

@@ -573,6 +573,10 @@ pub const TextAreaModel = struct {
         }
         if (self.field.preedit_len > 0) return false;
         if (!takesKey(chord)) return false;
+        // An unclaimed cut leaves any pointer gesture waiting for layout intact.
+        if (self.field.known() and clipboardWrite(chord)) {
+            if (self.field.cursor == self.field.anchor) return false;
+        }
         if (!self.field.known()) {
             if (clipboardWrite(chord)) self.clipboard_known = false;
             self.field.text_known = false;
@@ -1191,8 +1195,91 @@ test "an assignment ends a stale composition before the next key" {
     try std.testing.expectEqual(first_line_len + 1, engine.cursor);
 }
 
+// Seeds 11 and 17: the selection changes before the next frame can publish its actions.
+test "copy and cut use the selection created earlier in the same drain" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    click(instance, areaCentre(window.rendered()));
+    instance.perform(.{ .text = "aé" });
+    instance.quiesce();
+    const select = Action{ .key = .{ .key = .left, .modifiers = .{ .shift = true } } };
+    instance.perform(select);
+    instance.perform(.{ .key = .{ .key = .c, .modifiers = .{ .ctrl = true } } });
+    instance.quiesce();
+    try std.testing.expectEqualStrings("é", instance.model.platform.text());
+    instance.perform(.{ .key = .{ .key = .left, .modifiers = .{} } });
+    instance.quiesce();
+    instance.perform(select);
+    instance.perform(.{ .key = .{ .key = .x, .modifiers = .{ .ctrl = true } } });
+    instance.quiesce();
+    try std.testing.expectEqualStrings("a", instance.model.platform.text());
+    try std.testing.expectEqualStrings("é", findEngine(window).text());
+}
+
+// Seed 10: an unclaimed cut must not cancel a click awaiting layout.
+test "cut without a selection preserves the pending pointer placement" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    const area = areaCentre(window.rendered());
+    click(instance, area);
+    instance.perform(.{ .text = "abc" });
+    instance.quiesce();
+    const frame = window.rendered();
+    const bounds = frame.hits[findHit(frame, areaId(frame)).?].bounds;
+    click(instance, .{ .x = bounds.x + 1, .y = bounds.y + 1 });
+    instance.perform(.{ .key = .{ .key = .x, .modifiers = .{ .ctrl = true } } });
+    instance.quiesce();
+    try std.testing.expectEqual(0, findEngine(window).cursor);
+    try std.testing.expectEqualStrings("abc", findEngine(window).text());
+}
+
+// Seed 26: start above the first visible line, then drag below the field during IME.
+// The composition replaces the selection, so its caret belongs at the upper endpoint.
+test "dragging past the edge keeps the composition caret visible" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    click(instance, areaCentre(window.rendered()));
+    instance.perform(.{ .text = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13" });
+    instance.perform(.{ .key = .{ .key = .home, .modifiers = .{ .ctrl = true } } });
+    for (0..text_area.rows) |_| {
+        instance.perform(.{ .key = .{ .key = .down, .modifiers = .{} } });
+    }
+    instance.perform(.{ .compose = "é" });
+    instance.quiesce();
+    const engine = findEngine(window);
+    try std.testing.expect(engine.scroll_y > 0);
+    const frame = window.rendered();
+    const bounds = frame.hits[findHit(frame, areaId(frame)).?].bounds;
+    var pointer = Action.Pointer{
+        .kind = .press,
+        .button = .left,
+        .x = bounds.x + 1,
+        .y = bounds.y + 1,
+        .click_count = 1,
+        .releases_held = false,
+    };
+    instance.perform(.{ .wait_ns = std.time.ns_per_ms });
+    instance.perform(.{ .pointer = pointer });
+    pointer.kind = .move;
+    pointer.y = bounds.y + bounds.height + 1;
+    instance.perform(.{ .pointer = pointer });
+    instance.quiesce();
+    try std.testing.expect(engine.cursor > engine.anchor);
+    try std.testing.expectEqualStrings("é", engine.preeditText());
+    try std.testing.expectEqual(0, engine.scroll_y);
+}
+
 test "text_area seeds with composition and selection changes" {
-    for ([_]u64{ 1, 3 }) |seed| {
+    for ([_]u64{ 1, 3, 10, 11, 17, 26 }) |seed| {
         const result = try vopr.runSeed(
             .text_area,
             std.testing.allocator,

@@ -1928,7 +1928,7 @@ pub const TextInput = struct {
             .gutter_end = 0,
         });
         engine.followHorizontal(cx, self.viewportWidth(cx, id, inset));
-        const engine_actions = EngineActions.of(cx, InputEngine, handle, engine.hasSelection());
+        const engine_actions = text_actions(cx, InputEngine, handle);
         engine.blink(cx, focused);
         cx.render(ui.box(.{
             .key = key,
@@ -1936,7 +1936,7 @@ pub const TextInput = struct {
             .on_key = cx.on(InputEngine.onKey, .{ .entity = handle }),
             .on_pointer_drag = cx.on(InputEngine.onPointerDrag, .{ .entity = handle }),
             .key_context = gooey.keymaps.context_input,
-            .actions = engine_actions.slice(),
+            .actions = &engine_actions,
             .style = .{
                 .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
                 .height = .{ .fixed = metrics.line_height + inset * 2 },
@@ -2057,47 +2057,24 @@ pub const TextInput = struct {
     }
 };
 
-const EngineActions = struct {
-    items: [engine_action_count_max]ui.ActionBinding,
-    len: u32,
-
-    const engine_action_count_max: u32 = 7;
-
-    comptime {
-        assert(engine_action_count_max + 2 == gooey.ResourceLimits.text_field_handlers);
-    }
-
-    fn of(cx: *Cx, comptime E: type, handle: anytype, has_selection: bool) EngineActions {
-        const handler = cx.on(E.onAction, .{ .entity = handle });
-        var result: EngineActions = .{ .items = undefined, .len = 0 };
-        const always = [_]u64{
-            ui.action(gooey.actions.TextCommand),
-            ui.action(gooey.actions.Undo),
-            ui.action(gooey.actions.Redo),
-            ui.action(gooey.actions.SelectAll),
-            ui.action(gooey.actions.Paste),
-        };
-        for (always) |id| result.push(id, handler);
-        if (has_selection) {
-            result.push(ui.action(gooey.actions.Copy), handler);
-            result.push(ui.action(gooey.actions.Cut), handler);
-        }
-        assert(result.len >= always.len);
-        assert(result.len <= engine_action_count_max);
-        return result;
-    }
-
-    fn push(self: *EngineActions, id: u64, handler: Handler) void {
-        assert(self.len < engine_action_count_max);
-        self.items[self.len] = .{ .action = id, .handler = handler };
-        self.len += 1;
-    }
-
-    fn slice(self: *const EngineActions) []const ui.ActionBinding {
-        assert(self.len <= engine_action_count_max);
-        return self.items[0..self.len];
-    }
-};
+// Selection can change between two keys in one drain. The router checks it at dispatch.
+// The field budget also reserves one key handler and one pointer handler.
+fn text_actions(
+    cx: *Cx,
+    comptime Engine: type,
+    handle: anytype,
+) [gooey.ResourceLimits.text_field_handlers - 2]ui.ActionBinding {
+    const handler = cx.on(Engine.onAction, .{ .entity = handle });
+    return .{
+        .{ .action = ui.action(gooey.actions.TextCommand), .handler = handler },
+        .{ .action = ui.action(gooey.actions.Undo), .handler = handler },
+        .{ .action = ui.action(gooey.actions.Redo), .handler = handler },
+        .{ .action = ui.action(gooey.actions.SelectAll), .handler = handler },
+        .{ .action = ui.action(gooey.actions.Paste), .handler = handler },
+        .{ .action = ui.action(gooey.actions.Copy), .handler = handler },
+        .{ .action = ui.action(gooey.actions.Cut), .handler = handler },
+    };
+}
 
 fn setView(
     view: *InputEngine.View,
@@ -2151,7 +2128,7 @@ pub const TextArea = struct {
             .viewport_height = viewport_height,
             .gutter_end = 0,
         });
-        const engine_actions = EngineActions.of(cx, AreaEngine, handle, engine.hasSelection());
+        const engine_actions = text_actions(cx, AreaEngine, handle);
         engine.follow(line_height, viewport_height);
         engine.blink(cx, focused);
         cx.render(ui.box(.{
@@ -2159,7 +2136,7 @@ pub const TextArea = struct {
             .focusable = true,
             .on_key = cx.on(AreaEngine.onKey, .{ .entity = handle }),
             .key_context = gooey.keymaps.context_area,
-            .actions = engine_actions.slice(),
+            .actions = &engine_actions,
             .on_pointer_drag = cx.on(AreaEngine.onPointerDrag, .{ .entity = handle }),
             .style = .{
                 .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
@@ -2395,7 +2372,7 @@ pub const CodeEditor = struct {
             .viewport_height = viewport_height,
             .gutter_end = self.border_width + gutter,
         });
-        const engine_actions = EngineActions.of(cx, EditorEngine, handle, engine.hasSelection());
+        const engine_actions = text_actions(cx, EditorEngine, handle);
         engine.follow(line_height, viewport_height);
         engine.blink(cx, focused);
         cx.render(ui.box(.{
@@ -2403,7 +2380,7 @@ pub const CodeEditor = struct {
             .focusable = true,
             .on_key = cx.on(EditorEngine.onKey, .{ .entity = handle }),
             .key_context = gooey.keymaps.context_editor,
-            .actions = engine_actions.slice(),
+            .actions = &engine_actions,
             .on_pointer_drag = cx.on(EditorEngine.onPointerDrag, .{ .entity = handle }),
             .style = .{
                 .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
