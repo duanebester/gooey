@@ -205,6 +205,7 @@ pub fn build(b: *std.Build) void {
         });
         openui_mod.addImport("gooey", mod);
 
+        _ = addChat(b, target, optimize, mod, components_mod, openui_mod);
         var todo_exe: ?*std.Build.Step.Compile = null;
         for (apple_examples) |example| {
             const example_exe = addNativeExample(
@@ -546,6 +547,11 @@ pub fn build(b: *std.Build) void {
         });
         openui_mod.addImport("gooey", mod);
 
+        if (linux_backend != .eve) {
+            const chat = addChat(b, target, optimize, mod, components_mod, openui_mod);
+            linkLinuxLibraries(chat, linux_backend);
+            if (!skip_shader_compile) chat.step.dependOn(compile_shaders_step);
+        }
         const linux_examples = [_]ExampleDefinition{
             .{ .name = "lucide-demo", .source = "src/examples/lucide_demo.zig" },
             .{ .name = "animation", .source = "src/examples/animation.zig" },
@@ -874,6 +880,14 @@ fn addWindowsBuilds(
         .optimize = optimize,
     });
     charts_mod.addImport("gooey", mod);
+
+    const openui_mod = b.addModule("gooey-openui", .{
+        .root_source_file = b.path("openui/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    openui_mod.addImport("gooey", mod);
+    _ = addChat(b, target, optimize, mod, components_mod, openui_mod);
 
     const examples = [_]struct { name: []const u8, source: []const u8 }{
         .{ .name = "counter", .source = "src/examples/counter.zig" },
@@ -1212,6 +1226,35 @@ pub fn linkSystemDeps(step: *std.Build.Step.Compile) void {
     if (os == .linux) {
         linkLinuxLibraries(step, .wayland_vulkan);
     }
+}
+
+// Keep the reference build isolated so timing it doesn't build the other examples.
+fn addChat(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    gooey: *std.Build.Module,
+    components: *std.Build.Module,
+    openui: *std.Build.Module,
+) *std.Build.Step.Compile {
+    const exe = b.addExecutable(.{
+        .name = "chat",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/examples/chat.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "gooey", .module = gooey },
+                .{ .name = "gooey-components", .module = components },
+                .{ .name = "gooey-openui", .module = openui },
+            },
+        }),
+    });
+    b.step("chat", "Build the reference chat").dependOn(&b.addInstallArtifact(exe, .{}).step);
+    b.step("run-chat", "Run the reference chat").dependOn(&b.addRunArtifact(exe).step);
+    const tests = b.addTest(.{ .root_module = exe.root_module });
+    b.step("test-chat", "Check the chat baseline").dependOn(&b.addRunArtifact(tests).step);
+    return exe;
 }
 
 fn addNativeExample(
