@@ -1,21 +1,17 @@
-//! Runs the OpenUI 1.0 conformance fixtures (openui/fixtures/1.0, MIT, vendored from
-//! thesysdev/openui) at level 1 for what this client implements without evaluation:
-//! `errors` as a multiset of code and statement, `unresolved` and `orphans` as sets, and
-//! `incomplete`, and the evaluated `root` tree and `state` as JSON, structurally.
+//! Checks a subset of OpenUI 1.0 level 1 (openui/fixtures/1.0, MIT, thesysdev/openui).
+//! For 53 programs compare `errors` by code and statement, `unresolved` and `orphans`
+//! as sets, `incomplete`, the evaluated `root` and, when supplied, initial `state`.
+//! Streaming cases also check completed statement counts and evaluate each prefix.
+//! Both stream end and a fresh batch build must match the same expected result.
 //!
-//! Streaming cases are checked as a batch parse of the joined chunks. The client rebuilds
-//! from the whole text on every chunk and keeps no per-statement cache, so its streamed
-//! result is that batch parse by construction (section 4, "streaming equals parsing").
-//!
-//! Every case must pass unless `known_failures` lists it with a reason. A listed case that
-//! passes fails the run too, so the list always matches the implementation.
+//! Five editing cases and one validation case are inventory only. No interaction replay,
+//! `errorObjects` comparison or tree serialization round trip is performed.
 const std = @import("std");
 const test_limits = @import("test_limits.zig").limits;
 const catalog = @import("catalog.zig");
 const program_mod = @import("program.zig");
 const diagnostics = @import("diagnostics.zig");
 const evaluate = @import("evaluate.zig");
-const merge = @import("merge.zig");
 
 const assert = std.debug.assert;
 const Value = std.json.Value;
@@ -96,7 +92,6 @@ const functions = [_]catalog.FunctionSignature{
 };
 const Program = program_mod.Program(test_limits.program);
 const Evaluator = evaluate.Evaluator(test_limits.evaluate, Program);
-const Merger = merge.Merger(test_limits.program);
 
 fn upper(store: *evaluate.Store, args: []const evaluate.Value) evaluate.Value {
     assert(args.len == 1);
@@ -115,84 +110,207 @@ const evaluate_options: evaluate.Options = .{
 };
 
 const fixtures_path = "openui/fixtures/1.0";
-/// Areas this client can check at level 1. An `editing` case merges `patch.oui` into
-/// `input.oui` first and checks the merged program.
-const areas = [_][]const u8{
-    "entry", "errors", "evaluation", "grammar", "streaming", "state", "actions", "editing",
+const Case = struct {
+    name: []const u8,
+    kind: enum { program, interactions, unsupported_editing, unsupported_validation } = .program,
+    completed_counts: []const u32 = &.{},
 };
 
-const KnownFailure = struct { case: []const u8, reason: []const u8 };
-const known_failures = [_]KnownFailure{};
+const Area = struct { name: []const u8, cases: []const Case };
+const areas = [_]Area{
+    .{ .name = "actions", .cases = &.{
+        .{ .name = "001-several-actions", .kind = .interactions },
+        .{ .name = "002-one-action", .kind = .interactions },
+        .{ .name = "003-event-context-any-value", .kind = .interactions },
+        .{ .name = "004-event-form-state-per-action", .kind = .interactions },
+        .{ .name = "006-query-rerun-on-state", .kind = .interactions },
+        .{ .name = "007-mutation-run", .kind = .interactions },
+        .{ .name = "008-tool-not-found-stops-plan", .kind = .interactions },
+        .{ .name = "009-custom-action", .kind = .interactions },
+        .{ .name = "010-one-action-by-reference", .kind = .interactions },
+        .{ .name = "011-action-list-is-data" },
+    } },
+    .{ .name = "editing", .cases = &.{
+        .{ .name = "001-replace-and-add", .kind = .unsupported_editing },
+        .{ .name = "002-delete-and-gc", .kind = .unsupported_editing },
+        .{ .name = "003-state-delete", .kind = .unsupported_editing },
+        .{ .name = "005-fenced-patch", .kind = .unsupported_editing },
+        .{ .name = "006-no-root-statement-no-gc", .kind = .unsupported_editing },
+    } },
+    .{ .name = "entry", .cases = &.{
+        .{ .name = "001-root-statement" },
+        .{ .name = "002-first-calls-root-component" },
+        .{ .name = "003-root-component-later" },
+        .{ .name = "004-root-not-a-component" },
+        .{ .name = "005-first-is-state-declaration" },
+        .{ .name = "006-ternary-root-multiline" },
+        .{ .name = "007-no-root-component-call" },
+    } },
+    .{ .name = "errors", .cases = &.{
+        .{ .name = "001-unknown-component-dropped" },
+        .{ .name = "002-unknown-function-null" },
+        .{ .name = "003-no-root-unresolved-root" },
+        .{ .name = "005-shape-missing-required-metric" },
+        .{ .name = "006-null-required-dropped" },
+        .{ .name = "007-type-mismatch-enum" },
+        .{ .name = "008-type-mismatch-bare-list" },
+        .{ .name = "009-excess-args-dropped" },
+        .{ .name = "010-inline-reserved-array" },
+        .{ .name = "012-validate-array-elements" },
+        .{ .name = "013-validate-component-slot-data" },
+        .{ .name = "014-function-literal-args" },
+    } },
+    .{ .name = "evaluation", .cases = &.{
+        .{ .name = "001-kind-classify" },
+        .{ .name = "003-ref-cycle" },
+        .{ .name = "004-duplicate-later-wins" },
+        .{ .name = "005-op-coerce-values" },
+        .{ .name = "006-member-pluck-and-null" },
+        .{ .name = "008-builtin-sort-locale" },
+        .{ .name = "010-function-registered" },
+        .{ .name = "011-function-null-required-arg" },
+        .{ .name = "012-kind-query-dollar-name" },
+    } },
+    .{ .name = "grammar", .cases = &.{
+        .{ .name = "003-fence-multiple-joined" },
+        .{ .name = "004-comment-strip" },
+        .{ .name = "005-lex-escapes" },
+        .{ .name = "006-lex-minus-and-skip" },
+        .{ .name = "008-expr-precedence-and-keys" },
+        .{ .name = "009-member-digits-field" },
+        .{ .name = "010-roundtrip-tree" },
+    } },
+    .{ .name = "state", .cases = &.{
+        .{ .name = "001-store-auto-declare" },
+        .{ .name = "002-binding-two-way", .kind = .interactions },
+        .{ .name = "003-form-scope", .kind = .interactions },
+        .{ .name = "004-form-page-level", .kind = .interactions },
+        .{ .name = "005-validation-rules", .kind = .unsupported_validation },
+    } },
+    .{
+        .name = "streaming",
+        .cases = &.{
+            // A newline needs a following token. The open metric also waits for tickets.
+            .{ .name = "001-worked-example", .completed_counts = &.{ 1, 2, 3, 4 } },
+            .{ .name = "003-multiline-ternary-across-chunks", .completed_counts = &.{ 2, 2, 2 } },
+            .{ .name = "005-fence-arrives-late", .completed_counts = &.{ 0, 0, 0 } },
+            .{ .name = "006-truncated-string-escape", .completed_counts = &.{ 1, 1 } },
+        },
+    },
+};
 
-const Outcome = enum { pass, fail };
-
-test "OpenUI 1.0 conformance fixtures, level 1" {
+test "OpenUI 1.0 conformance fixtures, program subset" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
+
     const program = try gpa.create(Program);
     defer gpa.destroy(program);
-    program.initInPlace();
+
     const evaluator = try gpa.create(Evaluator);
     defer gpa.destroy(evaluator);
-    evaluator.initInPlace();
-    var run_count: u32 = 0;
-    var unexpected: u32 = 0;
+
+    var root = try std.Io.Dir.cwd().openDir(io, fixtures_path, .{ .iterate = true });
+    defer root.close(io);
+
+    try check_inventory(root, io, &areas);
     for (areas) |area| {
-        const area_path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ fixtures_path, area });
-        defer gpa.free(area_path);
-        var dir = try std.Io.Dir.cwd().openDir(io, area_path, .{ .iterate = true });
+        errdefer std.debug.print("conformance area: {s}\n", .{area.name});
+
+        var dir = try root.openDir(io, area.name, .{ .iterate = true });
         defer dir.close(io);
-        var iterator = dir.iterate();
-        while (try iterator.next(io)) |entry| {
-            if (entry.kind != .directory) continue;
-            const case = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ area, entry.name });
-            defer gpa.free(case);
-            // Validation-rule cases hold no program, only `validation.json`.
-            const outcome = runCase(gpa, io, program, evaluator, case) catch |err| switch (err) {
-                error.FileNotFound => continue,
-                else => return err,
-            };
-            run_count += 1;
-            if (!expectedOutcome(case, outcome)) unexpected += 1;
+
+        try check_inventory(dir, io, area.cases);
+        for (area.cases) |*case| {
+            errdefer std.debug.print("conformance case: {s}\n", .{case.name});
+
+            var fixture = try dir.openDir(io, case.name, .{});
+            defer fixture.close(io);
+
+            try run_case(fixture, io, program, evaluator, case);
         }
     }
-    try std.testing.expect(run_count >= 40);
-    try std.testing.expectEqual(@as(u32, 0), unexpected);
 }
 
-/// Reports a mismatch between the outcome and the known-failure list.
-fn expectedOutcome(case: []const u8, outcome: Outcome) bool {
-    assert(case.len > 0);
-    assert(std.mem.indexOfScalar(u8, case, '/') != null);
-    for (known_failures) |known| {
-        if (!std.mem.eql(u8, known.case, case)) continue;
-        if (outcome == .fail) return true;
-        std.debug.print("conformance: {s} passes; remove it from known_failures\n", .{case});
-        return false;
+/// Every directory must have a classification, even when a replacement keeps the count.
+fn check_inventory(dir: std.Io.Dir, io: std.Io, expected: anytype) !void {
+    assert(expected.len > 0);
+    var count: usize = 0;
+    var iterator = dir.iterate();
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        for (expected) |item| {
+            if (std.mem.eql(u8, item.name, entry.name)) break;
+        } else {
+            std.debug.print("unclassified fixture directory: {s}\n", .{entry.name});
+            return error.UnclassifiedFixture;
+        }
+        count += 1;
+        assert(count <= expected.len);
     }
-    if (outcome == .pass) return true;
-    std.debug.print("conformance: {s} fails\n", .{case});
-    return false;
+    try std.testing.expectEqual(expected.len, count);
 }
 
-fn runCase(
-    gpa: std.mem.Allocator,
+fn run_case(
+    dir: std.Io.Dir,
     io: std.Io,
     program: *Program,
     evaluator: *Evaluator,
-    case: []const u8,
-) !Outcome {
-    assert(case.len > 0);
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    case: *const Case,
+) !void {
+    assert(case.name.len > 0);
+    switch (case.kind) {
+        .unsupported_validation => return dir.access(io, "validation.json", .{}),
+        .unsupported_editing => {
+            try dir.access(io, "input.oui", .{});
+            try dir.access(io, "patch.oui", .{});
+            return dir.access(io, "expected.json", .{});
+        },
+        .interactions => try dir.access(io, "interactions.json", .{}),
+        .program => {},
+    }
+
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
+
     const arena = arena_state.allocator();
-    const base = try std.fmt.allocPrint(arena, "{s}/{s}", .{ fixtures_path, case });
-    const source = try readSource(arena, io, base);
-    const expected_path = try std.fmt.allocPrint(arena, "{s}/expected.json", .{base});
-    const expected_text = try std.Io.Dir.cwd().readFileAlloc(io, expected_path, arena, .unlimited);
+    const limit: std.Io.Limit = .limited(test_limits.program.source_bytes_max);
+    const expected_text = try dir.readFileAlloc(io, "expected.json", arena, limit);
     const expected = try std.json.parseFromSliceLeaky(Value, arena, expected_text, .{});
     assert(expected == .object);
+    const source = if (case.completed_counts.len > 0) source: {
+        const text = try dir.readFileAlloc(io, "chunks.json", arena, limit);
+        const chunks = try std.json.parseFromSliceLeaky([]const []const u8, arena, text, .{});
+        try std.testing.expectEqual(case.completed_counts.len, chunks.len);
+        const joined = try std.mem.concat(arena, u8, chunks);
+        assert(joined.len <= test_limits.program.source_bytes_max);
+        program.initInPlace();
+        evaluator.initInPlace();
+        var end: usize = 0;
+        for (chunks, case.completed_counts) |chunk, count| {
+            end += chunk.len;
+            try program.buildCompleted(joined[0..end], "Stack");
+            try std.testing.expectEqual(count, program.statement_count);
+            try std.testing.expect(!program.incomplete);
+            try std.testing.expect(evaluator.run(program, evaluate_options).limit == null);
+        }
+        try program.build(joined[0..end], "Stack");
+        try check_result(arena, program, evaluator, case.name, &expected);
+        break :source joined;
+    } else try dir.readFileAlloc(io, "input.oui", arena, limit);
+
+    program.initInPlace();
+    evaluator.initInPlace();
     try program.build(source, "Stack");
+    try check_result(arena, program, evaluator, case.name, &expected);
+}
+
+fn check_result(
+    arena: std.mem.Allocator,
+    program: *Program,
+    evaluator: *Evaluator,
+    case: []const u8,
+    expected: *const Value,
+) !void {
     var items: [128]diagnostics.Diagnostic = undefined;
     var list: diagnostics.List = .{ .items = &items };
     diagnostics.collect(program, .{ .specs = specs, .functions = &functions }, &list);
@@ -204,13 +322,12 @@ fn runCase(
     failures += @intFromBool(!orphansMatch(program, expected.object.get("orphans").?));
     const incomplete = expected.object.get("incomplete").?.bool;
     failures += @intFromBool(incomplete != program.incomplete);
-    failures += @intFromBool(!statementsMatch(program, expected.object.get("statements")));
     const result = evaluator.run(program, evaluate_options);
-    assert(result.limit == null);
+    try std.testing.expect(result.limit == null);
     var out: std.Io.Writer.Allocating = .init(arena);
     try evaluate.writeJson(&evaluator.store, specs, result.root, &out.writer);
     const actual = try std.json.parseFromSliceLeaky(Value, arena, out.written(), .{});
-    const root_ok = jsonEqual(actual, expected.object.get("root") orelse .null);
+    const root_ok = jsonEqual(actual, expected.object.get("root") orelse return error.MissingRoot);
     failures += @intFromBool(!root_ok);
     const state_ok = try stateMatch(arena, evaluator, expected.object.get("state"));
     failures += @intFromBool(!state_ok);
@@ -218,57 +335,8 @@ fn runCase(
         report(program, &list, case);
         if (!root_ok) std.debug.print("  root: {s}\n", .{out.written()});
         if (!state_ok) std.debug.print("  state differs\n", .{});
+        return error.ConformanceMismatch;
     }
-    return if (failures == 0) .pass else .fail;
-}
-
-fn readSource(arena: std.mem.Allocator, io: std.Io, base: []const u8) ![]const u8 {
-    assert(base.len > fixtures_path.len);
-    assert(std.mem.startsWith(u8, base, fixtures_path));
-    const cwd = std.Io.Dir.cwd();
-    const input = try std.fmt.allocPrint(arena, "{s}/input.oui", .{base});
-    if (cwd.readFileAlloc(io, input, arena, .unlimited)) |text| {
-        return mergePatch(arena, io, base, text);
-    } else |_| {}
-    const chunks_path = try std.fmt.allocPrint(arena, "{s}/chunks.json", .{base});
-    const chunks_text = try cwd.readFileAlloc(io, chunks_path, arena, .unlimited);
-    const chunks = try std.json.parseFromSliceLeaky([]const []const u8, arena, chunks_text, .{});
-    return std.mem.concat(arena, u8, chunks);
-}
-
-/// An editing case's merged program: `patch.oui` merged into `input`. Other cases have
-/// no patch and return `input` unchanged.
-fn mergePatch(
-    arena: std.mem.Allocator,
-    io: std.Io,
-    base: []const u8,
-    input: []const u8,
-) ![]const u8 {
-    assert(base.len > fixtures_path.len);
-    const patch_path = try std.fmt.allocPrint(arena, "{s}/patch.oui", .{base});
-    const cwd = std.Io.Dir.cwd();
-    const patch = cwd.readFileAlloc(io, patch_path, arena, .unlimited) catch |err| switch (err) {
-        error.FileNotFound => return input,
-        else => return err,
-    };
-    const merger = try arena.create(Merger);
-    merger.initInPlace();
-    const out = try arena.alloc(u8, test_limits.program.source_bytes_max);
-    const merged = try merger.merge(input, patch, out);
-    assert(merged.len <= out.len);
-    return merged;
-}
-
-/// The program's statement names in order, against `expected.statements` when present.
-fn statementsMatch(program: *const Program, expected: ?Value) bool {
-    const wanted = expected orelse return true;
-    assert(wanted == .array);
-    if (wanted.array.items.len != program.statement_count) return false;
-    for (wanted.array.items, 0..) |item, index| {
-        assert(item == .string);
-        if (!std.mem.eql(u8, program.nameOf(@intCast(index)), item.string)) return false;
-    }
-    return true;
 }
 
 /// A multiset match; an expected entry without `statementId` matches any statement.

@@ -43,8 +43,6 @@ pub const Statement = struct {
     kind: Kind,
     /// The root node of the right-hand side.
     value: u32,
-    /// One past the statement's last token.
-    end: u32,
 };
 
 pub const Error = error{
@@ -188,16 +186,6 @@ pub fn Program(comptime limits: Limits) type {
             return name;
         }
 
-        /// The statement's text from its name to its last token, for an edit merge.
-        pub fn sourceOf(self: *const Self, index: u32) []const u8 {
-            assert(index < self.statement_count);
-            const statement = self.statement_table[index];
-            assert(statement.name + 2 < statement.end);
-            assert(statement.end <= self.token_count);
-            const start = self.tokens[statement.name].start;
-            return self.text[start..self.tokens[statement.end - 1].end];
-        }
-
         /// Sort equal names newest first so a lower bound finds the live definition.
         fn index_names(self: *Self) void {
             assert(self.statement_count <= limits.statement_count_max);
@@ -288,7 +276,6 @@ pub fn Program(comptime limits: Limits) type {
                     .name = split.name,
                     .kind = kind,
                     .value = value,
-                    .end = split.value_end,
                 };
                 self.statement_count += 1;
             }
