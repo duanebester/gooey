@@ -1423,27 +1423,29 @@
           const bytes = new Uint8Array(memory.buffer, bytesPtr, bytesLen).slice();
           const answer = (width, height, status) =>
             wasmInstance.exports.imageDecoded(entry, width, height, status);
-          createImageBitmap(new Blob([bytes]), { premultiplyAlpha: "none" }).then(
-            (bitmap) => {
+          // Gooey holds its staging until it hears back, so every path, including a throw
+          // while reading pixels back, must answer exactly once or every later decode waits.
+          const readBack = (bitmap) => {
+            try {
               const { width, height } = bitmap;
-              if (width * height * 4 > stagingLen) {
-                bitmap.close();
-                answer(width, height, 2);
-                return;
-              }
+              if (width * height * 4 > stagingLen) return [width, height, 2];
               const canvas = new OffscreenCanvas(width, height);
               const context = canvas.getContext("2d", { willReadFrequently: true });
               context.drawImage(bitmap, 0, 0);
-              bitmap.close();
               const pixels = context.getImageData(0, 0, width, height).data;
               new Uint8Array(memory.buffer, stagingPtr, pixels.length).set(pixels);
-              answer(width, height, 0);
-            },
-            (error) => {
+              return [width, height, 0];
+            } finally {
+              bitmap.close();
+            }
+          };
+          createImageBitmap(new Blob([bytes]), { premultiplyAlpha: "none" })
+            .then(readBack)
+            .catch((error) => {
               console.warn(`[Gooey] fed image ${entry} failed to decode: ${error}`);
-              answer(0, 0, 1);
-            },
-          );
+              return [0, 0, 1];
+            })
+            .then(([width, height, status]) => answer(width, height, status));
         },
 
         videoCreatePlayers: (count) => {
