@@ -30,6 +30,10 @@ const test_limits = @import("test_limits.zig").limits;
 const catalog = @import("catalog.zig");
 const expression = @import("expression.zig");
 const literals = @import("literals.zig");
+const json = @import("evaluate_json.zig");
+
+pub const writeJson = json.writeJson;
+pub const write_stack_max = json.write_stack_max;
 
 const assert = std.debug.assert;
 const Node = expression.Node;
@@ -1867,157 +1871,6 @@ fn latinBase(second: u8) u8 {
     };
 }
 
-const Emit = union(enum) { value: Value, raw: []const u8, text: []const u8 };
-pub const write_stack_max: u32 = 1024;
-
-/// Writes a value as the fixtures' tree JSON (Appendix B): a component is
-/// `{type, props}` without null props, an action `{actions:[{action, args}]}`, and a
-/// binding `{"$binding": name}`. Iterative, with a fixed stack of `write_stack_max`.
-pub fn writeJson(
-    store: *const Store,
-    specs: []const catalog.ComponentSpec,
-    root: Value,
-    writer: *std.Io.Writer,
-) !void {
-    // Components index `specs`, so a writer without the catalog cannot name them.
-    assert(specs.len > 0);
-    var stack: [write_stack_max]Emit = undefined;
-    stack[0] = .{ .value = root };
-    var count: u32 = 1;
-    while (count > 0) {
-        count -= 1;
-        switch (stack[count]) {
-            .raw => |raw| try writer.writeAll(raw),
-            .text => |text| try writeString(writer, text),
-            .value => |value| count = try writeValue(store, specs, value, writer, &stack, count),
-        }
-    }
-    assert(count == 0);
-}
-
-fn pushEmit(stack: *[write_stack_max]Emit, count: *u32, item: Emit) !void {
-    assert(count.* <= write_stack_max);
-    if (count.* == write_stack_max) return error.WriteStackExhausted;
-    stack[count.*] = item;
-    count.* += 1;
-    assert(count.* <= write_stack_max);
-}
-
-/// Writes scalars and schedules a container's parts in reverse; returns the new count.
-fn writeValue(
-    store: *const Store,
-    specs: []const catalog.ComponentSpec,
-    value: Value,
-    writer: *std.Io.Writer,
-    stack: *[write_stack_max]Emit,
-    start_count: u32,
-) !u32 {
-    // The caller popped this value, so its slot is free.
-    assert(start_count < write_stack_max);
-    var count = start_count;
-    switch (value.tag) {
-        .null_value, .dropped => try writer.writeAll("null"),
-        .boolean => try writer.writeAll(if (value.a != 0) "true" else "false"),
-        .number => {
-            var buffer: [number_text_bytes_max]u8 = undefined;
-            try writer.writeAll(formatNumber(value.number, &buffer));
-        },
-        .string => try writeString(writer, store.text(value)),
-        .binding => {
-            try writer.writeAll("{\"$binding\":");
-            try writeString(writer, store.text(value));
-            try writer.writeAll("}");
-        },
-        .array => {
-            const items = store.span(value);
-            try pushEmit(stack, &count, .{ .raw = "]" });
-            var index = items.len;
-            while (index > 0) {
-                index -= 1;
-                try pushEmit(stack, &count, .{ .value = items[index] });
-                if (index > 0) try pushEmit(stack, &count, .{ .raw = "," });
-            }
-            try writer.writeAll("[");
-        },
-        .object => try schedulePairs(store, value, writer, stack, &count, "{", "}"),
-        .action => try schedulePairs(store, value, writer, stack, &count, "{\"actions\":[", "]}"),
-        .component => try scheduleComponent(store, specs, value, writer, stack, &count),
-    }
-    assert(count <= write_stack_max);
-    return count;
-}
-
-fn schedulePairs(
-    store: *const Store,
-    value: Value,
-    writer: *std.Io.Writer,
-    stack: *[write_stack_max]Emit,
-    count: *u32,
-    open: []const u8,
-    close: []const u8,
-) !void {
-    assert(value.tag == .object or value.tag == .action);
-    const pairs = store.span(value);
-    assert(pairs.len == @as(usize, value.b) * 2);
-    const steps = value.tag == .action;
-    try pushEmit(stack, count, .{ .raw = close });
-    var pair = value.b;
-    while (pair > 0) {
-        pair -= 1;
-        if (steps) try pushEmit(stack, count, .{ .raw = "}" });
-        try pushEmit(stack, count, .{ .value = pairs[pair * 2 + 1] });
-        if (steps) try pushEmit(stack, count, .{ .raw = ",\"args\":" });
-        try pushEmit(stack, count, .{ .raw = if (steps) "" else ":" });
-        try pushEmit(stack, count, .{ .text = store.text(pairs[pair * 2]) });
-        if (steps) try pushEmit(stack, count, .{ .raw = "{\"action\":" });
-        if (pair > 0) try pushEmit(stack, count, .{ .raw = "," });
-    }
-    try writer.writeAll(open);
-}
-
-fn scheduleComponent(
-    store: *const Store,
-    specs: []const catalog.ComponentSpec,
-    value: Value,
-    writer: *std.Io.Writer,
-    stack: *[write_stack_max]Emit,
-    count: *u32,
-) !void {
-    assert(value.tag == .component);
-    assert(value.component < specs.len);
-    const spec = specs[value.component];
-    const props = store.span(value);
-    try pushEmit(stack, count, .{ .raw = "}}" });
-    var index = props.len;
-    var later = false;
-    while (index > 0) {
-        index -= 1;
-        if (isNull(props[index])) continue;
-        if (later) try pushEmit(stack, count, .{ .raw = "," });
-        try pushEmit(stack, count, .{ .value = props[index] });
-        try pushEmit(stack, count, .{ .raw = ":" });
-        try pushEmit(stack, count, .{ .text = spec.props[index].name });
-        later = true;
-    }
-    // Pushed in reverse, so each comma pops before the prop it follows.
-    try writer.writeAll("{\"type\":");
-    try writeString(writer, spec.name);
-    try writer.writeAll(",\"props\":{");
-}
-
-fn writeString(writer: *std.Io.Writer, text: []const u8) !void {
-    try writer.writeAll("\"");
-    for (text) |byte| {
-        switch (byte) {
-            '"' => try writer.writeAll("\\\""),
-            '\\' => try writer.writeAll("\\\\"),
-            0...0x1F => try writer.print("\\u{x:0>4}", .{byte}),
-            else => try writer.writeByte(byte),
-        }
-    }
-    try writer.writeAll("\"");
-}
-
 const program_mod = @import("program.zig");
 const TestProgram = program_mod.Program(test_limits.program);
 const TestText = struct {
@@ -2031,6 +1884,36 @@ const TestCol = struct {
 };
 const test_specs = catalog.specsOf(&.{ TestText, TestCol });
 const test_options: Options = .{ .specs = test_specs, .functions = &.{}, .actions = &.{} };
+
+test "JSON charges escaped bytes before writing the final delimiter" {
+    // Two copies require 391 bytes. The slot and arena budget admits exactly 390.
+    var values: [2]Value = undefined;
+    var bytes: [33]u8 = undefined;
+    var store: Store = .{ .values = &values, .bytes = &bytes };
+    const text = store.copyString(&@as([32]u8, @splat(0)));
+    const root = store.makeArray(&.{ text, text });
+    var buffer: [391]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    const result = writeJson(&store, test_specs, root, &writer);
+    try std.testing.expectError(error.JsonBytesExhausted, result);
+    try std.testing.expectEqual(390, writer.end);
+    writer = .fixed(buffer[0..193]);
+    try std.testing.expectError(error.WriteFailed, writeJson(&store, test_specs, text, &writer));
+    writer = .fixed(buffer[0..194]);
+    try writeJson(&store, test_specs, text, &writer);
+    try std.testing.expectEqual(194, writer.end);
+}
+
+test "a shallow shared DAG exhausts JSON work before expanding a million leaves" {
+    var values: [40]Value = undefined;
+    var store: Store = .{ .values = &values, .bytes = &.{} };
+    var root = null_value;
+    for (0..20) |_| root = store.makeArray(&.{ root, root });
+    var buffer: [4096]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    const result = writeJson(&store, test_specs, root, &writer);
+    try std.testing.expectError(error.JsonWorkExhausted, result);
+}
 
 fn testLimits(overrides: struct {
     step_count_max: u32 = 4096,
