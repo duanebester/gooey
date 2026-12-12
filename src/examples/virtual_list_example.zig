@@ -84,22 +84,22 @@ pub const main = App.main;
 pub fn render(cx: *Cx) void {
     const list = cx.id(.{ .name = "page" }).child(.{ .name = "chat-list" });
     cx.render(ui.box(.{ .key = .{ .name = "page" }, .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .bg,
         .padding = .all(16),
         .gap = 12,
     } }, .{
-        ui.box(.{ .style = .{ .direction = .row, .width = .{ .grow = 1 }, .gap = 8 } }, .{
+        ui.row(.{ .width = .fill, .gap = 8 }, .{
             ui.text("Virtual List Demo", .{ .size = 18, .weight = .bold, .color = .text }),
-            ui.box(.{ .style = .{ .width = .{ .grow = 1 } } }, .{}),
+            ui.box(.{ .style = .{ .width = .fill } }, .{}),
             ui.text("Variable-height items - each measured from its text", .{
                 .size = 12,
                 .color = .muted,
             }),
         }),
         ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
+            .width = .fill,
             .padding = .symmetric(12, 8),
             .background = .surface,
             .corner_radius = .all(4),
@@ -109,7 +109,7 @@ pub fn render(cx: *Cx) void {
                 .color = .muted,
             }),
         }),
-        ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+        ui.row(.{ .gap = 8 }, .{
             components.Button{ .label = "Top", .on_click = cx.on(State.top, .{ .arg = list }) },
             components.Button{
                 .label = "Bottom",
@@ -171,15 +171,14 @@ pub const MessageRow = struct {
         const is_me = isMe(message);
         const text_color: ui.ColorToken = .{ .rgba = if (is_me) Color.white else Color.black };
         switch (message.kind) {
-            .system => cx.render(ui.box(.{ .style = .{
-                .direction = .row,
-                .width = .{ .grow = 1 },
-                .height = .{ .grow = 1 },
+            .system => cx.render(ui.row(.{
+                .width = .fill,
+                .height = .fill,
                 .alignment = .center,
-            } }, .{ui.text(message.content, system_text)})),
+            }, .{ui.text(message.content, system_text)})),
             .image => cx.render(ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
-                .height = .{ .grow = 1 },
+                .width = .fill,
+                .height = .fill,
                 .background = .{ .rgba = if (is_me) sent_color else received_color },
                 .padding = .all(12),
                 .corner_radius = .all(16),
@@ -218,8 +217,8 @@ pub const MessageRow = struct {
     const system_text: ui.Text = .{ .size = 11, .color = .muted };
 
     const bubble: ui.Style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .symmetric(bubble_padding_x, bubble_padding_y),
         .corner_radius = .all(16),
         .gap = bubble_gap,

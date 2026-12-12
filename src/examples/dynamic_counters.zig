@@ -74,8 +74,8 @@ const muted: Color = .rgb(0.5, 0.5, 0.5);
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .{ .rgba = .rgb(0.95, 0.95, 0.95) },
         .padding = .all(24),
         .gap = 24,
@@ -94,14 +94,8 @@ pub fn render(cx: *Cx) void {
 const ControlPanel = struct {
     pub fn render(_: ControlPanel, cx: *Cx) void {
         const s = cx.state(State);
-        var buffer: [8]u8 = undefined;
-        assert(std.fmt.count("({d}/10)", .{s.counter_count}) <= buffer.len);
-        const count = std.fmt.bufPrint(&buffer, "({d}/10)", .{s.counter_count}) catch unreachable;
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
-            .gap = 12,
-            .alignment = .{ .cross = .center },
-        } }, .{
+        const count = cx.fmt("({d}/{d})", .{ s.counter_count, counter_count_max });
+        cx.render(ui.row(.{ .gap = 12, .alignment = .center_cross }, .{
             Button{ .label = "+ Add Counter", .on_click = cx.on(State.addCounter, .{}) },
             Button{
                 .label = "- Remove Counter",
@@ -119,7 +113,7 @@ const CounterGrid = struct {
         var cards: [counter_count_max]CounterCard = undefined;
         for (s.live(), 0..) |counter, index| cards[index] = .{ .counter = counter };
         const live: []const CounterCard = cards[0..s.counter_count];
-        cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 12 } }, live));
+        cx.render(ui.row(.{ .gap = 12 }, live));
     }
 };
 
@@ -128,12 +122,9 @@ const CounterCard = struct {
 
     pub fn render(self: CounterCard, cx: *Cx) void {
         const data = cx.get(Counter, self.counter);
-        var buffer: [12]u8 = undefined;
-        comptime assert(std.fmt.count("{d}", .{std.math.minInt(i32)}) <= buffer.len);
-        const count = std.fmt.bufPrint(&buffer, "{d}", .{data.count}) catch unreachable;
-        const key: u64 = (@as(u64, self.counter.generation) << 32) | self.counter.slot;
+        const count = cx.fmt("{d}", .{data.count});
         cx.render(ui.box(.{
-            .key = .{ .index = key },
+            .key = self.counter.key(),
             .style = .{
                 .padding = .all(16),
                 .gap = 8,
@@ -145,7 +136,7 @@ const CounterCard = struct {
         }, .{
             ui.text(data.label, .{ .size = 12, .color = .{ .rgba = muted } }),
             ui.text(count, .{ .size = 32 }),
-            ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+            ui.row(.{ .gap = 8 }, .{
                 Button{
                     .label = "-",
                     .size = .small,
@@ -166,9 +157,7 @@ const TotalDisplay = struct {
         const s = cx.state(State);
         var total: i32 = 0;
         for (s.live()) |counter| total += cx.get(Counter, counter).count;
-        var buffer: [24]u8 = undefined;
-        comptime assert(std.fmt.count("Total: {d}", .{std.math.minInt(i32)}) <= buffer.len);
-        const text = std.fmt.bufPrint(&buffer, "Total: {d}", .{total}) catch unreachable;
+        const text = cx.fmt("Total: {d}", .{total});
         cx.render(ui.box(.{ .style = .{
             .padding = .all(16),
             .background = .{ .rgba = .rgb(0.2, 0.6, 0.9) },

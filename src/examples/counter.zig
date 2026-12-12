@@ -51,13 +51,13 @@ pub const main = App.main;
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(32),
         .alignment = .center,
         .background = .bg,
     } }, .{
-        ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .width_max = column_max, .gap = 20 } }, .{
+        ui.box(.{ .style = .{ .width = .fill, .width_max = column_max, .gap = 20 } }, .{
             Header{},
             CounterCard{},
             Footer{},
@@ -68,17 +68,16 @@ pub fn render(cx: *Cx) void {
 const column_max: f32 = 560;
 
 const row: ui.Style = .{
-    .direction = .row,
-    .width = .{ .grow = 1 },
+    .width = .fill,
     .gap = 8,
     .alignment = .center_cross,
 };
-const spacer: ui.Style = .{ .width = .{ .grow = 1 } };
+const spacer: ui.Style = .{ .width = .fill };
 
 const Header = struct {
     pub fn render(_: Header, cx: *Cx) void {
         const s = cx.state(State);
-        cx.render(ui.box(.{ .style = row }, .{
+        cx.render(ui.row(row, .{
             ui.text("Counter", .{ .size = 22, .color = .text }),
             ui.box(.{ .style = spacer }, .{}),
             ui.text("Step", .{ .size = 13, .color = .subtext }),
@@ -92,19 +91,16 @@ const Header = struct {
 const CounterCard = struct {
     pub fn render(_: CounterCard, cx: *Cx) void {
         const s = cx.state(State);
-        var digits: [16]u8 = undefined;
-        comptime assert(std.fmt.count("{d}", .{std.math.minInt(i32)}) <= digits.len);
-        const count = std.fmt.bufPrint(&digits, "{d}", .{s.count}) catch unreachable;
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
-            .width = .{ .grow = 1 },
+        const count = cx.fmt("{d}", .{s.count});
+        cx.render(ui.row(.{
+            .width = .fill,
             .padding = .symmetric(28, 20),
             .gap = 12,
             .alignment = .center_cross,
             .background = .surface,
             .border = .{},
             .corner_radius = .all(cx.theme().radius_lg),
-        } }, .{
+        }, .{
             ui.text(count, .{ .size = 64, .color = if (s.count >= 0) .text else .danger }),
             ui.box(.{ .style = spacer }, .{}),
             Button{
@@ -122,7 +118,7 @@ const Footer = struct {
     pub fn render(_: Footer, cx: *Cx) void {
         const s = cx.state(State);
         assert(s.message.len < 64);
-        cx.render(ui.box(.{ .style = row }, .{
+        cx.render(ui.row(row, .{
             Button{
                 .label = "Reset",
                 .variant = .secondary,

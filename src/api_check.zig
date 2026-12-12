@@ -39,6 +39,10 @@ fn pinSurface() void {
 fn pinUi() void {
     comptime {
         _ = @TypeOf(gooey.ui.box);
+        _ = @TypeOf(gooey.ui.row);
+        _ = gooey.ui.Sizing.fill;
+        _ = @TypeOf(gooey.Cx.fmt);
+        _ = @TypeOf(gooey.Entity(struct {}).key);
         _ = @TypeOf(gooey.ui.text);
         _ = @TypeOf(gooey.ui.paint);
         _ = @TypeOf(gooey.ui.when);
@@ -323,7 +327,7 @@ fn pinExact() void {
             "PaintImage",   "PaintTexture",  "ObjectFit",   "Rect",            "ScrollAnchor",
             "ScrollTarget", "ScrollOffset",  "ScrollChild", "ScrollAlignment", "Grid",
             "Track",        "Cell",          "Fill",        "rich",            "Span",
-            "richLabel",    "Link",
+            "richLabel",    "Link",          "row",
         });
         expectDecls(gooey.Cx, "gooey.Cx", &.{
             "ScrollPosition", "state",           "titleBarInset",      "fontMetrics", "theme",
@@ -331,7 +335,7 @@ fn pinExact() void {
             "bounds",         "scroll",          "drag",               "on",          "retain",
             "get",            "release",         "render",             "measureText", "TextSize",
             "measureRich",    "pointerPosition", "focusVisibleWithin", "safeArea",    "id",
-            "beginBox",       "endBox",
+            "beginBox",       "endBox",          "fmt",
         });
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",

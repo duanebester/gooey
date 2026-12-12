@@ -259,13 +259,14 @@ their measurements are in `src/core/limits.zig`.
 
 ### Render with `Cx` and `ui`
 
-A render function takes `*gooey.Cx` and emits elements with `cx.render`. There are four
-element constructors:
+A render function takes `*gooey.Cx` and emits elements with `cx.render`:
 
 - `ui.box(box, children)`: a container. `ui.Box` holds per-element fields (`key`, `style`,
   `layer`, `focusable`, `tab_stop`, `key_context`, `on_click`, `on_click_outside`,
   `on_context_menu`, `on_key`, `on_pointer_drag`, `draggable`, `drop_target`, `actions`,
   `a11y`).
+- `ui.row(style, children)`: a box that sets the style's direction to `.row`. Use `ui.box`
+  for a column (the default) or when you need a key, handlers or accessibility options.
 - `ui.text(content, text)`: a text of any length. `ui.Text` has `size`, `color`, `weight`,
   `italic`, `family`, `wrap`, `line_height`, and `alignment`. Layout shapes a long text in
   runs split at spaces and line breaks, so it wraps and draws as one run would; its bytes
@@ -274,6 +275,11 @@ element constructors:
 - `ui.paint(Data, &data, paint_fn, style)`: a leaf drawn with a `Painter`.
 - `ui.when(condition, render_fn)`: renders `render_fn` only when `condition` holds.
 
+Use `ui.text(cx.fmt("{d} left", .{s.remaining()}), .{})` for a dynamic label. `cx.fmt` writes
+into `limits.build.text_bytes_frame_max` without allocating. Each result stays valid for the
+current build, even across later calls. Never store it in app state. Plain `ui.text` reuses the
+bytes directly. Rich spans and explicit accessibility labels copy them into their own ranges.
+
 Children are elements, components, tuples, optionals, and arrays or slices of components. A
 component is any struct with `pub fn render(self, cx: *Cx) void`. From `todo.zig`:
 
@@ -281,19 +287,14 @@ component is any struct with `pub fn render(self, cx: *Cx) void`. From `todo.zig
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
-        .padding = .all(24),
+        .width = .fill,
+        .height = .fill,
+        .padding = cx.safeArea().plus(.all(24)),
         .gap = 16,
         .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
     } }, .{
         ui.text("Todos", .{ .size = 28, .color = .{ .rgba = .rgb(0.1, 0.1, 0.15) } }),
-        ui.box(.{ .style = .{
-            .direction = .row,
-            .width = .{ .grow = 1 },
-            .gap = 8,
-            .alignment = .center_cross,
-        } }, .{
+        ui.row(.{ .width = .fill, .gap = 8, .alignment = .center_cross }, .{
             TextInput{
                 .key = "new-todo",
                 .placeholder = "What needs doing?",
@@ -319,7 +320,7 @@ per-element data, so a style can be a shared constant:
 ```zig
 const row_style: ui.Style = .{
     .direction = .row,
-    .width = .{ .grow = 1 },
+    .width = .fill,
     .gap = 12,
     .alignment = .center_cross,
     .padding = .all(10),
@@ -328,15 +329,16 @@ const row_style: ui.Style = .{
 };
 
 const TodoRow = struct {
-    index: u32,
+    todo: *const Todo,
 
     pub fn render(self: TodoRow, cx: *Cx) void {
-        const todo = &cx.state(State).todos[self.index];
+        const todo = self.todo;
         const color = if (todo.done) ui.Color.rgb(0.6, 0.6, 0.6) else ui.Color.rgb(0.1, 0.1, 0.1);
-        cx.render(ui.box(.{ .key = .{ .index = self.index }, .style = row_style }, .{
+        cx.render(ui.box(.{ .key = .{ .index = todo.id }, .style = row_style }, .{
             Checkbox{
                 .checked = todo.done,
-                .on_click = cx.on(State.toggle, .{ .arg = self.index }),
+                .on_click = cx.on(State.toggle, .{ .arg = todo.id }),
+                .accessible_name = todo.text(),
             },
             ui.text(todo.text(), .{ .size = 16, .color = .{ .rgba = color } }),
             spacer,
@@ -344,17 +346,18 @@ const TodoRow = struct {
                 .label = "Delete",
                 .variant = .danger,
                 .size = .small,
-                .on_click = cx.on(State.remove, .{ .arg = self.index }),
+                .on_click = cx.on(State.remove, .{ .arg = todo.id }),
             },
         }));
     }
 };
 ```
 
-Sizes are `.fit` (the default), `.{ .grow = weight }`, `.{ .fixed = px }`, or
-`.{ .percent = fraction }`. Colors are theme tokens (`.surface`, `.primary`, `.text`,
-`.muted`, ...) or literals (`.{ .rgba = Color.rgb(...) }`). A box with `.scroll = .{}`
-scrolls; give it a `key` so its offset is kept. What a scroll or clip box hides draws
+Sizes are `.fit` (the default), `.fill` (shorthand for `.{ .grow = 1 }`), `.{ .grow = weight }`,
+`.{ .fixed = px }`, or `.{ .percent = fraction }`. Colors are theme tokens (`.surface`,
+`.primary`, `.text`, `.muted`, ...) or literals (`.{ .rgba = Color.rgb(...) }`).
+
+A box with `.scroll = .{}` scrolls. Give it a `key` to keep its offset. Hidden content draws
 nothing: its paint records and glyphs follow the viewport, not the content, so a long
 transcript needs no larger paint or glyph budget. Hidden rows keep their hit records and
 accessibility nodes, so Tab, focus and the screen reader still reach them.
@@ -868,8 +871,9 @@ Read an entity with `cx.get` and bind a handler to it with `.entity`:
 ```
 
 `effects.create` claims the slot at once. `remove` frees it after the current drain, and a
-stale handle panics in every build mode. Key an entity's boxes by its `slot` and
-`generation` so a reused slot starts fresh.
+stale handle panics in every build mode. Use `.key = self.counter.key()` for a row of
+`Entity(Counter)` siblings. The key includes the generation so a reused slot starts fresh.
+Keep different entity types under separate parents because their slot numbers can overlap.
 
 ### Retained state and text engines
 

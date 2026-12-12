@@ -26,7 +26,14 @@ pub const TextSelection = @import("../accessibility/element.zig").TextSelection;
 
 pub const Direction = enum { row, column };
 
-pub const Sizing = union(enum) { fit, grow: f32, fixed: f32, percent: f32 };
+pub const Sizing = union(enum) {
+    fit,
+    grow: f32,
+    fixed: f32,
+    percent: f32,
+
+    pub const fill: Sizing = .{ .grow = 1 };
+};
 
 pub const Edges = struct {
     top: f32 = 0,
@@ -377,6 +384,13 @@ pub const ElementKind = enum { box, text, paint, when };
 
 pub fn box(options: Box, children: anytype) Box.Element(@TypeOf(children)) {
     return .{ .box = options, .children = children };
+}
+
+/// A style-only box. Copy the caller's style so a shared style keeps its own direction.
+pub fn row(style: Style, children: anytype) Box.Element(@TypeOf(children)) {
+    var options: Box = .{ .style = style };
+    options.style.direction = .row;
+    return box(options, children);
 }
 
 pub fn text(content: []const u8, style: Text) Text.Element {

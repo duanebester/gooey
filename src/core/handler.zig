@@ -61,6 +61,11 @@ pub fn Entity(comptime T: type) type {
         generation: u32,
 
         pub const State = T;
+
+        /// Scope siblings to one entity type. A recycled slot starts with fresh UI state.
+        pub fn key(self: @This()) id_mod.Key {
+            return .{ .index = (@as(u64, self.generation) << 32) | self.slot };
+        }
     };
 }
 

@@ -591,6 +591,19 @@ pub const Frame = struct {
         self.a11y_count += 1;
     }
 
+    /// Plain labels can refer directly to cx.fmt output. Rich spans still need copyText
+    /// because layout requires the concatenation to be contiguous and in span order.
+    pub fn plainText(self: *Frame, bytes: []const u8) TextRange {
+        assert(self.text_len <= self.text_bytes.len);
+        if (bytes.len == 0) return .empty;
+        const offset = @intFromPtr(bytes.ptr) -% @intFromPtr(self.text_bytes.ptr);
+        if (offset < self.text_len) {
+            assert(bytes.len <= self.text_len - offset);
+            return .{ .offset = @intCast(offset), .len = @intCast(bytes.len) };
+        }
+        return self.copyText(bytes);
+    }
+
     pub fn copyText(self: *Frame, bytes: []const u8) TextRange {
         assert(self.text_len <= self.text_bytes.len);
         if (bytes.len == 0) return .empty;

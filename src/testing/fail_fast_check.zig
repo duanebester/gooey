@@ -21,6 +21,7 @@ const Mode = enum {
     @"core-a11y-elements",
     @"core-a11y-announcement-bytes",
     @"core-opacity-range",
+    @"core-fmt-full",
     @"core-grow-weight",
     @"core-wrap-column",
     @"core-aspect-ratio",
@@ -102,6 +103,7 @@ fn runMode(init: std.process.Init, mode: Mode) void {
         .@"core-a11y-elements" => coreTick(init.gpa, init.io, CoreApp.manyAccessible),
         .@"core-a11y-announcement-bytes" => coreAnnounce(init.gpa, init.io),
         .@"core-opacity-range" => coreTick(init.gpa, init.io, CoreApp.opacityRange),
+        .@"core-fmt-full" => coreTick(init.gpa, init.io, CoreApp.fmt_full),
         .@"core-grow-weight" => coreTick(init.gpa, init.io, CoreApp.growWeight),
         .@"core-wrap-column" => coreTick(init.gpa, init.io, CoreApp.wrapColumn),
         .@"core-aspect-ratio" => coreTick(init.gpa, init.io, CoreApp.aspectRatio),
@@ -408,6 +410,15 @@ const CoreApp = struct {
             .on_pointer_drag = cx.on(CoreState.dragged, .{}),
             .style = .{ .source = @src() },
         }, .{}));
+    }
+
+    fn fmt_full(cx: *gooey.Cx) void {
+        const capacity = gooey.ResourceLimits.nano.build.text_bytes_frame_max;
+        const bytes: [capacity]u8 = @splat('x');
+        const exact = cx.fmt("{s}", .{&bytes});
+        std.debug.assert(std.mem.eql(u8, &bytes, exact));
+        std.debug.assert(cx.fmt("", .{}).len == 0);
+        _ = cx.fmt("!", .{});
     }
 
     fn growWeight(cx: *gooey.Cx) void {
