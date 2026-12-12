@@ -20,6 +20,7 @@ const file_dialog_model = @import("vopr_file_dialog_model.zig");
 const jobs_model = @import("vopr_jobs_model.zig");
 const runtime_tree_model = @import("vopr_runtime_tree_model.zig");
 const openui_stream_model = @import("vopr_openui_stream_model.zig");
+const counters_model = @import("vopr_dynamic_counters_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
 const trace_mod = @import("goldens/trace.zig");
@@ -91,6 +92,8 @@ fn WorkloadApp(comptime workload: Workload) type {
         .jobs, .jobs_main_thread => jobs_model.App,
         .runtime_tree => runtime_tree_model.App,
         .openui_stream => openui_stream_model.App,
+        .dynamic_counters => counters_model.App,
+        .retained_counters => counters_model.RetainedApp,
     };
 }
 
@@ -109,6 +112,8 @@ fn WorkloadModel(comptime workload: Workload) type {
         .jobs_main_thread => jobs_model.JobsModel(.main_thread),
         .runtime_tree => runtime_tree_model.RuntimeTreeModel,
         .openui_stream => openui_stream_model.OpenUIStreamModel,
+        .dynamic_counters => counters_model.DynamicCountersModel,
+        .retained_counters => counters_model.RetainedCountersModel,
     };
 }
 
@@ -116,7 +121,7 @@ pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
-            "runtime_tree|openui_stream] " ++
+            "runtime_tree|openui_stream|dynamic_counters|retained_counters] " ++
             "[seed] [--verbose]\n", .{});
         return error.InvalidArguments;
     };
@@ -1982,6 +1987,19 @@ test "fuzz: runtime_tree vopr" {
 
 test "fuzz: openui_stream vopr" {
     try fuzzCorpus(.openui_stream);
+}
+
+test "fuzz: dynamic_counters vopr" {
+    try fuzzCorpus(.dynamic_counters);
+}
+
+test "fuzz: retained_counters vopr" {
+    try fuzzCorpus(.retained_counters);
+}
+
+// Runs the counters model's own tests with the VOPR's.
+test {
+    _ = counters_model;
 }
 
 // Goal: quiescence finishes the run's last input and the stable rebuild's flip. Method:

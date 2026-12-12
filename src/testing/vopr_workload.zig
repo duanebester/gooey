@@ -15,4 +15,6 @@ pub const Workload = enum {
     jobs_main_thread,
     runtime_tree,
     openui_stream,
+    dynamic_counters,
+    retained_counters,
 };
