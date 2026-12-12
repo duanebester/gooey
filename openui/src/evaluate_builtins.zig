@@ -290,7 +290,7 @@ test "reverse order at capacity needs only half a comparison per element per pas
     try std.testing.expectEqual(0, store.comparison_work_left);
     try std.testing.expectEqual(256, result.b);
     for (store.span(result), 1..) |item, index| {
-        try std.testing.expectEqual(@as(f64, @floatFromInt(index)), item.number);
+        try std.testing.expectEqual(@as(f64, @floatFromInt(index)), item.number());
     }
 }
 

@@ -15,14 +15,12 @@
 //! `Result.limit`, the same degrade-and-report policy the renderer uses.
 //!
 //! Performance sketch, for this package's test budget:
-//! - Memory: 4,096 values × 24 B = 96 KiB, 16 KiB of string bytes, 1,024 work items × 8 B,
-//!   1,024 operand values × 24 B, and 24 B memo per statement: about 150 KiB, resident
-//!   once, allocated before the first frame. Used ranges are zeroed on reset (rule 21).
+//! - Memory: 4,096 values × 12 B = 48 KiB, 16 KiB of string bytes, 1,024 work items,
+//!   12 KiB of operands, and 3 KiB of memoized values, all reserved at initialization.
 //! - CPU: 16,384 tasks per run. Comparisons, key searches (including duplicate keys),
 //!   and aggregate scans share 64 units per configured step, one per probe plus input
 //!   string bytes. A 256-element sort uses at most 2,048 comparisons and 2 KiB scratch.
-//! - Frequency: one run per rebuild. Callers rebuild only when new text arrives (the
-//!   demo and the VOPR app compare the revealed length), never on frames in between.
+//! - Frequency: one run when source or state changes, none on clean frames.
 const std = @import("std");
 const builtins = @import("evaluate_builtins.zig");
 const test_limits = @import("test_limits.zig").limits;
@@ -67,7 +65,7 @@ pub const Tag = enum(u8) {
     /// a dropped component, an inline `Query`, or an unknown function (section 8.4).
     dropped,
     boolean, // a: 0 or 1
-    number, // number
+    number, // a and b: the two words of a finite f64
     string, // a: first byte, b: length
     array, // a: first value, b: count
     object, // a: first value, b: pair count; pairs are a key string, then a value
@@ -81,12 +79,20 @@ pub const Value = struct {
     component: u16 = 0,
     a: u32 = 0,
     b: u32 = 0,
-    number: f64 = 0,
+
+    /// A number never has a span. Reuse both words without requiring f64 alignment
+    /// or exposing the platform's word order outside the constructor and accessor.
+    pub fn number(self: Value) f64 {
+        assert(self.tag == .number);
+        const result: f64 = @bitCast([2]u32{ self.a, self.b });
+        assert(std.math.isFinite(result));
+        return result;
+    }
 };
 
 comptime {
     // The pools are sized in values; a larger value silently grows every budget.
-    assert(@sizeOf(Value) == 24);
+    assert(@sizeOf(Value) == 12);
 }
 
 pub const null_value: Value = .{ .tag = .null_value };
@@ -110,7 +116,15 @@ fn booleanValue(truth: bool) Value {
 pub fn numberValue(number: f64) Value {
     assert(!std.math.isNan(number));
     assert(!std.math.isInf(number));
-    return .{ .tag = .number, .number = number };
+    const words: [2]u32 = @bitCast(number);
+    return .{ .tag = .number, .a = words[0], .b = words[1] };
+}
+
+test "numeric values preserve both words including signed zero" {
+    for ([_]f64{ -0.0, -1.23456789, std.math.floatTrueMin(f64), std.math.floatMax(f64) }) |n| {
+        const bits: u64 = @bitCast(n);
+        try std.testing.expectEqual(bits, @as(u64, @bitCast(numberValue(n).number())));
+    }
 }
 
 /// The value pool and string arena. Custom functions receive it to read arguments and
@@ -1374,7 +1388,7 @@ pub fn truthy(value: Value) bool {
     return switch (value.tag) {
         .null_value, .dropped => false,
         .boolean => value.a != 0,
-        .number => value.number != 0 and !std.math.isNan(value.number),
+        .number => value.number() != 0,
         .string => value.b > 0,
         else => true,
     };
@@ -1386,7 +1400,7 @@ pub fn toNumber(store: *const Store, value: Value) f64 {
     const number: f64 = switch (value.tag) {
         .null_value, .dropped => 0,
         .boolean => @floatFromInt(value.a),
-        .number => value.number,
+        .number => value.number(),
         .string => parseNumber(store.text(value)) orelse 0,
         else => 0,
     };
@@ -1457,7 +1471,7 @@ fn toText(store: *Store, value: Value) Value {
         .string => return value,
         .null_value, .dropped => "",
         .boolean => if (value.a != 0) "true" else "false",
-        .number => formatNumber(value.number, &buffer),
+        .number => formatNumber(value.number(), &buffer),
         else => "",
     };
     assert(text.len <= buffer.len);
@@ -1615,9 +1629,10 @@ pub fn indexValue(store: *Store, object: Value, key: Value) Value {
     switch (object.tag) {
         .array => {
             if (key.tag != .number) return null_value;
-            if (key.number < 0 or key.number != @floor(key.number)) return null_value;
-            if (key.number >= @as(f64, @floatFromInt(object.b))) return null_value;
-            const position: u32 = @intFromFloat(key.number);
+            const index = key.number();
+            if (index < 0 or index != @floor(index)) return null_value;
+            if (index >= @as(f64, @floatFromInt(object.b))) return null_value;
+            const position: u32 = @intFromFloat(index);
             assert(position < object.b);
             return store.values[object.a + position];
         },

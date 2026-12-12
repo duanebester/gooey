@@ -91,7 +91,7 @@ fn writeValue(
         .boolean => try writer.writeAll(if (value.a != 0) "true" else "false"),
         .number => {
             var buffer: [evaluate.number_text_bytes_max]u8 = undefined;
-            try writer.writeAll(evaluate.formatNumber(value.number, &buffer));
+            try writer.writeAll(evaluate.formatNumber(value.number(), &buffer));
         },
         .string => try writeString(writer, store.text(value)),
         .binding => {

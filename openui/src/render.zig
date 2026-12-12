@@ -20,7 +20,7 @@
 //!
 //! Each visit emits at most three elements. A button spends two elements, one key, one
 //! handler and two label copies. Check the whole component before emitting any of it.
-//! The reply owns the walk stack (at most 2048 × 32 bytes), off the WASM call stack.
+//! The reply owns the walk stack (at most 2048 × 16 bytes), off the WASM call stack.
 const std = @import("std");
 const test_limits = @import("test_limits.zig").limits;
 const gooey = @import("gooey");
@@ -383,7 +383,7 @@ fn Walker(comptime limits: Limits) type {
             assert(label.len <= limits.text_bytes_max);
             if (props[1].tag != .number) return;
             var number_text: [evaluate.number_text_bytes_max]u8 = undefined;
-            const value = evaluate.formatNumber(props[1].number, &number_text);
+            const value = evaluate.formatNumber(props[1].number(), &number_text);
             assert(value.len <= number_text.len);
             if (!self.box_fits()) return;
             if (!self.claim(.{ .elements = 3, .bytes = label.len + value.len })) return;
