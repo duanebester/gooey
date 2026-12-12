@@ -18,14 +18,13 @@
 //! - Memory: 4,096 values × 24 B = 96 KiB, 16 KiB of string bytes, 1,024 work items × 8 B,
 //!   1,024 operand values × 24 B, and 24 B memo per statement: about 150 KiB, resident
 //!   once, allocated before the first frame. Used ranges are zeroed on reset (rule 21).
-//! - CPU: at most `step_count_max` (16,384) tasks per run, each O(1) except building a
-//!   container, which copies its elements once (bounded by the value pool), an object's
-//!   duplicate-key check, O(pairs²), and `@Sort`, an insertion sort capped at
-//!   `sort_count_max` (256) elements, 32,640 comparisons at worst.
+//! - CPU: 16,384 tasks per run. Comparisons, key searches (including duplicate keys),
+//!   and aggregate scans share 64 units per configured step, one per probe plus input
+//!   string bytes. A 256-element sort uses at most 2,048 comparisons and 2 KiB scratch.
 //! - Frequency: one run per rebuild. Callers rebuild only when new text arrives (the
 //!   demo and the VOPR app compare the revealed length), never on frames in between.
-//!   Memoization keeps a run linear in the program's node count plus its references.
 const std = @import("std");
+const builtins = @import("evaluate_builtins.zig");
 const test_limits = @import("test_limits.zig").limits;
 const catalog = @import("catalog.zig");
 const expression = @import("expression.zig");
@@ -108,7 +107,7 @@ fn booleanValue(truth: bool) Value {
 }
 
 /// Every number a value holds is finite: JSON has no NaN or infinity (section 3.1).
-fn numberValue(number: f64) Value {
+pub fn numberValue(number: f64) Value {
     assert(!std.math.isNan(number));
     assert(!std.math.isInf(number));
     return .{ .tag = .number, .number = number };
@@ -124,6 +123,27 @@ pub const Store = struct {
     limit: ?Limit = null,
     /// The first limit that degraded a value without stopping the run.
     degraded: ?Limit = null,
+    /// Standalone stores have no task loop. Evaluator.reset installs the run budget.
+    comparison_work_left: u64 = std.math.maxInt(u64),
+
+    pub fn charge_comparison(self: *Store, left: Value, right: Value) bool {
+        const a: u64 = if (left.tag == .string) left.b else 0;
+        const b: u64 = if (right.tag == .string) right.b else 0;
+        assert(a <= self.byte_count);
+        assert(b <= self.byte_count);
+        return self.charge_probe(a + b);
+    }
+
+    fn charge_probe(self: *Store, bytes: u64) bool {
+        // One unit even for empty strings or numeric keys. Check before scanning.
+        if (bytes >= self.comparison_work_left) {
+            _ = self.fail(.steps);
+            return false;
+        }
+        assert(self.comparison_work_left >= bytes + 1);
+        self.comparison_work_left -= bytes + 1;
+        return true;
+    }
 
     pub fn text(self: *const Store, value: Value) []const u8 {
         assert(value.tag == .string or value.tag == .binding);
@@ -327,6 +347,7 @@ pub const Result = struct {
     /// A limit that degraded one value, such as an oversized `@Sort`, while the root
     /// still rendered.
     degraded: ?Limit,
+    /// Task count. The `.steps` limit also covers the separate comparison allowance.
     steps: u32,
 };
 
@@ -359,43 +380,6 @@ const Mark = enum(u8) { unvisited, active, done };
 /// Built-in actions evaluate to steps (section 6).
 const builtin_actions = [_][]const u8{ "Set", "Reset", "Run", "ToAssistant", "OpenUrl" };
 
-const Builtin = enum(u8) {
-    count,
-    first,
-    last,
-    sum,
-    avg,
-    min,
-    max,
-    filter,
-    sort,
-    round,
-    abs,
-    floor,
-    ceil,
-};
-
-/// Built-in functions (section 3.4). `@Each` (section 3.5) is not here: its template is
-/// evaluated once per element, so the evaluator runs it as its own steps.
-const builtin_functions = [_]struct { name: []const u8, builtin: Builtin }{
-    .{ .name = "Count", .builtin = .count }, .{ .name = "First", .builtin = .first },
-    .{ .name = "Last", .builtin = .last },   .{ .name = "Sum", .builtin = .sum },
-    .{ .name = "Avg", .builtin = .avg },     .{ .name = "Min", .builtin = .min },
-    .{ .name = "Max", .builtin = .max },     .{ .name = "Filter", .builtin = .filter },
-    .{ .name = "Sort", .builtin = .sort },   .{ .name = "Round", .builtin = .round },
-    .{ .name = "Abs", .builtin = .abs },     .{ .name = "Floor", .builtin = .floor },
-    .{ .name = "Ceil", .builtin = .ceil },
-};
-
-fn findBuiltin(name: []const u8) ?Builtin {
-    assert(name.len > 0);
-    assert(builtin_functions.len > 0);
-    for (builtin_functions) |entry| {
-        if (std.mem.eql(u8, entry.name, name)) return entry.builtin;
-    }
-    return null;
-}
-
 fn isAction(name: []const u8, actions: []const catalog.FunctionSignature) bool {
     assert(name.len > 0);
     assert(actions.len <= std.math.maxInt(u16));
@@ -419,6 +403,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
     return struct {
         values: [limits.value_count_max]Value,
         bytes: [limits.string_bytes_max]u8,
+        sort_indices: [2][limits.sort_count_max]u32,
         work: [limits.work_count_max]Task,
         stack: [limits.stack_count_max]Value,
         memo: [statement_max]Value,
@@ -510,6 +495,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
             assert(self.work_count == 0);
             assert(self.stack_count == 0);
             self.store.reset();
+            self.store.comparison_work_left = @as(u64, limits.step_count_max) * 64;
             self.program = program;
             self.options = options;
             self.step_count = 0;
@@ -727,7 +713,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
         }
 
         /// Runs the walk from one task to its single value. The loop bound is the run's
-        /// step budget; every task does O(1) work besides building one container.
+        /// step budget. Built-ins also charge work inside their loops.
         fn evaluate(self: *Self, first: Task) Value {
             assert(self.work_count == 0);
             assert(self.stack_count == 0);
@@ -1005,7 +991,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
                 return self.pushChildren(args, .action_arg);
             }
             if (std.mem.eql(u8, head, "Each")) return self.enterEach(index, args);
-            const known = findBuiltin(head) != null or
+            const known = builtins.find(head) != null or
                 findFunction(head, self.options.functions) != null;
             if (!known) return self.pushValue(dropped);
             self.enterThen(.function, index, args);
@@ -1235,6 +1221,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
                 const key = self.objectKey(children[pair * 2]) orelse continue;
                 if (key.tag != .string) return self.pushValue(dropped);
                 const slot = findKey(&self.store, start, used, self.store.text(key));
+                if (self.store.limit != null) return self.pushValue(dropped);
                 const target = slot orelse used;
                 self.store.values[start + target * 2] = key;
                 self.store.values[start + target * 2 + 1] = value;
@@ -1369,8 +1356,10 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
             const head = program.tokenText(node.c);
             assert(head.len > 0);
             const args = self.popMany(program.pool.children(node).len);
-            const result = if (findBuiltin(head)) |builtin|
-                callBuiltin(&self.store, builtin, args, limits.sort_count_max)
+            const result = if (builtins.find(head)) |builtin|
+                builtins.call(&self.store, builtin, args, &.{
+                    &self.sort_indices[0], &self.sort_indices[1],
+                })
             else
                 callCustom(&self.store, findFunction(head, self.options.functions).?, args);
             self.pushValue(result);
@@ -1407,7 +1396,7 @@ pub fn toNumber(store: *const Store, value: Value) f64 {
     return result;
 }
 
-fn finite(number: f64) f64 {
+pub fn finite(number: f64) f64 {
     if (std.math.isNan(number)) return 0;
     if (std.math.isInf(number)) return 0;
     assert(!std.math.isNan(number));
@@ -1419,7 +1408,7 @@ fn finite(number: f64) f64 {
 /// and an optional exponent, after trimming whitespace; empty text is 0. Zig's
 /// `parseFloat` also takes `1_0`, `inf`, `nan`, and hex floats, which JS rejects, so the
 /// grammar is checked first. `Infinity` and hex integers are not numbers here.
-fn parseNumber(text: []const u8) ?f64 {
+pub fn parseNumber(text: []const u8) ?f64 {
     const trimmed = std.mem.trim(u8, text, " \t\n\r");
     assert(trimmed.len <= text.len);
     if (trimmed.len == 0) return 0;
@@ -1513,7 +1502,7 @@ fn concat(store: *Store, left: Value, right: Value) Value {
 }
 
 /// Loose equality (section 3.2): null equals only null; mixed kinds compare as numbers.
-fn looseEqual(store: *const Store, left: Value, right: Value) bool {
+pub fn looseEqual(store: *const Store, left: Value, right: Value) bool {
     if (isNull(left) or isNull(right)) return isNull(left) and isNull(right);
     assert(!isNull(left));
     assert(!isNull(right));
@@ -1526,7 +1515,7 @@ fn looseEqual(store: *const Store, left: Value, right: Value) bool {
     return left.tag == right.tag and left.a == right.a and left.b == right.b;
 }
 
-fn compare(store: *const Store, left: Value, right: Value) std.math.Order {
+pub fn compare(store: *const Store, left: Value, right: Value) std.math.Order {
     if (left.tag == .string and right.tag == .string) {
         return std.mem.order(u8, store.text(left), store.text(right));
     }
@@ -1541,6 +1530,7 @@ fn compare(store: *const Store, left: Value, right: Value) std.math.Order {
 pub fn binary(store: *Store, op: expression.Op, left: Value, right: Value) Value {
     assert(op != .and_and and op != .or_or);
     assert(op != .not and op != .negate);
+    if (!store.charge_comparison(left, right)) return dropped;
     const x = toNumber(store, left);
     const y = toNumber(store, right);
     return switch (op) {
@@ -1563,17 +1553,19 @@ pub fn binary(store: *Store, op: expression.Op, left: Value, right: Value) Value
 }
 
 /// The pair slot holding `key` among the first `used` pairs at `start`.
-fn findKey(store: *const Store, start: u32, used: u32, key: []const u8) ?u32 {
+fn findKey(store: *Store, start: u32, used: u32, key: []const u8) ?u32 {
     assert(start <= store.value_count);
     assert(used * 2 <= store.value_count - start);
     var pair: u32 = 0;
     while (pair < used) : (pair += 1) {
-        if (std.mem.eql(u8, store.text(store.values[start + pair * 2]), key)) return pair;
+        const candidate = store.text(store.values[start + pair * 2]);
+        if (!store.charge_probe(@min(candidate.len, key.len))) return null;
+        if (std.mem.eql(u8, candidate, key)) return pair;
     }
     return null;
 }
 
-fn field(store: *const Store, object: Value, key: []const u8) Value {
+fn field(store: *Store, object: Value, key: []const u8) Value {
     assert(object.tag == .object);
     const slot = findKey(store, object.a, object.b, key) orelse return null_value;
     assert(slot < object.b);
@@ -1604,6 +1596,7 @@ pub fn member(store: *Store, object: Value, name: []const u8) Value {
             .array => elementAt(store, element, std.fmt.parseInt(u32, name, 10) catch null),
             else => null_value,
         };
+        if (store.limit != null) return dropped;
     }
     return .{ .tag = .array, .a = start, .b = object.b };
 }
@@ -1674,201 +1667,6 @@ fn callCustom(store: *Store, function: Function, args: []const Value) Value {
     }
     assert(function.signature.name.len > 0);
     return function.call(store, args[0..@min(args.len, params.len)]);
-}
-
-fn argAt(args: []const Value, index: usize) Value {
-    assert(index < 8);
-    return if (index < args.len) args[index] else null_value;
-}
-
-fn callBuiltin(store: *Store, builtin: Builtin, args: []const Value, sort_max: u32) Value {
-    assert(sort_max <= store.values.len);
-    assert(store.value_count <= store.values.len);
-    const first = argAt(args, 0);
-    return switch (builtin) {
-        .count => numberValue(if (first.tag == .array) @floatFromInt(first.b) else 0),
-        .first => if (first.tag == .array and first.b > 0) store.values[first.a] else null_value,
-        .last => if (first.tag == .array and first.b > 0)
-            store.values[first.a + first.b - 1]
-        else
-            null_value,
-        .sum, .avg, .min, .max => aggregate(store, builtin, first),
-        .round => numberValue(finite(@round(toNumber(store, first)))),
-        .abs => numberValue(@abs(toNumber(store, first))),
-        .floor => numberValue(finite(@floor(toNumber(store, first)))),
-        .ceil => numberValue(finite(@ceil(toNumber(store, first)))),
-        .filter => filter(store, first, argAt(args, 1), argAt(args, 2), argAt(args, 3)),
-        .sort => sort(store, first, argAt(args, 1), argAt(args, 2), sort_max),
-    };
-}
-
-fn aggregate(store: *const Store, builtin: Builtin, list: Value) Value {
-    assert(builtin == .sum or builtin == .avg or builtin == .min or builtin == .max);
-    if (list.tag != .array) return null_value;
-    if (list.b == 0) return if (builtin == .sum) numberValue(0) else null_value;
-    var total: f64 = 0;
-    var low = std.math.inf(f64);
-    var high = -std.math.inf(f64);
-    for (store.span(list)) |element| {
-        const number = toNumber(store, element);
-        total += number;
-        low = @min(low, number);
-        high = @max(high, number);
-    }
-    assert(low <= high);
-    const count: f64 = @floatFromInt(list.b);
-    return numberValue(finite(switch (builtin) {
-        .sum => total,
-        .avg => total / count,
-        .min => low,
-        .max => high,
-        else => unreachable,
-    }));
-}
-
-/// The element's sort or filter key: the element itself, or its field.
-fn keyOf(store: *const Store, element: Value, name: Value) Value {
-    if (name.tag != .string or name.b == 0) return element;
-    if (element.tag != .object) return null_value;
-    return field(store, element, store.text(name));
-}
-
-fn filter(store: *Store, list: Value, name: Value, op: Value, wanted: Value) Value {
-    if (list.tag != .array) return null_value;
-    const operator = if (op.tag == .string) store.text(op) else "==";
-    const start = store.reserveValues(list.b) orelse return dropped;
-    assert(list.a + list.b <= start);
-    var used: u32 = 0;
-    for (0..list.b) |offset| {
-        const element = store.values[list.a + offset];
-        const key = keyOf(store, element, name);
-        const keep = if (std.mem.eql(u8, operator, "!="))
-            !looseEqual(store, key, wanted)
-        else if (std.mem.eql(u8, operator, ">"))
-            compare(store, key, wanted) == .gt
-        else if (std.mem.eql(u8, operator, "<"))
-            compare(store, key, wanted) == .lt
-        else if (std.mem.eql(u8, operator, ">="))
-            compare(store, key, wanted) != .lt
-        else if (std.mem.eql(u8, operator, "<="))
-            compare(store, key, wanted) != .gt
-        else
-            looseEqual(store, key, wanted);
-        if (!keep) continue;
-        store.values[start + used] = element;
-        used += 1;
-    }
-    assert(used <= list.b);
-    store.shrinkValues(start, used);
-    return .{ .tag = .array, .a = start, .b = used };
-}
-
-/// Stable insertion sort on a copy, capped at `sort_max` elements (section 3.4).
-fn sort(store: *Store, list: Value, name: Value, direction: Value, sort_max: u32) Value {
-    if (list.tag != .array) return list;
-    // Too long to sort within budget: this call is null and the limit is noted, but the
-    // run goes on, so one oversized list cannot blank the whole UI.
-    if (list.b > sort_max) return store.notice(.sort);
-    assert(list.b <= sort_max);
-    const descending = direction.tag == .string and std.mem.eql(u8, store.text(direction), "desc");
-    const start = store.reserveValues(list.b) orelse return dropped;
-    assert(list.a + list.b <= start);
-    const items = store.values[start..][0..list.b];
-    @memcpy(items, store.values[list.a..][0..list.b]);
-    var index: u32 = 1;
-    while (index < items.len) : (index += 1) {
-        const item = items[index];
-        var hole = index;
-        while (hole > 0) : (hole -= 1) {
-            const before = keyOf(store, items[hole - 1], name);
-            var order = sortOrder(store, before, keyOf(store, item, name));
-            if (descending) order = order.invert();
-            if (order != .gt) break;
-            items[hole] = items[hole - 1];
-        }
-        items[hole] = item;
-    }
-    assert(store.value_count >= start + list.b);
-    return .{ .tag = .array, .a = start, .b = list.b };
-}
-
-/// Numbers and numeric strings compare as numbers; other text by locale collation;
-/// null sorts as "".
-fn sortOrder(store: *const Store, left: Value, right: Value) std.math.Order {
-    const a = if (isNull(left)) "" else if (left.tag == .string) store.text(left) else null;
-    const b = if (isNull(right)) "" else if (right.tag == .string) store.text(right) else null;
-    if (a == null or b == null) {
-        return std.math.order(toNumber(store, left), toNumber(store, right));
-    }
-    const x = parseNumber(a.?);
-    const y = parseNumber(b.?);
-    if (x != null and y != null and a.?.len > 0 and b.?.len > 0) return std.math.order(x.?, y.?);
-    return collate(a.?, b.?);
-}
-
-/// An approximation of root locale collation: compare base letters (case and common
-/// Latin-1 accents folded) first, then lowercase before uppercase, then bytes.
-fn collate(a: []const u8, b: []const u8) std.math.Order {
-    var buffer_a: [256]u8 = undefined;
-    var buffer_b: [256]u8 = undefined;
-    const base_a = fold(a, &buffer_a);
-    const base_b = fold(b, &buffer_b);
-    assert(base_a.len <= a.len);
-    assert(base_b.len <= b.len);
-    const base = std.mem.order(u8, base_a, base_b);
-    if (base != .eq) return base;
-    // Accents next, unaccented first: compare case-folded bytes in forward order, where
-    // ASCII `e` sorts below the UTF-8 lead byte of `é`.
-    const accent = orderLower(a, b);
-    if (accent != .eq) return accent;
-    // Case last, lowercase first: ASCII uppercase is below lowercase, so reverse.
-    return std.mem.order(u8, b, a);
-}
-
-fn orderLower(a: []const u8, b: []const u8) std.math.Order {
-    assert(a.len <= std.math.maxInt(u32));
-    assert(b.len <= std.math.maxInt(u32));
-    for (a[0..@min(a.len, b.len)], b[0..@min(a.len, b.len)]) |x, y| {
-        const order = std.math.order(std.ascii.toLower(x), std.ascii.toLower(y));
-        if (order != .eq) return order;
-    }
-    return std.math.order(a.len, b.len);
-}
-
-fn fold(text: []const u8, out: *[256]u8) []const u8 {
-    var length: usize = 0;
-    var index: usize = 0;
-    while (index < text.len and length < out.len) {
-        var byte = std.ascii.toLower(text[index]);
-        index += 1;
-        // Two-byte UTF-8 for U+00C0..U+00FF folds to its base letter.
-        if (byte == 0xC3 and index < text.len) {
-            byte = latinBase(text[index] | 0x20);
-            index += 1;
-        }
-        out[length] = byte;
-        length += 1;
-    }
-    // Each output byte consumes at least one input byte.
-    assert(length <= index);
-    assert(index <= text.len);
-    return out[0..length];
-}
-
-fn latinBase(second: u8) u8 {
-    // The caller lowercases the continuation byte by setting bit 0x20.
-    assert(second & 0x20 != 0);
-    return switch (second) {
-        0xA0...0xA6 => 'a',
-        0xA7 => 'c',
-        0xA8...0xAB => 'e',
-        0xAC...0xAF => 'i',
-        0xB1 => 'n',
-        0xB2...0xB6, 0xB8 => 'o',
-        0xB9...0xBC => 'u',
-        0xBD, 0xBF => 'y',
-        else => second,
-    };
 }
 
 const program_mod = @import("program.zig");
@@ -2011,6 +1809,65 @@ test "@Sort takes exactly sort_count_max elements and degrades one past" {
     try std.testing.expectEqual(@as(?Limit, .sort), over.degraded);
 }
 
+test "@Sort is stable across odd runs and leaves the source unchanged" {
+    const source =
+        \\rows = [{k:2,v:0},{k:1,v:1},{k:2,v:2},{k:1,v:3},{k:2,v:4}]
+        \\root = Col("s", [@Sort(rows,"k").v,@Sort(rows,"k","desc").v,rows.v,@Sort([],"k")])
+    ;
+    var out: [128]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "{\"type\":\"Col\",\"props\":{\"label\":\"s\",\"data\":" ++
+            "[[1,3,0,2,4],[0,2,4,1,3],[0,1,2,3,4],[]]}}",
+        try rootJson(source, &out),
+    );
+}
+
+test "comparison work accumulates across sorts and resets on the next run" {
+    // Each four-way merge costs four comparisons of two 256-byte strings. One
+    // sort fits 4096 units; two would cost 4104, even though both reuse one value.
+    const limits = comptime testLimits(.{ .step_count_max = 64 });
+    const text = "x = \"" ++ @as([256]u8, @splat('a')) ++ "\"\nrows = [x,x,x,x]\n";
+    const gpa = std.testing.allocator;
+
+    const program = try gpa.create(TestProgram);
+    defer gpa.destroy(program);
+
+    const evaluator = try gpa.create(Evaluator(limits, TestProgram));
+    defer gpa.destroy(evaluator);
+
+    program.initInPlace();
+    evaluator.initInPlace();
+    try program.build(text ++ "root = Col(\"s\", [@Sort(rows),@Sort(rows)])\n", null);
+    const over = evaluator.run(program, test_options);
+    try std.testing.expectEqual(@as(?Limit, .steps), over.limit);
+    try std.testing.expect(over.steps < limits.step_count_max);
+    try std.testing.expect(isNull(over.root));
+    try program.build(text ++ "root = Col(\"s\", @Sort(rows))\n", null);
+    const result = evaluator.run(program, test_options);
+    try std.testing.expectEqual(Tag.component, result.root.tag);
+    try std.testing.expectEqual(4096 - 4 * 513, evaluator.store.comparison_work_left);
+}
+
+test "a field probe and a filter comparison share the last work unit" {
+    var values: [4]Value = undefined;
+    var bytes: [2]u8 = undefined;
+    var store: Store = .{ .values = &values, .bytes = &bytes, .comparison_work_left = 5 };
+    const key = store.copyString("k");
+    const text = store.copyString("v");
+    const start = store.reserveValues(2).?;
+    values[start] = key;
+    values[start + 1] = text;
+    const object: Value = .{ .tag = .object, .a = start, .b = 1 };
+    const list = store.makeArray(&.{object});
+    const args = [_]Value{ list, key, null_value, text };
+    const result = builtins.call(&store, .filter, &args, &.{ &.{}, &.{} });
+    try std.testing.expectEqual(1, result.b);
+    try std.testing.expectEqual(0, store.comparison_work_left);
+    try std.testing.expectEqual(@as(?Limit, null), store.limit);
+    try std.testing.expect(!store.charge_comparison(null_value, null_value));
+    try std.testing.expectEqual(@as(?Limit, .steps), store.limit);
+}
+
 test "a reused evaluator gives the same tree after a failed run" {
     // Pooled storage is reset between runs: a run that hit a limit must not leak values
     // or state into the next one.
@@ -2116,15 +1973,6 @@ test "a value read by an early state default sees later state" {
         "{\"type\":\"Text\",\"props\":{\"text\":\"v5\"}}",
         try rootJson("$b = x\nx = $a\n$a = 5\nroot = Text(\"v\" + x)\n", &out),
     );
-}
-
-// Goal: review finding 4. Base letters first, then unaccented before accented, then
-// lowercase before uppercase.
-test "collation orders accents and case after base letters" {
-    try std.testing.expectEqual(std.math.Order.lt, collate("e", "\u{e9}"));
-    try std.testing.expectEqual(std.math.Order.lt, collate("\u{e9}", "f"));
-    try std.testing.expectEqual(std.math.Order.lt, collate("b", "B"));
-    try std.testing.expectEqual(std.math.Order.lt, collate("B", "c"));
 }
 
 // Goal: review nit. Zig's parser accepts forms JS's `Number` rejects; coercion must not.
