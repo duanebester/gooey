@@ -1982,7 +1982,7 @@ fn addGoldens(
         "[--app NAME] [seed] [--verbose]";
     b.step("vopr", vopr_description).dependOn(&run_vopr.step);
 
-    addVoprSoak(b, target, wiring);
+    addVoprSoak(b, target, wiring, test_step);
     addVoprCoverage(b, target, wiring);
 }
 
@@ -2040,7 +2040,12 @@ fn addJobsMainThreadTests(
     test_step.dependOn(&b.addRunArtifact(main_thread_tests).step);
 }
 
-fn addVoprSoak(b: *std.Build, target: std.Build.ResolvedTarget, wiring: GoldensWiring) void {
+fn addVoprSoak(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    wiring: GoldensWiring,
+    test_step: *std.Build.Step,
+) void {
     const vopr = b.addExecutable(.{
         .name = "vopr-safe",
         .root_module = b.createModule(.{
@@ -2065,8 +2070,56 @@ fn addVoprSoak(b: *std.Build, target: std.Build.ResolvedTarget, wiring: GoldensW
     run_soak.setCwd(b.path("."));
     run_soak.has_side_effects = true;
     const description = "Run the VOPR on random seeds: vopr-soak -- " ++
-        "[--app NAME] [--hours H | --minutes M] [--jobs N] [--out DIR]";
+        "[--app NAME] [--hours H | --minutes M] [--seeds N] [--jobs N] [--out DIR]";
     b.step("vopr-soak", description).dependOn(&run_soak.step);
+    addVoprSoakChecks(b, target, soak, test_step);
+}
+
+/// Runs the soak against stand-in children that always pass or always fail: a passing
+/// soak exits 0, a failing one exits 1 and names each seed's replay, and an unknown
+/// workload is refused before any seed runs.
+fn addVoprSoakChecks(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    soak: *std.Build.Step.Compile,
+    test_step: *std.Build.Step,
+) void {
+    const seed_count = "3";
+    for ([_]bool{ false, true }) |fails| {
+        const child_options = b.addOptions();
+        child_options.addOption(bool, "fails", fails);
+        const child = b.addExecutable(.{
+            .name = if (fails) "vopr-soak-child-fails" else "vopr-soak-child-passes",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/testing/vopr_soak_child.zig"),
+                .target = target,
+                .optimize = .safe,
+                .imports = &.{.{
+                    .name = "vopr_soak_child_options",
+                    .module = child_options.createModule(),
+                }},
+            }),
+        });
+        const run = b.addRunArtifact(soak);
+        run.addArtifactArg(child);
+        run.addArgs(&.{ "--app", "actions", "--seeds", seed_count, "--jobs", "2", "--out" });
+        _ = run.addOutputDirectoryArg("vopr-soak");
+        if (fails) {
+            run.expectExitCode(1);
+            run.expectStdErrMatch("0 seeds passed, " ++ seed_count ++ " failed, done");
+            run.expectStdErrMatch("replay: zig build vopr -- --app actions ");
+        } else {
+            run.expectExitCode(0);
+            run.expectStdErrMatch(seed_count ++ " seeds passed, 0 failed, done");
+        }
+        test_step.dependOn(&run.step);
+    }
+    const unknown = b.addRunArtifact(soak);
+    unknown.addArgs(&.{ "no-such-vopr", "--app", "todoo", "--seeds", "1", "--out" });
+    _ = unknown.addOutputDirectoryArg("vopr-soak");
+    unknown.expectExitCode(1);
+    unknown.expectStdErrMatch("workloads: todo drag_drop");
+    test_step.dependOn(&unknown.step);
 }
 
 fn goldensImports(

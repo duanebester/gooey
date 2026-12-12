@@ -75,56 +75,42 @@ comptime {
     assert(text_bytes_action_max <= internals.limits.EventLimits.nano.text_bytes_max);
 }
 
-pub const Workload = enum {
-    todo,
-    drag_drop,
-    virtual_list,
-    splitter,
-    actions,
-    nested_overlay,
-    text_area,
-    images,
-    file_dialog,
-    jobs,
-    jobs_main_thread,
-    runtime_tree,
-    openui_stream,
+pub const Workload = @import("vopr_workload.zig").Workload;
 
-    fn App(comptime workload: Workload) type {
-        return switch (workload) {
-            .todo => todo.App,
-            .drag_drop => drag_drop.App,
-            .virtual_list => virtual_list.App,
-            .splitter => splitter.App,
-            .actions => actions_model.App,
-            .nested_overlay => nested_overlay.App,
-            .text_area => text_area.App,
-            .images => images_model.App,
-            .file_dialog => file_dialog_model.App,
-            .jobs, .jobs_main_thread => jobs_model.App,
-            .runtime_tree => runtime_tree_model.App,
-            .openui_stream => openui_stream_model.App,
-        };
-    }
+fn WorkloadApp(comptime workload: Workload) type {
+    return switch (workload) {
+        .todo => todo.App,
+        .drag_drop => drag_drop.App,
+        .virtual_list => virtual_list.App,
+        .splitter => splitter.App,
+        .actions => actions_model.App,
+        .nested_overlay => nested_overlay.App,
+        .text_area => text_area.App,
+        .images => images_model.App,
+        .file_dialog => file_dialog_model.App,
+        .jobs, .jobs_main_thread => jobs_model.App,
+        .runtime_tree => runtime_tree_model.App,
+        .openui_stream => openui_stream_model.App,
+    };
+}
 
-    fn Model(comptime workload: Workload) type {
-        return switch (workload) {
-            .todo => TodoModel,
-            .drag_drop => DragDropModel,
-            .virtual_list => VirtualListModel,
-            .splitter => SplitterModel,
-            .actions => ActionsModel,
-            .nested_overlay => NestedOverlayModel,
-            .text_area => TextAreaModel,
-            .images => images_model.ImagesModel,
-            .file_dialog => file_dialog_model.FileDialogModel,
-            .jobs => jobs_model.JobsModel(.stepped),
-            .jobs_main_thread => jobs_model.JobsModel(.main_thread),
-            .runtime_tree => runtime_tree_model.RuntimeTreeModel,
-            .openui_stream => openui_stream_model.OpenUIStreamModel,
-        };
-    }
-};
+fn WorkloadModel(comptime workload: Workload) type {
+    return switch (workload) {
+        .todo => TodoModel,
+        .drag_drop => DragDropModel,
+        .virtual_list => VirtualListModel,
+        .splitter => SplitterModel,
+        .actions => ActionsModel,
+        .nested_overlay => NestedOverlayModel,
+        .text_area => TextAreaModel,
+        .images => images_model.ImagesModel,
+        .file_dialog => file_dialog_model.FileDialogModel,
+        .jobs => jobs_model.JobsModel(.stepped),
+        .jobs_main_thread => jobs_model.JobsModel(.main_thread),
+        .runtime_tree => runtime_tree_model.RuntimeTreeModel,
+        .openui_stream => openui_stream_model.OpenUIStreamModel,
+    };
+}
 
 pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
@@ -154,16 +140,8 @@ fn runCli(
     const name = @tagName(workload);
     std.debug.print("vopr: {s} seed {d}, {d} steps\n", .{ name, seed, step_count_cli });
 
-    const bytes = try gpa.alloc(u8, bytes_cli);
-    defer gpa.free(bytes);
-
-    var prng = std.Random.DefaultPrng.init(seed);
-    prng.random().bytes(bytes);
-    const Model = workload.Model();
-    const result = try runPaired(workload.App(), Model, gpa, io, bytes, .{
-        .step_count = step_count_cli,
-        .verbose = options.verbose,
-    });
+    const Model = WorkloadModel(workload);
+    const result = try runSeed(workload, gpa, io, seed, options.verbose);
     const summary = result.summary;
     std.debug.print("vopr: {s} seed {d} passed: {d} steps, quiesced in {d} rounds, " ++
         "frame {d}, {d} draws, dump hash {x:0>16}, {d} stable rebuilds\n", .{
@@ -179,6 +157,28 @@ fn runCli(
     if (@sizeOf(Model.Stats) > 0) {
         std.debug.print("vopr: {s} seed {d} stats: {f}\n", .{ name, seed, result.stats });
     }
+}
+
+/// Runs one seed exactly as `vopr --app <workload> <seed>` does, so a test can keep a
+/// seed the CLI or a soak found.
+pub fn runSeed(
+    comptime workload: Workload,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    seed: u64,
+    verbose: bool,
+) !Result(WorkloadModel(workload)) {
+    const bytes = try gpa.alloc(u8, bytes_cli);
+    defer gpa.free(bytes);
+
+    var prng = std.Random.DefaultPrng.init(seed);
+    prng.random().bytes(bytes);
+    const result = try runPaired(WorkloadApp(workload), WorkloadModel(workload), gpa, io, bytes, .{
+        .step_count = step_count_cli,
+        .verbose = verbose,
+    });
+    assert(result.summary.step_count == step_count_cli);
+    return result;
 }
 
 const CliOptions = struct {
@@ -222,6 +222,10 @@ pub const Summary = struct {
     draw_count: u64,
     dump_hash: u64,
     stable_rebuild_count: u32,
+    /// Input events still queued when the summary was taken; zero after quiescence.
+    events_queued: u32,
+    /// Whether a presented frame still waited for its flip; false after quiescence.
+    flip_pending: bool,
 };
 
 pub fn Result(comptime Model: type) type {
@@ -567,6 +571,8 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         dialogs: Dialogs,
         answer_bytes: [App.limits.events.dialog_path_bytes_max]u8,
         ring_answer_count: u32,
+        /// The model's `pendingRoom` with nothing queued, which quiescence must restore.
+        pending_room_idle: u32,
         /// Whether this swarm presses the left button with a finger: its presses, drags,
         /// and releases arrive as touch events, which the model must predict exactly as
         /// it predicts the mouse. Only a model that declares `touch_as_pointer` gets it.
@@ -714,6 +720,8 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             self.ring_answer_count = 0;
             self.model.init();
             if (@hasDecl(Model, "attach")) self.model.attach(self.window());
+            self.pending_room_idle = self.model.pendingRoom();
+            assert(self.pending_room_idle > 0);
             assert(self.driver.now_ns == 0);
             assert(self.driver.renderer.draw_count == 0);
             self.quiesce();
@@ -1050,33 +1058,53 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             };
         }
 
+        /// Runs every piece of work that can run without advancing the clock: queued input,
+        /// completions, render deadlines already due, frames in flight, and their flips,
+        /// then checks a stable rebuild and settles again so that rebuild's flip lands too.
+        /// Deadlines still in the future and external work the simulation has not answered
+        /// stay pending, as they would on a real idle window.
         pub fn quiesce(self: *Self) void {
+            const rounds_first = self.settle();
+            self.checkStableRebuild();
+            const rounds_second = self.settle();
+            self.quiescence_round_count = rounds_first + rounds_second;
+            assert(self.quiescence_round_count <= quiescence_round_max * 2);
+            const win = self.window();
+            assert(win.queue.count == 0);
+            assert(!win.awaiting_flip);
+            assert(!win.render_requested);
+            assert(win.phase == .idle);
+            assert(win.render_phase == .idle);
+            if (self.model.pendingRoom() != self.pending_room_idle) {
+                std.debug.panic("vopr: the model holds work after quiescence: pending room " ++
+                    "{d}, {d} when idle", .{ self.model.pendingRoom(), self.pending_room_idle });
+            }
+        }
+
+        /// Ticks until `busyReason` finds nothing left, within `quiescence_round_max`
+        /// rounds, and returns the rounds it took.
+        fn settle(self: *Self) u32 {
             const win = self.window();
             var round: u32 = 0;
             while (round < quiescence_round_max) : (round += 1) {
                 if (win.frame_in_flight.load(.acquire)) self.present();
-                const busy = win.render_requested or win.awaiting_flip or ringPending(win);
-                if (!busy) break;
+                if (busyReason(win, self.driver.now_ns) == null) break;
                 self.tickMain();
                 self.check();
             }
             assert(round <= quiescence_round_max);
-            self.quiescence_round_count = round;
-            const in_flight = win.frame_in_flight.load(.acquire);
-            if (win.render_requested or in_flight or win.awaiting_flip or ringPending(win)) {
-                std.debug.panic("vopr: no quiescence after {d} rounds: render_requested " ++
-                    "{}, frame_in_flight {}, awaiting_flip {} (frame {d}, {d} draws)", .{
+            if (busyReason(win, self.driver.now_ns)) |reason| {
+                std.debug.panic("vopr: no quiescence after {d} rounds: {s} (frame {d}, " ++
+                    "{d} draws, {d} events queued)", .{
                     quiescence_round_max,
-                    win.render_requested,
-                    in_flight,
-                    win.awaiting_flip,
+                    reason,
                     self.frame_number_rendered,
                     self.driver.renderer.draw_count,
+                    win.queue.count,
                 });
             }
-            assert(win.phase == .idle);
-            assert(win.render_phase == .idle);
-            self.checkStableRebuild();
+            assert(!win.frame_in_flight.load(.acquire));
+            return round;
         }
 
         fn checkStableRebuild(self: *Self) void {
@@ -1117,6 +1145,8 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 .draw_count = self.driver.renderer.draw_count,
                 .dump_hash = self.dump_hasher.final(),
                 .stable_rebuild_count = self.stable_rebuild_count,
+                .events_queued = self.window().queue.count,
+                .flip_pending = self.window().awaiting_flip,
             };
         }
 
@@ -1592,6 +1622,22 @@ fn keyEvent(chord: Action.Chord) input.KeyEvent {
 
 const Point = struct { x: f32, y: f32 };
 
+/// The first piece of work the window could still do at `now_ns` without new input, or
+/// null when it is idle. A render deadline after `now_ns` is future work, not busy.
+fn busyReason(win: *Window, now_ns: u64) ?[]const u8 {
+    assert(win.phase == .idle);
+    assert(now_ns >= win.now_ns);
+    if (win.frame_in_flight.load(.acquire)) return "a frame is in flight";
+    if (win.awaiting_flip) return "a presented frame awaits its flip";
+    if (win.render_requested) return "a render is requested";
+    if (win.queue.count > 0) return "events are queued";
+    if (ringPending(win)) return "completions are pending";
+    if (win.renderDeadlineNs()) |deadline| {
+        if (deadline <= now_ns) return "a render deadline is due";
+    }
+    return null;
+}
+
 fn ringPending(win: *Window) bool {
     const ring = &win.completions;
     const head = ring.head.load(.acquire);
@@ -1751,7 +1797,7 @@ fn choose(smith: *Smith, count: u64, comptime site: []const u8) u32 {
 fn FuzzTarget(comptime workload: Workload) type {
     return struct {
         fn run(_: void, smith: *Smith) anyerror!void {
-            const V = Vopr(workload.App(), workload.Model());
+            const V = Vopr(WorkloadApp(workload), WorkloadModel(workload));
             const vopr = try std.testing.allocator.create(V);
             defer std.testing.allocator.destroy(vopr);
             try vopr.initInPlace(std.testing.allocator, std.testing.io, smith);
@@ -1833,6 +1879,53 @@ test "fuzz: openui_stream vopr" {
     try fuzzCorpus(.openui_stream);
 }
 
+// Goal: quiescence finishes the run's last input and the stable rebuild's flip. Method:
+// replay the CLI's `actions` seed 2, whose last step queues text with no render request,
+// and check that nothing stayed queued or unflipped, then do the same for a single event
+// queued just before quiescence.
+test "quiescence drains the last queued event and flips the final rebuild" {
+    const result = try runSeed(.actions, std.testing.allocator, std.testing.io, 2, false);
+    try std.testing.expectEqual(@as(u32, 0), result.summary.events_queued);
+    try std.testing.expect(!result.summary.flip_pending);
+    try std.testing.expect(result.summary.stable_rebuild_count > 0);
+
+    const V = Vopr(actions_model.App, ActionsModel);
+    const vopr_instance = try std.testing.allocator.create(V);
+    defer std.testing.allocator.destroy(vopr_instance);
+    const swarm_bytes: [64]u8 = @splat(0);
+    var smith: Smith = .{ .in = &swarm_bytes };
+    try vopr_instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    defer vopr_instance.deinit();
+    vopr_instance.perform(.{ .text = "a" });
+    try std.testing.expectEqual(@as(u32, 1), vopr_instance.window().queue.count);
+    vopr_instance.quiesce();
+    const summary = vopr_instance.summary(1);
+    try std.testing.expectEqual(@as(u32, 0), summary.events_queued);
+    try std.testing.expect(!summary.flip_pending);
+}
+
+// Goal: OpenUI presses are judged from the displayed buttons, not from what `press`
+// returned. Method: replay the CLI's `openui_stream` seed 1, where a `press` that ignored
+// every live button once passed, and require both live and stale presses, each live one
+// checked against its label and followed by exactly one reset.
+test "openui presses are predicted from the displayed generation" {
+    const result = try runSeed(.openui_stream, std.testing.allocator, std.testing.io, 1, false);
+    try std.testing.expect(result.stats.presses > 0);
+    try std.testing.expect(result.stats.presses_stale > 0);
+    try std.testing.expectEqual(result.stats.presses, result.stats.resets);
+}
+
+// Goal: Top, Bottom and Jump each land where the list's geometry says. Method: replay the
+// CLI's `virtual_list` seed 284, where Jump once scrolled to row 100 and passed, and
+// require the model to have checked each button's target frame and the rows' coverage.
+test "virtual list buttons reach their targets in seed 284" {
+    const result = try runSeed(.virtual_list, std.testing.allocator, std.testing.io, 284, false);
+    try std.testing.expect(result.stats.jumps > 0);
+    try std.testing.expect(result.stats.tops > 0);
+    try std.testing.expect(result.stats.bottoms > 0);
+    try std.testing.expect(result.stats.frames_covered > 0);
+}
+
 // Goal: streamed OpenUI frames always match a fresh evaluation of their prefix. Method:
 // run fixed seeds; the model rebuilds every frame's prefix, and this asserts the runs
 // checked both partial and complete frames.
@@ -1862,7 +1955,7 @@ test "runtime trees reshape under clicks and reach the full box depth" {
     try std.testing.expect(clicks > 0);
 }
 
-fn runPairedSeed(comptime workload: Workload, prng_seed: u64) !Result(workload.Model()) {
+fn runPairedSeed(comptime workload: Workload, prng_seed: u64) !Result(WorkloadModel(workload)) {
     const step_count = 300;
     const byte_count = bytes_swarm + step_count * bytes_per_action_max;
     const bytes = try std.testing.allocator.alloc(u8, byte_count);
@@ -1872,8 +1965,8 @@ fn runPairedSeed(comptime workload: Workload, prng_seed: u64) !Result(workload.M
     prng.random().bytes(bytes);
     const options: RunOptions = .{ .step_count = step_count, .verbose = false };
     const result = try runPaired(
-        workload.App(),
-        workload.Model(),
+        WorkloadApp(workload),
+        WorkloadModel(workload),
         std.testing.allocator,
         std.testing.io,
         bytes,
@@ -1960,6 +2053,7 @@ test "a List scrolled by a target rebuilds the same rows" {
         vopr_instance.quiesce();
         for ([_]u32{ jump_button, top_button, bottom_button, jump_button }) |rank| {
             const rebuilds = vopr_instance.stable_rebuild_count;
+            const before = vopr_instance.model.stats();
             const target = clickTarget(vopr_instance.window().rendered(), rank);
             vopr_instance.perform(.{ .pointer = .{
                 .kind = .click,
@@ -1971,6 +2065,15 @@ test "a List scrolled by a target rebuilds the same rows" {
             } });
             vopr_instance.quiesce();
             try std.testing.expect(vopr_instance.stable_rebuild_count > rebuilds);
+            // The model judged the frame each click built: a counter moved for its button.
+            const after = vopr_instance.model.stats();
+            const checked = switch (rank) {
+                top_button => after.tops - before.tops,
+                bottom_button => after.bottoms - before.bottoms,
+                jump_button => after.jumps - before.jumps,
+                else => unreachable,
+            };
+            try std.testing.expectEqual(@as(u32, 1), checked);
         }
     }
 }

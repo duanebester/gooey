@@ -5,12 +5,15 @@
 //! components and buttons the evaluated tree holds, and checks the frame's clickable
 //! records and reported visit count against them.
 //!
-//! A click on a generated button runs as the chat flow does: `Reply.press` must hand back
-//! `@ToAssistant` with that button's label, and the app then `reset`s and streams the reply
-//! again, as the next reply would. A second click queued in the same event batch reaches
-//! `press` after that `reset`, while the last frame's buttons are still on screen, and
-//! must report nothing. Each frame also carries its reply generation, so the model knows
-//! the component count restarts at a reset and must never drop within one reply.
+//! A click on a generated button runs as the chat flow does: the app passes the button's
+//! ordinal to `Reply.press`, and when the outcome has steps it `reset`s and streams the
+//! reply again, as the next reply would. The model predicts each press on its own, by
+//! routing the input against the displayed frame: a press is live when it activates a
+//! button of the reply the app is streaming, and must send exactly `@ToAssistant` with
+//! the label that button shows. A press after a live one in the same event batch still
+//! lands on the old buttons, which the reset removed, and must report nothing. Each frame
+//! also carries its reply generation, so the model knows the component count restarts at
+//! a reset and must never drop within one reply.
 //!
 //! The model owns its own program and evaluator (about 450 KiB). VOPR heap-allocates each
 //! simulation, model included, before it runs, and the model initializes them in place.
@@ -19,6 +22,8 @@ const gooey = @import("gooey");
 const openui = @import("gooey-openui");
 const reference = openui.internals;
 const vopr = @import("vopr.zig");
+const vopr_events = @import("vopr_events.zig");
+const vopr_frame = @import("vopr_frame.zig");
 
 const assert = std.debug.assert;
 
@@ -75,6 +80,7 @@ const evaluate_options: reference.evaluate.Options = .{
     .actions = &.{},
 };
 const render_limits = genui_limits.render;
+const pending_count_max: u32 = App.limits.events.queue_count_max;
 
 const response =
     \\Here you go:
@@ -115,8 +121,6 @@ const value_walk_max: u32 = 256;
 /// component count never drops from one frame to the next.
 const complete_component_count: u32 = 14;
 const complete_button_count: u32 = 2;
-/// Each button's label, by its tree-order ordinal, as `press` must report it.
-const button_labels = [complete_button_count][]const u8{ "Assign", "Snooze" };
 
 comptime {
     assert(response.len <= genui_limits.program.source_bytes_max);
@@ -126,30 +130,63 @@ comptime {
 pub const State = struct {
     /// The app side drives the public routing API; the model rebuilds independently.
     reply: Reply = undefined,
-    /// Clicks on a live button, each of which reset the reply.
+    /// Presses whose outcome carried steps, each of which reset the reply.
     presses: u32 = 0,
-    /// Clicks on a button a `reset` already removed, which must report nothing.
+    /// Presses whose outcome carried no steps.
     presses_stale: u32 = 0,
+    /// `applied` plus `rejected` over every press without steps; these buttons have no
+    /// `@Set` or `@Reset`, so the model expects zero.
+    stale_effects: u32 = 0,
     /// Replies started: one per reset, so frames of different replies are told apart.
     generation: u32 = 0,
     /// Bytes of `response` fed so far; null before the first frame.
     fed_length: ?u32 = null,
+    /// The latest press with steps, exactly as `Reply.press` reported it, for the model.
+    last: Reported = .none,
 
+    /// One outcome's steps, copied before `reset` frees the store they point into. Each
+    /// text is cut at `text_bytes_max`; its length is kept whole so a cut never matches.
+    pub const Reported = struct {
+        step_count: u32,
+        /// The first step's argument count.
+        arg_count: u32,
+        name: [text_bytes_max]u8,
+        name_len: u32,
+        label: [text_bytes_max]u8,
+        label_len: u32,
+
+        pub const text_bytes_max: u32 = 32;
+        pub const none: Reported = .{
+            .step_count = 0,
+            .arg_count = 0,
+            .name = @splat(0),
+            .name_len = 0,
+            .label = @splat(0),
+            .label_len = 0,
+        };
+
+        fn nameText(self: *const Reported) []const u8 {
+            return self.name[0..@min(self.name_len, text_bytes_max)];
+        }
+
+        fn labelText(self: *const Reported) []const u8 {
+            return self.label[0..@min(self.label_len, text_bytes_max)];
+        }
+    };
+
+    /// Runs the chat flow without judging it: a press whose outcome has steps sends a
+    /// message, so the app resets and streams the next reply. The model decides from the
+    /// displayed frame which presses should have had steps.
     pub fn press(self: *State, ordinal: u32) void {
         assert(ordinal < render_limits.visit_count_max);
         const outcome = self.reply.press(ordinal);
         const steps = outcome.external();
         if (steps.len == 0) {
-            // Only a click the reset outran may report nothing: these buttons have no
-            // `@Set` or `@Reset`, so a live one always sends its label.
-            if (outcome.applied + outcome.rejected != 0) std.debug.panic("vopr openui: " ++
-                "stale press {d} applied {d}, rejected {d}", .{
-                ordinal, outcome.applied, outcome.rejected,
-            });
             self.presses_stale += 1;
+            self.stale_effects += outcome.applied + outcome.rejected;
             return;
         }
-        self.checkPress(ordinal, steps);
+        self.last = report(&self.reply, steps);
         self.presses += 1;
         // The press sends a message; the assistant's next reply replaces this one.
         self.reply.reset();
@@ -158,24 +195,21 @@ pub const State = struct {
         assert(self.reply.status().text_bytes == 0);
     }
 
-    /// A live press reports exactly `@ToAssistant(label)` for the button it names.
-    fn checkPress(
-        self: *const State,
-        ordinal: u32,
-        steps: []const openui.Action,
-    ) void {
+    fn report(reply: *const Reply, steps: []const openui.Action) Reported {
         assert(steps.len > 0);
-        if (ordinal < complete_button_count and steps.len == 1) {
-            const step = steps[0];
-            if (std.mem.eql(u8, step.name, "ToAssistant") and step.args.len == 1) {
-                const label = self.reply.arg_text(step.args[0]) orelse "";
-                if (std.mem.eql(u8, label, button_labels[ordinal])) return;
-            }
-        }
-        std.debug.panic("vopr openui: press {d} reported {d} steps, first {s}; button {d} " ++
-            "sends only @ToAssistant with its label", .{
-            ordinal, steps.len, steps[0].name, ordinal,
-        });
+        var reported: Reported = .none;
+        reported.step_count = @intCast(steps.len);
+        const name = steps[0].name;
+        const name_kept = @min(name.len, Reported.text_bytes_max);
+        @memcpy(reported.name[0..name_kept], name[0..name_kept]);
+        reported.name_len = @intCast(name.len);
+        reported.arg_count = @intCast(steps[0].args.len);
+        if (steps[0].args.len == 0) return reported;
+        const label = reply.arg_text(steps[0].args[0]) orelse return reported;
+        const label_kept = @min(label.len, Reported.text_bytes_max);
+        @memcpy(reported.label[0..label_kept], label[0..label_kept]);
+        reported.label_len = @intCast(label.len);
+        return reported;
     }
 };
 
@@ -232,8 +266,19 @@ pub fn render(cx: *Cx) void {
 
 pub const OpenUIStreamModel = struct {
     frame_number_seen: u64,
-    presses_seen: u32,
-    presses_stale_seen: u32,
+    clicks: vopr_events.Clicks,
+    pending: [pending_count_max]Action,
+    pending_count: u32,
+    /// Presses the model expects to have carried steps, and those it expects to have
+    /// found their button gone. Each live press starts the next reply.
+    presses: u32,
+    presses_stale: u32,
+    /// The reply the app should be streaming: one more than the live presses before it.
+    generation: u32,
+    /// The label of the button the latest live press hit, read from its accessibility
+    /// name in the displayed frame; the press must send exactly this text.
+    label_expected: [State.Reported.text_bytes_max]u8,
+    label_expected_len: u32,
     /// The reply generation of the latest checked frame; a reset raises it.
     generation_seen: u32,
     /// Components in the latest checked frame of this generation; frames of one reply
@@ -283,8 +328,13 @@ pub const OpenUIStreamModel = struct {
 
     pub fn init(self: *OpenUIStreamModel) void {
         self.frame_number_seen = 0;
-        self.presses_seen = 0;
-        self.presses_stale_seen = 0;
+        self.clicks = .idle;
+        self.pending_count = 0;
+        self.presses = 0;
+        self.presses_stale = 0;
+        self.generation = 0;
+        self.label_expected = @splat(0);
+        self.label_expected_len = 0;
         self.generation_seen = 0;
         self.components_seen = 0;
         self.counts = .zero;
@@ -299,46 +349,114 @@ pub const OpenUIStreamModel = struct {
         return self.counts;
     }
 
-    pub fn pendingRoom(_: *const OpenUIStreamModel) u32 {
-        return App.limits.events.queue_count_max;
+    pub fn pendingRoom(self: *const OpenUIStreamModel) u32 {
+        assert(self.pending_count <= pending_count_max);
+        return pending_count_max - self.pending_count;
     }
 
-    pub fn queue(_: *OpenUIStreamModel, action: Action) void {
+    pub fn queue(self: *OpenUIStreamModel, action: Action) void {
         assert(action != .tick_main);
         assert(action != .present);
+        assert(self.pending_count < pending_count_max);
+        self.pending[self.pending_count] = action;
+        self.pending_count += 1;
     }
 
-    pub fn beginDrain(_: *OpenUIStreamModel, window: *Window) void {
+    pub fn beginDrain(self: *OpenUIStreamModel, window: *Window) void {
         assert(window.phase == .idle);
+        self.clicks.begin(window.focus);
     }
 
+    /// Routes the drain's input against the frame it hit tests, the one on screen, then
+    /// checks that frame. A press is live only on a button of the reply the app is
+    /// streaming, and only until a live press in the same batch starts the next reply:
+    /// every later press in the batch still lands on the old buttons, which are gone.
     pub fn endDrain(self: *OpenUIStreamModel, window: *Window, published: bool) void {
         _ = published;
-        self.observe(window.rendered());
+        const frame = window.rendered();
+        const displayed = frameStatus(frame);
+        for (self.pending[0..self.pending_count]) |*action| {
+            const events = vopr_events.lower(action);
+            for (events.slice()) |*event| {
+                // The generated reply fits the window, so nothing in it scrolls.
+                const index = self.clicks.route(frame, event, false) orelse continue;
+                self.pressButton(frame, index, displayed);
+            }
+        }
+        self.pending_count = 0;
+        self.observe(frame);
+    }
+
+    fn pressButton(
+        self: *OpenUIStreamModel,
+        frame: *const records.Frame,
+        index: u32,
+        displayed: ?Status,
+    ) void {
+        assert(index < frame.hit_count);
+        assert(frame.hits[index].on_click != records.index_none);
+        // `checkButtons` proves every clickable record is a generated button, so a
+        // displayed frame has a status and the button has an accessibility name.
+        const status = displayed orelse unreachable;
+        const node = vopr_frame.findA11y(frame, frame.hits[index].id) orelse unreachable;
+        assert(node.role == .button);
+        assert(status.generation <= self.generation);
+        if (status.generation < self.generation) {
+            self.presses_stale += 1;
+            return;
+        }
+        const label = frame.text(node.name) orelse "";
+        assert(label.len > 0);
+        assert(label.len <= self.label_expected.len);
+        @memcpy(self.label_expected[0..label.len], label);
+        self.label_expected_len = @intCast(label.len);
+        self.presses += 1;
+        self.generation += 1;
     }
 
     pub fn check(self: *OpenUIStreamModel, state: *const State, step: u64) void {
-        if (state.presses < self.presses_seen) {
-            std.debug.panic("vopr openui: after step {d} presses fell from {d} to {d}", .{
-                step, self.presses_seen, state.presses,
-            });
-        }
-        if (state.presses_stale < self.presses_stale_seen) {
-            std.debug.panic("vopr openui: after step {d} stale presses fell from {d} to {d}", .{
-                step, self.presses_stale_seen, state.presses_stale,
+        if (state.presses != self.presses or state.presses_stale != self.presses_stale) {
+            std.debug.panic("vopr openui: after step {d} the app counted {d} presses with " ++
+                "steps and {d} without; the displayed buttons predict {d} live and {d} " ++
+                "stale", .{
+                step, state.presses, state.presses_stale, self.presses, self.presses_stale,
             });
         }
         // Every live press resets exactly once, and nothing else resets.
-        if (state.generation != state.presses) {
-            std.debug.panic("vopr openui: after step {d} {d} presses made {d} resets", .{
-                step, state.presses, state.generation,
+        if (state.generation != self.generation) {
+            std.debug.panic("vopr openui: after step {d} the app streams reply {d}; {d} " ++
+                "live presses predict reply {d}", .{
+                step, state.generation, self.presses, self.generation,
             });
         }
-        self.presses_seen = state.presses;
-        self.presses_stale_seen = state.presses_stale;
-        self.counts.presses = state.presses;
-        self.counts.presses_stale = state.presses_stale;
-        self.counts.resets = state.generation;
+        if (state.stale_effects != 0) {
+            std.debug.panic("vopr openui: after step {d} presses without steps applied or " ++
+                "rejected {d} state changes; these buttons have none", .{
+                step, state.stale_effects,
+            });
+        }
+        if (self.presses > 0) self.checkReported(&state.last, step);
+        self.counts.presses = self.presses;
+        self.counts.presses_stale = self.presses_stale;
+        self.counts.resets = self.generation;
+    }
+
+    /// The latest live press sent only `@ToAssistant` with the label its button showed.
+    fn checkReported(self: *const OpenUIStreamModel, last: *const State.Reported, step: u64) void {
+        const expected = self.label_expected[0..self.label_expected_len];
+        assert(expected.len > 0);
+        const exact = last.step_count == 1 and last.arg_count == 1 and
+            std.mem.eql(u8, last.nameText(), "ToAssistant") and
+            last.name_len == "ToAssistant".len and
+            last.label_len == expected.len and
+            std.mem.eql(u8, last.labelText(), expected);
+        if (exact) return;
+        std.debug.panic("vopr openui: after step {d} the latest live press reported {d} " ++
+            "steps, first {s} with {d} args and label \"{s}\"; its button sends only " ++
+            "@ToAssistant(\"{s}\")", .{
+            step,             last.step_count, last.nameText(), last.arg_count,
+            last.labelText(), expected,
+        });
     }
 
     fn observe(self: *OpenUIStreamModel, frame: *const records.Frame) void {
