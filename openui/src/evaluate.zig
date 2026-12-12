@@ -302,6 +302,14 @@ pub const ActionOutcome = struct {
     }
 };
 
+/// Whether a model-supplied `@Set` or `@Reset` target can name an override: a `$` and at
+/// least one more byte, within the override's name storage. Anything else is rejected.
+fn isStateName(name: []const u8) bool {
+    if (name.len < 2) return false;
+    if (name.len > override_name_bytes_max) return false;
+    return name[0] == '$';
+}
+
 fn countRejected(outcome: *ActionOutcome) void {
     assert(outcome.rejected < std.math.maxInt(u32));
     outcome.rejected += 1;
@@ -583,15 +591,20 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
                 .array => self.store.span(action),
                 else => &.{},
             };
+            // An array may name one action many times, so the outcome is bounded by the
+            // steps visited, not by the store: each step counts at most once per target.
+            var visited_count: u64 = 0;
             for (lists) |list| {
                 if (list.tag != .action) continue;
                 const steps = self.store.span(list);
                 var pair: u32 = 0;
                 while (pair < list.b) : (pair += 1) {
-                    self.runStep(steps[pair * 2], steps[pair * 2 + 1], &outcome);
+                    const args = steps[pair * 2 + 1];
+                    visited_count += if (args.tag == .array) @max(1, args.b) else 1;
+                    self.runStep(steps[pair * 2], args, &outcome);
                 }
             }
-            assert(outcome.applied + outcome.rejected <= self.store.value_count);
+            assert(outcome.applied + outcome.rejected + outcome.external_count <= visited_count);
             return outcome;
         }
 
@@ -618,7 +631,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
             assert(self.override_count <= limits.state_count_max);
             if (target.tag != .string) return countRejected(outcome);
             const name = self.store.text(target);
-            if (name.len < 2 or name.len > override_name_bytes_max) return countRejected(outcome);
+            if (!isStateName(name)) return countRejected(outcome);
             const scalar = switch (value.tag) {
                 .null_value, .dropped, .boolean, .number, .string => true,
                 else => false,
@@ -651,6 +664,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
         fn resetOverride(self: *Self, target: Value, outcome: *ActionOutcome) void {
             assert(self.override_count <= limits.state_count_max);
             if (target.tag != .string) return countRejected(outcome);
+            if (!isStateName(self.store.text(target))) return countRejected(outcome);
             const index = self.findOverride(self.store.text(target)) orelse return;
             // Swap-remove; order does not matter, each name appears once.
             self.override_count -= 1;
@@ -2287,6 +2301,64 @@ test "button actions set and reset state across runs" {
         const props = evaluator.store.span(result.root);
         try std.testing.expectEqualStrings(text, evaluator.store.text(props[0]));
     }
+}
+
+// Goal: a model-written `@Set` or `@Reset` target that is not a `$` name is rejected, not
+// stored. Method: each bad target is clicked, then the program runs again; a stored "ab"
+// override used to trip the `$` assertion on that run, and `@Reset("")` on the click.
+test "@Set and @Reset reject targets that are not $ names" {
+    const gpa = std.testing.allocator;
+    const program = try gpa.create(TestProgram);
+    defer gpa.destroy(program);
+    const evaluator = try gpa.create(Evaluator(test_limits.evaluate, TestProgram));
+    defer gpa.destroy(evaluator);
+    program.initInPlace();
+    evaluator.initInPlace();
+    const source =
+        \\$n = 1
+        \\root = Text("n" + $n)
+        \\bad = Action([@Set("ab", 1), @Set("$", 2), @Reset(""), @Reset("n"), @Set($n, 5)])
+        \\
+    ;
+    try program.build(source, null);
+    _ = evaluator.run(program, test_options);
+    const index = program.lookup("bad").?;
+    const action = evaluator.evaluate(.{ .step = .statement, .node = index });
+    const outcome = evaluator.runAction(action);
+    try std.testing.expectEqual(@as(u32, 1), outcome.applied);
+    try std.testing.expectEqual(@as(u32, 4), outcome.rejected);
+    try std.testing.expectEqual(@as(u32, 1), evaluator.override_count);
+    const result = evaluator.run(program, test_options);
+    const props = evaluator.store.span(result.root);
+    try std.testing.expectEqualStrings("n5", evaluator.store.text(props[0]));
+}
+
+// Goal: an action array that repeats one action is run once per element without breaking
+// the outcome's bound. Method: twelve copies of a twelve-step action of bad targets give
+// 144 rejections, far more than the run's values; the old bound asserted on the store.
+test "an action array repeating one action counts every step it visits" {
+    const gpa = std.testing.allocator;
+    const program = try gpa.create(TestProgram);
+    defer gpa.destroy(program);
+    const evaluator = try gpa.create(Evaluator(test_limits.evaluate, TestProgram));
+    defer gpa.destroy(evaluator);
+    program.initInPlace();
+    evaluator.initInPlace();
+    const source =
+        \\root = Text("x")
+        \\a = Action([@Reset(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)])
+        \\many = [a, a, a, a, a, a, a, a, a, a, a, a]
+        \\
+    ;
+    try program.build(source, null);
+    _ = evaluator.run(program, test_options);
+    const index = program.lookup("many").?;
+    const action = evaluator.evaluate(.{ .step = .statement, .node = index });
+    try std.testing.expectEqual(Tag.array, action.tag);
+    try std.testing.expect(evaluator.store.value_count < 144);
+    const outcome = evaluator.runAction(action);
+    try std.testing.expectEqual(@as(u32, 0), outcome.applied);
+    try std.testing.expectEqual(@as(u32, 144), outcome.rejected);
 }
 
 // Goal: one click reports at most `external_step_count_max` steps, and the step past it is
