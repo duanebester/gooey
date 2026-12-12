@@ -38,7 +38,7 @@ const assert = std.debug.assert;
 const Node = expression.Node;
 
 /// The evaluator's capacities, from the app's `ResourceLimits.openui.evaluate`.
-pub const Limits = std.meta.Child(@FieldType(@import("gooey").ResourceLimits, "openui")).Evaluate;
+pub const Limits = @import("gooey").ResourceLimits.OpenUI.Evaluate;
 
 pub fn validate(comptime self: Limits) void {
     // Container lengths double for pairs; doubling must not overflow `u32`.
@@ -419,7 +419,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
         override_count: u32,
         store: Store,
         program: ?*const P,
-        options: Options,
+        options: *const Options,
         work_count: u32,
         stack_count: u32,
         step_count: u32,
@@ -440,7 +440,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
             self.store = .{ .values = &self.values, .bytes = &self.bytes };
             self.loop_count = 0;
             self.program = null;
-            self.options = .{ .specs = &.{}, .functions = &.{}, .actions = &.{} };
+            self.options = &.{ .specs = &.{}, .functions = &.{}, .actions = &.{} };
             self.work_count = 0;
             self.stack_count = 0;
             self.step_count = 0;
@@ -451,7 +451,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
         }
 
         /// Evaluates `root` and the state defaults. Values stay valid until the next run.
-        pub fn run(self: *Self, program: *const P, options: Options) Result {
+        pub fn run(self: *Self, program: *const P, options: *const Options) Result {
             assert(options.specs.len > 0);
             assert(program.statement_count <= statement_max);
             assert(options.functions.len <= function_count_max);
@@ -491,7 +491,7 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
             return self.state_values[0..self.state_count];
         }
 
-        fn reset(self: *Self, program: *const P, options: Options) void {
+        fn reset(self: *Self, program: *const P, options: *const Options) void {
             assert(self.work_count == 0);
             assert(self.stack_count == 0);
             self.store.reset();
@@ -1749,7 +1749,7 @@ fn runTest(comptime limits: Limits, source: []const u8) !Result {
     program.initInPlace();
     evaluator.initInPlace();
     try program.build(source, null);
-    return evaluator.run(program, test_options);
+    return evaluator.run(program, &test_options);
 }
 
 test "the value pool and string arena fill exactly and fail one past" {
@@ -1838,12 +1838,12 @@ test "comparison work accumulates across sorts and resets on the next run" {
     program.initInPlace();
     evaluator.initInPlace();
     try program.build(text ++ "root = Col(\"s\", [@Sort(rows),@Sort(rows)])\n", null);
-    const over = evaluator.run(program, test_options);
+    const over = evaluator.run(program, &test_options);
     try std.testing.expectEqual(@as(?Limit, .steps), over.limit);
     try std.testing.expect(over.steps < limits.step_count_max);
     try std.testing.expect(isNull(over.root));
     try program.build(text ++ "root = Col(\"s\", @Sort(rows))\n", null);
-    const result = evaluator.run(program, test_options);
+    const result = evaluator.run(program, &test_options);
     try std.testing.expectEqual(Tag.component, result.root.tag);
     try std.testing.expectEqual(4096 - 4 * 513, evaluator.store.comparison_work_left);
 }
@@ -1887,10 +1887,10 @@ test "a reused evaluator gives the same tree after a failed run" {
     var lengths: [2]usize = undefined;
     for (outputs, 0..) |out, index| {
         try program.build("$a = 1\n$b = 2\nroot = Text(\"x\")\n", null);
-        const failed = evaluator.run(program, test_options);
+        const failed = evaluator.run(program, &test_options);
         try std.testing.expectEqual(@as(?Limit, .state), failed.limit);
         try program.build("root = Text(\"x\" + 1)\n", null);
-        const result = evaluator.run(program, test_options);
+        const result = evaluator.run(program, &test_options);
         var writer: std.Io.Writer = .fixed(out);
         try writeJson(&evaluator.store, test_specs, result.root, &writer);
         lengths[index] = writer.end;
@@ -1939,7 +1939,7 @@ fn rootJson(source: []const u8, out: []u8) ![]const u8 {
     program.initInPlace();
     evaluator.initInPlace();
     try program.build(source, null);
-    const result = evaluator.run(program, test_options);
+    const result = evaluator.run(program, &test_options);
     try std.testing.expectEqual(@as(?Limit, null), result.limit);
     var writer: std.Io.Writer = .fixed(out);
     try writeJson(&evaluator.store, test_specs, result.root, &writer);
@@ -2014,7 +2014,7 @@ test "button actions set and reset state across runs" {
         text,
         round,
     | {
-        _ = evaluator.run(program, test_options);
+        _ = evaluator.run(program, &test_options);
         const index = program.lookup(name).?;
         const action = evaluator.evaluate(.{ .step = .statement, .node = index });
         steps[round % 2] = action;
@@ -2028,7 +2028,7 @@ test "button actions set and reset state across runs" {
         } else {
             try std.testing.expectEqual(@as(usize, 0), outcome.external().len);
         }
-        const result = evaluator.run(program, test_options);
+        const result = evaluator.run(program, &test_options);
         const props = evaluator.store.span(result.root);
         try std.testing.expectEqualStrings(text, evaluator.store.text(props[0]));
     }
@@ -2052,14 +2052,14 @@ test "@Set and @Reset reject targets that are not $ names" {
         \\
     ;
     try program.build(source, null);
-    _ = evaluator.run(program, test_options);
+    _ = evaluator.run(program, &test_options);
     const index = program.lookup("bad").?;
     const action = evaluator.evaluate(.{ .step = .statement, .node = index });
     const outcome = evaluator.runAction(action);
     try std.testing.expectEqual(@as(u32, 1), outcome.applied);
     try std.testing.expectEqual(@as(u32, 4), outcome.rejected);
     try std.testing.expectEqual(@as(u32, 1), evaluator.override_count);
-    const result = evaluator.run(program, test_options);
+    const result = evaluator.run(program, &test_options);
     const props = evaluator.store.span(result.root);
     try std.testing.expectEqualStrings("n5", evaluator.store.text(props[0]));
 }
@@ -2082,7 +2082,7 @@ test "an action array repeating one action counts every step it visits" {
         \\
     ;
     try program.build(source, null);
-    _ = evaluator.run(program, test_options);
+    _ = evaluator.run(program, &test_options);
     const index = program.lookup("many").?;
     const action = evaluator.evaluate(.{ .step = .statement, .node = index });
     try std.testing.expectEqual(Tag.array, action.tag);
@@ -2115,7 +2115,7 @@ test "an action fills the external step limit exactly and rejects one past" {
     comptime assert(external_step_count_max == 8);
     try program.build(source, null);
     for ([_][]const u8{ "full", "over" }, [_]u32{ 0, 1 }) |name, rejected| {
-        _ = evaluator.run(program, test_options);
+        _ = evaluator.run(program, &test_options);
         const action = evaluator.evaluate(.{ .step = .statement, .node = program.lookup(name).? });
         const outcome = evaluator.runAction(action);
         try std.testing.expectEqual(rejected, outcome.rejected);

@@ -115,6 +115,8 @@ pub const ResourceLimits = struct {
     /// Generated UI (the gooey-openui package): null unless the app renders model replies.
     openui: ?GenUILimits = null,
 
+    pub const OpenUI = GenUILimits;
+
     pub const profile_names = rung_names ++ [_][]const u8{
         "embedded", "iphone_standard", "video_4k",
     };
@@ -996,6 +998,38 @@ pub const GenUILimits = struct {
     evaluate: Evaluate,
     render: Render,
 
+    /// A 64 KiB source reply with room for the surrounding UI on ResourceLimits.standard.
+    pub const chat: GenUILimits = .{
+        .program = .{
+            .source_bytes_max = 64 * 1024,
+            .token_count_max = 16 * 1024,
+            .statement_count_max = 1024,
+            .node_count_max = 16 * 1024,
+            .extra_count_max = 16 * 1024,
+            .unresolved_count_max = 256,
+        },
+        .evaluate = .{
+            .value_count_max = 16 * 1024,
+            .string_bytes_max = 256 * 1024,
+            .work_count_max = 4096,
+            .stack_count_max = 4096,
+            .step_count_max = 64 * 1024,
+            .state_count_max = 256,
+            .sort_count_max = 1024,
+            .override_text_bytes_max = 1024,
+            .loop_depth_max = 16,
+        },
+        .render = .{
+            .box_depth_max = 48,
+            .visit_count_max = 2048,
+            .stack_count_max = 2048,
+            .push_count_max = 16 * 1024,
+            .text_bytes_max = 4096,
+            .text_bytes_frame_max = 6144,
+            .element_count_frame_max = 1024,
+        },
+    };
+
     pub const Program = struct {
         source_bytes_max: u32,
         token_count_max: u32,
@@ -1022,7 +1056,7 @@ pub const GenUILimits = struct {
         work_count_max: u32,
         /// Operands waiting for their parent; bounds nesting depth times arity.
         stack_count_max: u32,
-        /// Tasks per run, across state defaults and the root.
+        /// Tasks per evaluation, and independently lists and arguments per click.
         step_count_max: u32,
         /// `$` names, declared or read.
         state_count_max: u32,
@@ -1082,6 +1116,14 @@ pub const GenUILimits = struct {
         if (checkCeilings(Program, .openui, &self.program)) |violation| return violation;
         if (checkCeilings(Evaluate, .openui, &self.evaluate)) |violation| return violation;
         if (checkCeilings(Render, .openui, &self.render)) |violation| return violation;
+        if (self.render.text_bytes_max > self.render.text_bytes_frame_max) {
+            return relationship(
+                .openui,
+                "render.text_bytes_max",
+                self.render.text_bytes_max,
+                self.render.text_bytes_frame_max,
+            );
+        }
         return null;
     }
 
@@ -2929,4 +2971,23 @@ test "the openui budget needs box depth headroom, its ceilings, and nonzero fiel
     limits.openui = GenUILimits.ceiling;
     limits.openui.?.evaluate.loop_depth_max = 0;
     try std.testing.expectEqual(Violation.Rule.zero, limits.check().?.rule);
+}
+
+test "chat fits standard and rejects generated work beyond the host frame" {
+    var limits = ResourceLimits.standard;
+    limits.openui = .chat;
+    try std.testing.expect(limits.check() == null);
+    const render = &limits.openui.?.render;
+    const reserve = GenUILimits.Render.app_box_depth_reserve;
+    render.element_count_frame_max = limits.a11y.element_count_max - reserve;
+    render.text_bytes_frame_max = limits.paint.glyph_count_frame_max;
+    try std.testing.expect(limits.check() == null);
+    render.element_count_frame_max += 1;
+    try std.testing.expectEqualStrings("render.element_count_frame_max", limits.check().?.field);
+    render.element_count_frame_max -= 1;
+    render.text_bytes_frame_max += 1;
+    try std.testing.expectEqualStrings("render.text_bytes_frame_max", limits.check().?.field);
+    render.text_bytes_frame_max -= 1;
+    render.text_bytes_max = render.text_bytes_frame_max + 1;
+    try std.testing.expectEqualStrings("render.text_bytes_max", limits.check().?.field);
 }

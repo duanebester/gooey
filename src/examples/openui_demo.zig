@@ -10,58 +10,13 @@ const Cx = gooey.Cx;
 
 const assert = std.debug.assert;
 
-/// Every openui capacity comes from the app's budget, the one passed to `gooey.App`:
-/// `large`, with the text path raised for long prose, and the starting generated-UI
-/// budget from the gooey-openui README.
 const app_limits = blk: {
-    const Limits = gooey.ResourceLimits;
-    var value = Limits.large;
-    value.build.text_bytes_frame_max = @FieldType(Limits, "build").ceiling.text_bytes_frame_max;
-    // The ceilings less the debugger overlay's 300 glyphs, which Debug builds reserve on
-    // top of the app's budget.
-    const text_ceiling = @FieldType(Limits, "text").ceiling;
-    value.paint.glyph_count_frame_max = Limits.ceiling.paint.glyph_count_frame_max - 300;
-    value.text = text_ceiling;
-    value.text.glyph_cache_count_max = text_ceiling.glyph_cache_count_max - 300;
-    value.openui = .{
-        .program = .{
-            .source_bytes_max = 64 * 1024,
-            .token_count_max = 16 * 1024,
-            .statement_count_max = 1024,
-            .node_count_max = 16 * 1024,
-            .extra_count_max = 16 * 1024,
-            .unresolved_count_max = 256,
-        },
-        .evaluate = .{
-            .value_count_max = 16 * 1024,
-            .string_bytes_max = 256 * 1024,
-            .work_count_max = 4096,
-            .stack_count_max = 4096,
-            .step_count_max = 64 * 1024,
-            .state_count_max = 256,
-            .sort_count_max = 1024,
-            .override_text_bytes_max = 1024,
-            .loop_depth_max = 16,
-        },
-        .render = .{
-            .box_depth_max = 48,
-            .visit_count_max = 2048,
-            .stack_count_max = 2048,
-            .push_count_max = 16 * 1024,
-            .text_bytes_max = 4096,
-            .text_bytes_frame_max = 6144,
-            .element_count_frame_max = 1024,
-        },
-    };
+    var value = gooey.ResourceLimits.standard;
+    value.openui = .chat;
     break :blk value;
 };
 const genui_limits = app_limits.openui.?;
 const Reply = openui.Reply(genui_limits);
-const evaluate_options: openui.evaluate.Options = .{
-    .specs = openui.render.specs,
-    .functions = &.{},
-    .actions = &.{},
-};
 const render_limits = genui_limits.render;
 
 const response =
@@ -119,7 +74,6 @@ const response =
 /// Bytes revealed per second: roughly a fast model's output rate.
 const bytes_per_second: u64 = 600;
 const frame_ms: u32 = 16;
-const name_bytes_max: u32 = 32;
 
 comptime {
     assert(response.len <= genui_limits.program.source_bytes_max);
@@ -150,14 +104,14 @@ pub const State = struct {
 };
 
 fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
-    state.reply.initInPlace(evaluate_options);
+    state.reply.init_in_place();
     assert(state.reply.text().len == 0);
 }
 
 pub const App = gooey.App(State, render, .{
     .title = "OpenUI stream",
     .width = 760,
-    .height = 940,
+    .height = 700,
     .limits = app_limits,
     .on_init = onInit,
 });
@@ -194,8 +148,11 @@ pub fn render(cx: *Cx) void {
         .gap = 16,
         .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
     } });
-    const stats = state.reply.render(cx, cx.on(State.press, .{ .arg = @as(u32, 0) }));
-    footer(cx, state, length, stats, state.reply.status().limit);
+    const stats = state.reply.render(cx, .{
+        .on_button = cx.on(State.press, .{ .arg = @as(u32, 0) }),
+    });
+    const status = state.reply.status();
+    footer(cx, state, length, stats, status.limit orelse status.degraded);
     cx.endBox();
 }
 
@@ -203,8 +160,8 @@ fn footer(
     cx: *Cx,
     state: *const State,
     length: u32,
-    stats: openui.render.Stats,
-    evaluate_limit: ?openui.evaluate.Limit,
+    stats: openui.Stats,
+    evaluate_limit: ?openui.Limit,
 ) void {
     assert(length <= response.len);
     assert(stats.visits <= render_limits.visit_count_max);

@@ -26,9 +26,23 @@ const evaluate = @import("evaluate.zig");
 const render_mod = @import("render.zig");
 
 const assert = std.debug.assert;
-const GenUILimits = std.meta.Child(@FieldType(gooey.ResourceLimits, "openui"));
+const GenUILimits = gooey.ResourceLimits.OpenUI;
 const Value = evaluate.Value;
 
+const standard_options: evaluate.Options = .{
+    .specs = render_mod.specs,
+    .functions = &.{},
+    .actions = &.{},
+};
+
+pub const Status = struct {
+    text_bytes: u32,
+    finished: bool,
+    build_error: ?program_mod.Error,
+    limit: ?evaluate.Limit,
+    /// A local failure, such as an oversized sort, that left the rest of the tree usable.
+    degraded: ?evaluate.Limit,
+};
 pub const FeedError = error{TextTooLarge};
 const Dirty = enum { clean, evaluate_state, parse };
 
@@ -50,7 +64,6 @@ pub fn Reply(comptime limits: GenUILimits) type {
         program: Program,
         evaluator: Evaluator,
         stack: [limits.render.stack_count_max]render_mod.Item,
-        options: evaluate.Options,
         result: evaluate.Result,
         /// Each rendered Button's action, by ordinal, from the latest frame.
         button_actions: [button_count_max]Value,
@@ -68,22 +81,10 @@ pub fn Reply(comptime limits: GenUILimits) type {
 
         const Self = @This();
 
-        pub const Status = struct {
-            text_bytes: u32,
-            finished: bool,
-            build_error: ?program_mod.Error,
-            /// An evaluation limit that stopped the run, the limit to raise.
-            limit: ?evaluate.Limit,
-        };
-
         /// Large: create it on the heap during initialization and initialize it here.
-        /// `options` names the component catalog and the app's functions and actions;
-        /// `render.specs` is the standard catalog `render` draws.
-        pub noinline fn initInPlace(self: *Self, options: evaluate.Options) void {
-            assert(options.specs.len > 0);
+        pub noinline fn init_in_place(self: *Self) void {
             self.program.initInPlace();
             self.evaluator.initInPlace();
-            self.options = options;
             self.text_bytes = 0;
             self.result = .{
                 .root = evaluate.null_value,
@@ -105,6 +106,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.evaluator.clearOverrides();
             self.result.root = evaluate.null_value;
             self.result.limit = null;
+            self.result.degraded = null;
             self.build_error = null;
             self.dirty = .clean;
             self.finished = false;
@@ -162,7 +164,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
 
         /// A step argument's text, such as `@ToAssistant`'s message or `@OpenUrl`'s url,
         /// or null when it is not a string. Valid until the next `update`.
-        pub fn argText(self: *const Self, arg: Value) ?[]const u8 {
+        pub fn arg_text(self: *const Self, arg: Value) ?[]const u8 {
             assert(@backingInt(arg.tag) <= @backingInt(evaluate.Tag.binding));
             if (arg.tag != .string) return null;
             const result = self.evaluator.store.text(arg);
@@ -172,22 +174,24 @@ pub fn Reply(comptime limits: GenUILimits) type {
 
         /// Writes a step argument as JSON, such as `@ToAssistant`'s hidden `context`,
         /// for the app to pass to the model. Iterative, with a fixed stack.
-        pub fn writeArgJson(self: *const Self, arg: Value, writer: *std.Io.Writer) !void {
+        pub fn write_arg_json(self: *const Self, arg: Value, writer: *std.Io.Writer) !void {
             assert(@backingInt(arg.tag) <= @backingInt(evaluate.Tag.binding));
-            assert(self.options.specs.len > 0);
-            try evaluate.writeJson(&self.evaluator.store, self.options.specs, arg, writer);
+            assert(render_mod.specs.len > 0);
+            try evaluate.writeJson(&self.evaluator.store, render_mod.specs, arg, writer);
         }
 
         /// Rebuilds if anything changed, then draws the tree. `on_button` is the app's
         /// handler, bound with a `u32` argument; a click sends the button's ordinal.
-        pub fn render(self: *Self, cx: *gooey.Cx, on_button: ?gooey.Handler) render_mod.Stats {
+        pub fn render(self: *Self, cx: *gooey.Cx, options: struct {
+            on_button: ?gooey.Handler = null,
+        }) render_mod.Stats {
             assert(self.text_bytes <= text_bytes_max);
             self.update();
             assert(self.dirty == .clean);
             const store = &self.evaluator.store;
             const stats = render_mod.render(cx, limits.render, store, self.result.root, &.{
                 .stack = &self.stack,
-                .on_button = on_button,
+                .on_button = options.on_button,
                 .button_actions = &self.button_actions,
                 .button_labels = &self.button_labels,
             });
@@ -215,12 +219,13 @@ pub fn Reply(comptime limits: GenUILimits) type {
                     self.build_error = err;
                     self.result.root = evaluate.null_value;
                     self.result.limit = null;
+                    self.result.degraded = null;
                     return;
                 };
                 self.build_error = null;
             }
             assert(self.build_error == null);
-            self.result = self.evaluator.run(&self.program, self.options);
+            self.result = self.evaluator.run(&self.program, &standard_options);
             assert(self.result.root.tag == .component or self.result.root.tag == .null_value);
         }
 
@@ -236,6 +241,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
                 .text_bytes = self.text_bytes,
                 .finished = self.finished,
                 .build_error = self.build_error,
+                .degraded = self.result.degraded,
                 .limit = self.result.limit,
             };
         }
@@ -244,15 +250,10 @@ pub fn Reply(comptime limits: GenUILimits) type {
 
 const test_limits = @import("test_limits.zig").limits;
 const TestReply = Reply(test_limits);
-const test_options: evaluate.Options = .{
-    .specs = render_mod.specs,
-    .functions = &.{},
-    .actions = &.{},
-};
 
 fn createTestReply() !*TestReply {
     const reply = try std.testing.allocator.create(TestReply);
-    reply.initInPlace(test_options);
+    reply.init_in_place();
     return reply;
 }
 
@@ -319,7 +320,7 @@ test "press reports external steps with their arguments in click order" {
     const State = struct { reply: *TestReply = undefined };
     const App = gooey.App(State, struct {
         fn render(cx: *gooey.Cx) void {
-            _ = cx.state(State).reply.render(cx, null);
+            _ = cx.state(State).reply.render(cx, .{});
         }
     }.render, .{ .title = "press", .width = 800, .height = 600, .limits = .small });
     const app = try std.testing.allocator.create(App);
@@ -342,25 +343,25 @@ test "press reports external steps with their arguments in click order" {
     try std.testing.expectEqual(@as(usize, 1), label.external().len);
     try std.testing.expectEqualStrings("ToAssistant", label.external()[0].name);
     try std.testing.expectEqual(@as(usize, 1), label.external()[0].args.len);
-    const message = reply.argText(label.external()[0].args[0]).?;
+    const message = reply.arg_text(label.external()[0].args[0]).?;
     try std.testing.expectEqualStrings("Tell me more", message);
 
     const bare = reply.press(1);
     try std.testing.expectEqual(@as(usize, 1), bare.external().len);
-    try std.testing.expectEqualStrings("hello", reply.argText(bare.external()[0].args[0]).?);
+    try std.testing.expectEqualStrings("hello", reply.arg_text(bare.external()[0].args[0]).?);
 
     const plan = reply.press(2);
     const steps = plan.external();
     try std.testing.expectEqual(@as(usize, 2), steps.len);
     try std.testing.expectEqualStrings("ToAssistant", steps[0].name);
-    try std.testing.expectEqualStrings("Why?", reply.argText(steps[0].args[0]).?);
-    try std.testing.expectEqual(@as(?[]const u8, null), reply.argText(steps[0].args[1]));
+    try std.testing.expectEqualStrings("Why?", reply.arg_text(steps[0].args[0]).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), reply.arg_text(steps[0].args[1]));
     var buffer: [64]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
-    try reply.writeArgJson(steps[0].args[1], &writer);
+    try reply.write_arg_json(steps[0].args[1], &writer);
     try std.testing.expectEqualStrings("{\"id\":42}", writer.buffered());
     try std.testing.expectEqualStrings("OpenUrl", steps[1].name);
-    try std.testing.expectEqualStrings("https://x.dev", reply.argText(steps[1].args[0]).?);
+    try std.testing.expectEqualStrings("https://x.dev", reply.arg_text(steps[1].args[0]).?);
 }
 
 // Goal: a click queued before `reset` or a rebuild is ignored instead of crashing or reading
@@ -372,7 +373,7 @@ test "press after reset or a rebuild does nothing" {
     const State = struct { reply: *TestReply = undefined };
     const App = gooey.App(State, struct {
         fn render(cx: *gooey.Cx) void {
-            _ = cx.state(State).reply.render(cx, null);
+            _ = cx.state(State).reply.render(cx, .{});
         }
     }.render, .{ .title = "press", .width = 800, .height = 600, .limits = .small });
     const app = try std.testing.allocator.create(App);

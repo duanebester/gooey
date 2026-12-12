@@ -291,7 +291,7 @@ fn run_case(
             try program.buildCompleted(joined[0..end], "Stack");
             try std.testing.expectEqual(count, program.statement_count);
             try std.testing.expect(!program.incomplete);
-            try std.testing.expect(evaluator.run(program, evaluate_options).limit == null);
+            try std.testing.expect(evaluator.run(program, &evaluate_options).limit == null);
         }
         try program.build(joined[0..end], "Stack");
         try check_result(arena, program, evaluator, case.name, &expected);
@@ -322,7 +322,7 @@ fn check_result(
     failures += @intFromBool(!orphansMatch(program, expected.object.get("orphans").?));
     const incomplete = expected.object.get("incomplete").?.bool;
     failures += @intFromBool(incomplete != program.incomplete);
-    const result = evaluator.run(program, evaluate_options);
+    const result = evaluator.run(program, &evaluate_options);
     try std.testing.expect(result.limit == null);
     var out: std.Io.Writer.Allocating = .init(arena);
     try evaluate.writeJson(&evaluator.store, specs, result.root, &out.writer);

@@ -34,7 +34,7 @@ const Color = ui.Color;
 const Value = evaluate.Value;
 
 /// The renderer's capacities, from the app's `ResourceLimits.openui.render`.
-pub const Limits = std.meta.Child(@FieldType(@import("gooey").ResourceLimits, "openui")).Render;
+pub const Limits = @import("gooey").ResourceLimits.OpenUI.Render;
 
 /// Relationships among these limits. The one with core's box depth is checked by
 /// `ResourceLimits.check`, and again by `render` against `cx.limits()`.
@@ -536,7 +536,7 @@ const Harness = struct {
     /// Builds `source` and renders one frame; a panic anywhere fails the test.
     fn frame(self: *Harness, source: []const u8) !Stats {
         try self.program.build(source, root_component);
-        const result = self.evaluator.run(self.program, test_options);
+        const result = self.evaluator.run(self.program, &test_options);
         try std.testing.expectEqual(@as(?evaluate.Limit, null), result.limit);
         self.app.state.root = result.root;
         self.app.window.render_requested = true;

@@ -17,6 +17,7 @@
 const std = @import("std");
 const gooey = @import("gooey");
 const openui = @import("gooey-openui");
+const reference = openui.internals;
 const vopr = @import("vopr.zig");
 
 const assert = std.debug.assert;
@@ -65,11 +66,11 @@ const app_limits = blk: {
     break :blk value;
 };
 const genui_limits = app_limits.openui.?;
-const Program = openui.program.Program(genui_limits.program);
+const Program = reference.program.Program(genui_limits.program);
 const Reply = openui.Reply(genui_limits);
-const Evaluator = openui.evaluate.Evaluator(genui_limits.evaluate, Program);
-const evaluate_options: openui.evaluate.Options = .{
-    .specs = openui.render.specs,
+const Evaluator = reference.evaluate.Evaluator(genui_limits.evaluate, Program);
+const evaluate_options: reference.evaluate.Options = .{
+    .specs = reference.render.specs,
     .functions = &.{},
     .actions = &.{},
 };
@@ -161,13 +162,13 @@ pub const State = struct {
     fn checkPress(
         self: *const State,
         ordinal: u32,
-        steps: []const openui.evaluate.ExternalStep,
+        steps: []const openui.Action,
     ) void {
         assert(steps.len > 0);
         if (ordinal < complete_button_count and steps.len == 1) {
             const step = steps[0];
             if (std.mem.eql(u8, step.name, "ToAssistant") and step.args.len == 1) {
-                const label = self.reply.argText(step.args[0]) orelse "";
+                const label = self.reply.arg_text(step.args[0]) orelse "";
                 if (std.mem.eql(u8, label, button_labels[ordinal])) return;
             }
         }
@@ -179,7 +180,7 @@ pub const State = struct {
 };
 
 fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
-    state.reply.initInPlace(evaluate_options);
+    state.reply.init_in_place();
     assert(state.presses == 0);
 }
 
@@ -208,7 +209,9 @@ pub fn render(cx: *Cx) void {
         if (length == response.len) state.reply.finish();
         state.fed_length = length;
     }
-    const stats = state.reply.render(cx, cx.on(State.press, .{ .arg = @as(u32, 0) }));
+    const stats = state.reply.render(cx, .{
+        .on_button = cx.on(State.press, .{ .arg = @as(u32, 0) }),
+    });
     const reply_status = state.reply.status();
     assert(reply_status.build_error == null);
     assert(reply_status.limit == null);
@@ -352,7 +355,7 @@ pub const OpenUIStreamModel = struct {
         self.generation_seen = status.generation;
         buildPrefix(&self.program, status.length) catch |err|
             std.debug.panic("vopr openui: model build failed: {t}", .{err});
-        const result = self.evaluator.run(&self.program, evaluate_options);
+        const result = self.evaluator.run(&self.program, &evaluate_options);
         assert(result.limit == null);
         const expected = countTree(&self.evaluator.store, result.root);
         if (expected.components != status.visits) {
@@ -402,10 +405,10 @@ const Counts = struct { components: u32, buttons: u32 };
 
 /// Components reachable from the root through children lists, the ones the renderer
 /// visits, counted with an explicit stack.
-fn countTree(store: *const openui.evaluate.Store, root: openui.evaluate.Value) Counts {
+fn countTree(store: *const reference.evaluate.Store, root: reference.evaluate.Value) Counts {
     var counts: Counts = .{ .components = 0, .buttons = 0 };
     if (root.tag != .component) return counts;
-    var stack: [value_walk_max]openui.evaluate.Value = undefined;
+    var stack: [value_walk_max]reference.evaluate.Value = undefined;
     stack[0] = root;
     var count: u32 = 1;
     var steps: u32 = 0;
@@ -415,11 +418,11 @@ fn countTree(store: *const openui.evaluate.Store, root: openui.evaluate.Value) C
         const value = stack[count];
         if (value.tag != .component) continue;
         counts.components += 1;
-        if (std.mem.eql(u8, openui.render.specs[value.component].name, "Button")) {
+        if (std.mem.eql(u8, reference.render.specs[value.component].name, "Button")) {
             counts.buttons += 1;
         }
         const props = store.span(value);
-        for (openui.render.specs[value.component].props, props) |prop, child| {
+        for (reference.render.specs[value.component].props, props) |prop, child| {
             if (prop.type != .children) continue;
             if (child.tag != .array) continue;
             for (store.span(child)) |element| {
@@ -462,10 +465,10 @@ fn checkComplete(frame: *const records.Frame, expected: Counts) void {
 /// Builds `response[0..length]` as the app shows it: only completed statements while text
 /// arrives, and everything once the stream ends. The app and the model share it, so both
 /// see the same program for a prefix.
-fn buildPrefix(program: *Program, length: u32) openui.program.Error!void {
+fn buildPrefix(program: *Program, length: u32) reference.program.Error!void {
     assert(length <= response.len);
     assert(program.pool.nodes.len > 0);
-    const root = openui.render.root_component;
+    const root = reference.render.root_component;
     if (length < response.len) return program.buildCompleted(response[0..length], root);
     return program.build(response[0..length], root);
 }

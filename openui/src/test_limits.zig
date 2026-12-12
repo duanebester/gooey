@@ -2,7 +2,7 @@
 //! Not exported: apps choose their own values (see the "Resource limits" section of the
 //! package README). Small on purpose, so boundary tests reach every limit quickly.
 const ResourceLimits = @import("gooey").ResourceLimits;
-const GenUILimits = @import("std").meta.Child(@FieldType(ResourceLimits, "openui"));
+const GenUILimits = ResourceLimits.OpenUI;
 
 pub const limits: GenUILimits = .{
     .program = .{

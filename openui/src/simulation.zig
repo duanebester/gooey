@@ -355,7 +355,7 @@ const Machine = struct {
         var items: [128]diagnostics.Diagnostic = undefined;
         var list: diagnostics.List = .{ .items = &items };
         diagnostics.collect(self.program, .{ .specs = specs, .functions = &.{} }, &list);
-        const result = self.evaluator.run(self.program, options);
+        const result = self.evaluator.run(self.program, &options);
         out.* = .{ .bytes = out.bytes, .limit = result.limit };
         var writer: std.Io.Writer = .fixed(out.bytes);
         writeOutput(self.evaluator, result.root, &writer) catch {
