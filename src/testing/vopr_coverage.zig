@@ -49,6 +49,8 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
             .complete_frames = 1,
             .presses_stale = 1,
             .resets = 1,
+            .documents = 2,
+            .ordered_plans = 1,
         },
         .dynamic_counters => .{
             .adds_reused = 10,
