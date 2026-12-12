@@ -3,13 +3,13 @@
 //! and statements the entry never reaches.
 //!
 //! Resource sketch, for this package's test budget (a long chat response, 16 KiB of source):
-//! - Resident: about 200 KiB per program, all reserved when the program is created:
+//! - Resident: about 210 KiB per program, all reserved when the program is created:
 //!   two prepare buffers (32 KiB), tokens (48 KiB), nodes (64 KiB), child lists and the
-//!   reachability stack (16 KiB each), and statement tables (under 8 KiB).
-//! - Work per build: one pass each for preparation, lexing, and splitting, one parse per
-//!   statement, and one walk of every node the entry reaches. A name lookup scans the
-//!   statement table, so resolving is at most `statement_count_max` comparisons per
-//!   reference: 256 × 4096 in the worst case, about a million short comparisons.
+//!   walk and edge buffers (16 KiB each), statement tables and bit sets (under 12 KiB).
+//! - The name index reuses split storage. One in-place heap sort per build takes
+//!   O(statements log statements) comparisons, then at most nine binary search
+//!   steps per lookup at 256 statements. Pending propagation queues each statement once
+//!   and follows at most 4096 reverse edges, reusing the walk, edge and DFS buffers.
 const std = @import("std");
 const lexer = @import("lexer.zig");
 const prepare = @import("prepare.zig");
@@ -59,7 +59,10 @@ pub fn Program(comptime limits: Limits) type {
         fenced: [bytes]u8,
         stripped: [bytes]u8,
         tokens: [limits.token_count_max]Token,
-        splits: [limits.statement_count_max]statements.Statement,
+        names: union {
+            splits: [limits.statement_count_max]statements.Statement,
+            sorted: [limits.statement_count_max]u32,
+        },
         nodes: [limits.node_count_max]Node,
         extra: [limits.extra_count_max]u32,
         walk: [limits.node_count_max]u32,
@@ -109,6 +112,7 @@ pub fn Program(comptime limits: Limits) type {
             self.text = "";
             self.token_count = 0;
             self.statement_count = 0;
+            self.names = .{ .sorted = undefined };
             self.unresolved_count = 0;
             self.incomplete = false;
             self.entry = null;
@@ -148,12 +152,14 @@ pub fn Program(comptime limits: Limits) type {
             self.token_count = lexed.count;
             // Appendix B: the input ended inside an unclosed string or bracket.
             self.incomplete = lexed.incomplete or bracketsOpen(self.tokens[0..lexed.count]);
-            const split = try statements.split(self.tokens[0..lexed.count], &self.splits);
+            self.names = .{ .splits = undefined };
+            const split = try statements.split(self.tokens[0..lexed.count], &self.names.splits);
             const used = if (mode == .completed) split.complete_count else split.count;
             // Only the ignored tail can be open; what is built is whole.
             if (mode == .completed) self.incomplete = false;
             assert(used <= split.count);
             try self.parseStatements(used);
+            self.index_names();
             self.markScoped();
             if (mode == .completed) self.holdPending();
             self.findEntry(root_component);
@@ -192,16 +198,45 @@ pub fn Program(comptime limits: Limits) type {
             return self.text[start..self.tokens[statement.end - 1].end];
         }
 
+        /// Sort equal names newest first so a lower bound finds the live definition.
+        fn index_names(self: *Self) void {
+            assert(self.statement_count <= limits.statement_count_max);
+            self.names = .{ .sorted = undefined };
+            const sorted = self.names.sorted[0..self.statement_count];
+            for (sorted, 0..) |*slot, index| slot.* = @intCast(index);
+            std.sort.heap(u32, sorted, @as(*const Self, self), index_names_less);
+        }
+
+        fn index_names_less(self: *const Self, left: u32, right: u32) bool {
+            assert(left < self.statement_count);
+            assert(right < self.statement_count);
+            return switch (std.mem.order(u8, self.nameOf(left), self.nameOf(right))) {
+                .lt => true,
+                .eq => left > right,
+                .gt => false,
+            };
+        }
+
         /// The statement a name refers to: the last definition wins (section 2.4).
         pub fn lookup(self: *const Self, name: []const u8) ?u32 {
             assert(name.len > 0);
             assert(self.statement_count <= limits.statement_count_max);
-            var index = self.statement_count;
-            while (index > 0) {
-                index -= 1;
-                if (std.mem.eql(u8, self.nameOf(index), name)) return index;
+            var start: u32 = 0;
+            var end = self.statement_count;
+            var found: ?u32 = null;
+            while (start < end) {
+                const middle = start + @divFloor(end - start, 2);
+                const index = self.names.sorted[middle];
+                switch (std.mem.order(u8, self.nameOf(index), name)) {
+                    .lt => start = middle + 1,
+                    .gt => end = middle,
+                    .eq => {
+                        found = index;
+                        end = middle;
+                    },
+                }
             }
-            return null;
+            return found;
         }
 
         /// The current definition of its name: no later statement redefines it.
@@ -231,8 +266,8 @@ pub fn Program(comptime limits: Limits) type {
         /// A statement whose value is missing an operand is dropped (section 4, rule 2).
         fn parseStatements(self: *Self, split_count: u32) Error!void {
             assert(self.statement_count == 0);
-            assert(split_count <= self.splits.len);
-            for (self.splits[0..split_count]) |split| {
+            assert(split_count <= self.names.splits.len);
+            for (self.names.splits[0..split_count]) |split| {
                 if (split.value_start == split.value_end) continue;
                 const range: expression.Range = .{
                     .start = split.value_start,
@@ -516,55 +551,79 @@ pub fn Program(comptime limits: Limits) type {
         /// Streaming only: drops each statement that computes with a name not yet defined,
         /// so `note.length < 30 ? Card(...) : null` waits for `note` instead of showing a
         /// branch that flips when `note` arrives. A missing name in a component or list
-        /// slot is the normal top-down placeholder and holds nothing back. Dropping one
-        /// statement can strand another, so marking repeats until a pass changes nothing.
-        ///
-        /// Work: one walk of every node and one lookup per computed-with reference, then at
-        /// most `statement_count` passes over those references. Usually one or two passes.
+        /// slot is the normal top-down placeholder and holds nothing back. Only cycles
+        /// downstream of a missing name are held. Each dependent is queued at most once.
         fn holdPending(self: *Self) void {
             assert(self.unresolved_count == 0);
             assert(self.entry == null);
-            self.collectValueUses();
-            var held: std.StaticBitSet(limits.statement_count_max) = .empty;
-            var pass: u32 = 0;
-            while (pass <= self.statement_count) : (pass += 1) {
-                if (!self.markHeld(&held)) break;
-            } else unreachable; // Each changing pass holds one more statement.
-            self.dropHeld(&held);
-            assert(self.statement_count <= limits.statement_count_max);
+            var pending: Pending = .{};
+            self.collectValueUses(&pending);
+            if (pending.count == 0) return;
+            var head: u32 = 0;
+            while (head < pending.count) : (head += 1) {
+                assert(pending.count <= self.statement_count);
+                const target = self.dfs[head].statement;
+                assert(pending.held.isSet(target));
+                var edge = self.edge_start[target];
+                while (edge < self.pool.node_count) : (edge = self.edges[edge]) {
+                    // Edges are prepended in descending slot order, so links only advance.
+                    assert(self.edges[edge] > edge);
+                    self.enqueue_held(&pending, self.walk[edge]);
+                }
+            }
+            self.dropHeld(&pending.held);
         }
 
-        /// Records, per statement, the statements its computed-with references name, or
-        /// `missing`, in `edges` and `edge_start` (rebuilt later by `collectEdges`).
-        fn collectValueUses(self: *Self) void {
-            var edge_count: u32 = 0;
+        const Pending = struct {
+            held: std.StaticBitSet(limits.statement_count_max) = .empty,
+            count: u32 = 0,
+        };
+
+        fn enqueue_held(self: *Self, pending: *Pending, index: u32) void {
+            assert(index < self.statement_count);
+            if (pending.held.isSet(index)) return;
+            assert(pending.count < self.statement_count);
+            pending.held.set(index);
+            self.dfs[pending.count].statement = index;
+            pending.count += 1;
+        }
+
+        /// Each computed reference either seeds the queue or prepends a dependent to
+        /// its target's list. The walk stack holds unvisited nodes at the front; each
+        /// reverse edge consumes one visited node's space at the back. `collectEdges`
+        /// rebuilds the forward graph after propagation.
+        fn collectValueUses(self: *Self, pending: *Pending) void {
+            var first_edge = self.pool.node_count;
             assert(self.statement_count < self.edge_start.len);
+            @memset(self.edge_start[0..self.statement_count], first_edge);
             for (self.statementSlice(), 0..) |statement, index| {
-                self.edge_start[index] = edge_count;
                 self.value_use.unset(statement.value);
                 var count: u32 = 1;
+                assert(count <= first_edge);
                 self.walk[0] = statement.value;
                 while (count > 0) {
-                    assert(count <= self.pool.node_count);
+                    assert(count <= first_edge);
                     count -= 1;
                     const at = self.walk[count];
                     const node = self.nodes[at];
                     const computed = self.value_use.isSet(at) and !self.scoped.isSet(at);
                     if (node.kind == .reference and computed) {
-                        // Each reference node is one edge, so edges never outnumber nodes.
-                        assert(edge_count < self.edges.len);
-                        const target = self.lookup(self.tokenText(node.a));
-                        self.edges[edge_count] = target orelse missing;
-                        edge_count += 1;
+                        const target = self.lookup(self.tokenText(node.a)) orelse {
+                            self.enqueue_held(pending, @intCast(index));
+                            continue;
+                        };
+                        assert(count < first_edge);
+                        first_edge -= 1;
+                        self.walk[first_edge] = @intCast(index);
+                        self.edges[first_edge] = self.edge_start[target];
+                        self.edge_start[target] = first_edge;
+                        continue;
                     }
                     count = self.pushValueChildren(at, count);
+                    assert(count <= first_edge);
                 }
             }
-            self.edge_start[self.statement_count] = edge_count;
-            assert(edge_count <= self.pool.node_count);
         }
-
-        const missing = std.math.maxInt(u32);
 
         /// Pushes a node's children, marking those whose value is computed with: operands,
         /// a ternary condition, and `@` function arguments. Others inherit the parent's mark.
@@ -588,35 +647,26 @@ pub fn Program(comptime limits: Limits) type {
             return count;
         }
 
-        /// One marking pass; returns whether it held a new statement.
-        fn markHeld(self: *Self, held: *std.StaticBitSet(limits.statement_count_max)) bool {
-            assert(self.statement_count < self.edge_start.len);
-            var changed = false;
-            for (0..self.statement_count) |index| {
-                if (held.isSet(index)) continue;
-                const uses = self.edges[self.edge_start[index]..self.edge_start[index + 1]];
-                for (uses) |target| {
-                    if (target != missing) assert(target < self.statement_count);
-                    if (target == missing or held.isSet(target)) {
-                        held.set(index);
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-            return changed;
-        }
-
-        /// Compacts the statement table, keeping order, so held names stop resolving.
+        /// Stable compaction preserves the relative order of duplicate definitions.
+        /// Reuse the spent list heads as an old-to-new map to avoid sorting again.
         fn dropHeld(self: *Self, held: *const std.StaticBitSet(limits.statement_count_max)) void {
             const count_before = self.statement_count;
             var kept: u32 = 0;
             for (0..count_before) |index| {
                 if (held.isSet(index)) continue;
                 assert(kept <= index);
+                self.edge_start[index] = kept;
                 self.statement_table[kept] = self.statement_table[index];
                 kept += 1;
             }
+            var sorted_count: u32 = 0;
+            for (self.names.sorted[0..count_before]) |index| {
+                if (held.isSet(index)) continue;
+                assert(sorted_count < kept);
+                self.names.sorted[sorted_count] = self.edge_start[index];
+                sorted_count += 1;
+            }
+            assert(sorted_count == kept);
             self.statement_count = kept;
             assert(kept <= count_before);
         }
@@ -821,4 +871,61 @@ test "buildCompleted holds statements until computed-with names resolve" {
     // A complete `build` never holds back: missing names stay unresolved, as upstream.
     try program.build(head, null);
     try std.testing.expectEqual(@as(u32, 5), program.statement_count);
+}
+
+// The last statement strands every predecessor, one per pass in a forward rescan.
+// Duplicate edges must not enqueue a statement twice even when the queue fills exactly.
+test "a full forward chain propagates from its tail and reuses the entire index" {
+    const program = try std.testing.allocator.create(TestProgram);
+    defer std.testing.allocator.destroy(program);
+
+    program.initInPlace();
+    var source: [test_limits.source_bytes_max]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&source);
+    const last = test_limits.statement_count_max - 1;
+    for (0..last) |index| {
+        try writer.print("v{d}=v{d}+v{d}\n", .{ index, index + 1, index + 1 });
+    }
+    const prefix = writer.buffered().len;
+    try writer.print("v{d}=missing+missing\nend", .{last});
+    try program.buildCompleted(writer.buffered(), null);
+    try std.testing.expectEqual(0, program.statement_count);
+    try std.testing.expect(program.lookup("v0") == null);
+
+    writer.end = prefix;
+    try writer.print("v{d}=1\nend", .{last});
+    try program.buildCompleted(writer.buffered(), null);
+    try std.testing.expectEqual(test_limits.statement_count_max, program.statement_count);
+    for (0..program.statement_count) |index| {
+        try std.testing.expect(program.isLive(@intCast(index)));
+    }
+    try writer.writeAll("=2");
+    const over = program.build(writer.buffered(), null);
+    try std.testing.expectError(error.StatementCapacityExhausted, over);
+}
+
+// Resolve against the original winners, then expose surviving definitions in compacted
+// order. Only the cycle with a missing operand should be held.
+test "pending cycles and shadowed names survive stable index compaction" {
+    const program = try std.testing.allocator.create(TestProgram);
+    defer std.testing.allocator.destroy(program);
+
+    program.initInPlace();
+    try program.buildCompleted(
+        \\a = b + missing
+        \\b = a + a
+        \\x = 1
+        \\y = x + 1
+        \\x = b + 1
+        \\root = Stack([x, c])
+        \\c = d + 1
+        \\d = c + 1
+        \\end
+    , null);
+    try std.testing.expectEqual(4, program.statement_count);
+    try std.testing.expectEqual(0, program.lookup("x").?);
+    try std.testing.expectEqual(1, program.entry.?);
+    try std.testing.expect(program.lookup("y") == null);
+    try std.testing.expectEqual(1, program.unresolved_count);
+    try std.testing.expectEqualStrings("c", program.tokenText(program.unresolved[0]));
 }
