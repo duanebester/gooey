@@ -4,6 +4,7 @@
 //! so every bound here degrades output instead of panicking:
 //!
 //! - Box depth stops at `box_depth_max`, below core's `ResourceLimits.build.box_depth_max`.
+//!   Leaves drawn as a box (Tag, Metric, Button, Image) count toward it like containers.
 //! - A value reused in many places is visited once per use (section 2.3), which can
 //!   grow exponentially, so at most `visit_count_max` components render per frame.
 //! - The work stack holds `stack_count_max` items and takes at most `push_count_max`
@@ -47,7 +48,15 @@ pub fn validate(comptime self: Limits) void {
     assert(self.text_bytes_max > 0);
 }
 
-pub const Bound = enum(u8) { box_depth, visit_count, stack_count, push_count, text_bytes };
+pub const Bound = enum(u8) {
+    box_depth,
+    visit_count,
+    stack_count,
+    push_count,
+    text_bytes,
+    /// More images than the options' `image_keys` slots.
+    image_count,
+};
 
 /// The standard catalog. Field order is positional argument order.
 pub const Stack = struct {
@@ -319,6 +328,16 @@ fn Walker(comptime limits: Limits) type {
             return true;
         }
 
+        /// Whether a leaf drawn as one box (Tag, Metric, Button, Image) fits. Leaves count
+        /// toward `box_depth_max` like containers: a leaf under a container at full depth
+        /// would open one box past core's limit, so it is skipped instead.
+        fn leafFits(self: *Self) bool {
+            assert(self.depth <= limits.box_depth_max);
+            if (self.depth < limits.box_depth_max) return true;
+            self.note(.box_depth);
+            return false;
+        }
+
         fn emitCard(self: *Self, props: []const Value) void {
             assert(props.len == 2);
             const title = self.string(props[0]) orelse return;
@@ -345,6 +364,7 @@ fn Walker(comptime limits: Limits) type {
                 2 => .rgb(0.75, 0.2, 0.2),
                 else => .rgb(0.4, 0.4, 0.45),
             };
+            if (!self.leafFits()) return;
             self.cx.render(ui.box(.{ .style = .{
                 .padding = .symmetric(8, 3),
                 .background = .{ .rgba = color.withAlpha(0.12) },
@@ -360,6 +380,7 @@ fn Walker(comptime limits: Limits) type {
             var number_text: [evaluate.number_text_bytes_max]u8 = undefined;
             const value = evaluate.formatNumber(props[1].number, &number_text);
             assert(value.len <= number_text.len);
+            if (!self.leafFits()) return;
             self.cx.render(ui.box(.{ .style = .{ .gap = 2, .width_min = 120 } }, .{
                 ui.text(label, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
                 ui.text(value, .{ .size = 28, .weight = .semibold }),
@@ -374,9 +395,10 @@ fn Walker(comptime limits: Limits) type {
             if (source.len == 0) return;
             const ordinal = self.stats.images;
             if (ordinal == self.options.image_keys.len) {
-                self.stats.truncated += 1;
+                self.note(.image_count);
                 return;
             }
+            if (!self.leafFits()) return;
             self.stats.images += 1;
             self.options.image_keys[ordinal] = gooey.images.keyOf(source);
             self.options.image_sources[ordinal] = props[0];
@@ -399,6 +421,8 @@ fn Walker(comptime limits: Limits) type {
             assert(id < self.store.value_count);
             const label = self.string(props[0]) orelse return;
             const primary = (self.choice(.button, 2, props[2]) orelse 0) == 0;
+            // A skipped button takes no ordinal, so later buttons keep theirs.
+            if (!self.leafFits()) return;
             // The button's ordinal in tree order: stable while text streams in after it,
             // unlike a store index, which every rebuild reuses. A click handled after a
             // rebuild names a button by position, never a stale or out-of-range index.
@@ -473,17 +497,28 @@ const TestState = struct {
     stats: Stats = .{},
 };
 
+/// The app holds its whole `app_box_depth_reserve`, the root included, and core's box depth
+/// is exactly the generated tree's plus that reserve, so one box past the budget panics.
 fn testRender(cx: *Cx) void {
     const state = cx.state(TestState);
     const store = &state.evaluator.store;
+    const app_boxes = Limits.app_box_depth_reserve - 1;
+    for (0..app_boxes) |_| cx.beginBox(&.{});
     state.stats = render(cx, test_limits.render, store, state.root, .{ .on_button = null });
+    for (0..app_boxes) |_| cx.endBox();
 }
+
+const test_app_limits: gooey.ResourceLimits = blk: {
+    var limits: gooey.ResourceLimits = .small;
+    limits.build.box_depth_max = test_limits.render.box_depth_max + Limits.app_box_depth_reserve;
+    break :blk limits;
+};
 
 const TestApp = gooey.App(TestState, testRender, .{
     .title = "openui render test",
     .width = 400,
     .height = 400,
-    .limits = .small,
+    .limits = test_app_limits,
 });
 
 const Harness = struct {
@@ -526,11 +561,17 @@ const Harness = struct {
 
 /// `Stack([Stack([... Text("x") ...])])`, `levels` stacks deep.
 fn nested(levels: u32, buffer: []u8) []const u8 {
+    return nestedLeaf(levels, "Text(\"x\")", buffer);
+}
+
+/// `levels` stacks deep around `leaf`.
+fn nestedLeaf(levels: u32, leaf: []const u8, buffer: []u8) []const u8 {
     assert(levels <= test_limits.render.box_depth_max + 1);
+    assert(leaf.len > 0);
     var writer = std.Io.Writer.fixed(buffer);
     writer.writeAll("root = ") catch unreachable;
     for (0..levels) |_| writer.writeAll("Stack([") catch unreachable;
-    writer.writeAll("Text(\"x\")") catch unreachable;
+    writer.writeAll(leaf) catch unreachable;
     for (0..levels) |_| writer.writeAll("])") catch unreachable;
     return writer.buffered();
 }
@@ -547,6 +588,51 @@ test "box depth renders the last level and skips one past it" {
     const over = try harness.frame(nested(test_limits.render.box_depth_max + 1, &buffer));
     try std.testing.expectEqual(Bound.box_depth, over.bound.?);
     try std.testing.expectEqual(@as(u32, 1), over.truncated);
+}
+
+// Goal: a leaf drawn as a box counts toward `box_depth_max`, so it never opens a box past
+// core's limit. Method: the app holds its full reserve and core's depth is exactly the
+// budget; under one level of headroom each boxed leaf renders, and at full depth each is
+// skipped with `box_depth`. Before the fix the full-depth leaf panicked in core.
+test "a boxed leaf at full box depth is skipped, one level up it renders" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var buffer: [1024]u8 = undefined;
+    const depth_max = test_limits.render.box_depth_max;
+    const leaves = [_][]const u8{
+        "Tag(\"x\")",
+        "Metric(\"x\", 1)",
+        "Button(\"x\")",
+        "Image(\"x.png\")",
+    };
+    for (leaves) |leaf| {
+        const fits = try harness.frame(nestedLeaf(depth_max - 1, leaf, &buffer));
+        // Image has no slots in this harness, so it reports its own bound instead.
+        if (std.mem.startsWith(u8, leaf, "Image")) {
+            try std.testing.expectEqual(Bound.image_count, fits.bound.?);
+        } else {
+            try std.testing.expectEqual(@as(u32, 0), fits.truncated);
+        }
+        const full = try harness.frame(nestedLeaf(depth_max, leaf, &buffer));
+        try std.testing.expectEqual(@as(u32, 1), full.truncated);
+        if (!std.mem.startsWith(u8, leaf, "Image")) {
+            try std.testing.expectEqual(Bound.box_depth, full.bound.?);
+        }
+        try std.testing.expectEqual(depth_max + 1, full.visits);
+        try std.testing.expectEqual(@as(u32, 0), full.buttons);
+    }
+}
+
+// Goal: an Image past the caller's `image_keys` slots degrades and names its bound. Method:
+// the harness passes no slots, so one Image is one past full; it used to trip render's
+// own `bound != null` assertion.
+test "an Image past image_keys slots is skipped and names image_count" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    const stats = try harness.frame("root = Stack([Image(\"a.png\", \"alt\"), Text(\"x\")])");
+    try std.testing.expectEqual(Bound.image_count, stats.bound.?);
+    try std.testing.expectEqual(@as(u32, 1), stats.truncated);
+    try std.testing.expectEqual(@as(u32, 0), stats.images);
 }
 
 // Goal: reuse that doubles per level (2^12 = 4096 leaves) stops at the visit cap.
