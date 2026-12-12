@@ -17,8 +17,8 @@
 //!
 //! Resource sketch: the reply text (`source_bytes_max`), one program, one evaluator, and
 //! one Button action per possible visit, all reserved when the reply is created. A frame
-//! with new text does one build and one run, bounded by their own limits; a frame without
-//! new text only renders.
+//! with new text does one build and one run. State changes reuse the program, and a clean
+//! frame only renders.
 const std = @import("std");
 const gooey = @import("gooey");
 const program_mod = @import("program.zig");
@@ -30,6 +30,7 @@ const GenUILimits = std.meta.Child(@FieldType(gooey.ResourceLimits, "openui"));
 const Value = evaluate.Value;
 
 pub const FeedError = error{TextTooLarge};
+const Dirty = enum { clean, evaluate_state, parse };
 
 pub fn Reply(comptime limits: GenUILimits) type {
     const text_bytes_max = limits.program.source_bytes_max;
@@ -62,7 +63,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
         /// The last build's error, if it failed; nothing renders until a build succeeds.
         build_error: ?program_mod.Error,
         /// New text or state since the last build.
-        stale: bool,
+        dirty: Dirty,
         finished: bool,
 
         const Self = @This();
@@ -91,7 +92,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
                 .steps = 0,
             };
             self.build_error = null;
-            self.stale = false;
+            self.dirty = .clean;
             self.finished = false;
             self.button_count = 0;
             assert(self.program.statement_count == 0);
@@ -105,7 +106,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.result.root = evaluate.null_value;
             self.result.limit = null;
             self.build_error = null;
-            self.stale = false;
+            self.dirty = .clean;
             self.finished = false;
             self.button_count = 0;
             assert(self.text().len == 0);
@@ -119,7 +120,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
             if (chunk.len > text_bytes_max - self.text_bytes) return error.TextTooLarge;
             @memcpy(self.text_buffer[self.text_bytes..][0..chunk.len], chunk);
             self.text_bytes += @intCast(chunk.len);
-            if (chunk.len > 0) self.stale = true;
+            if (chunk.len > 0) self.dirty = .parse;
             assert(self.text_bytes <= text_bytes_max);
         }
 
@@ -128,7 +129,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
             assert(!self.finished);
             assert(self.text_bytes <= text_bytes_max);
             self.finished = true;
-            self.stale = true;
+            self.dirty = .parse;
         }
 
         /// Runs the action of the Button with this ordinal, as `render`'s `on_button`
@@ -154,7 +155,8 @@ pub fn Reply(comptime limits: GenUILimits) type {
                 return outcome;
             }
             const outcome = self.evaluator.runAction(action);
-            if (outcome.applied > 0) self.stale = true;
+            // A chunk may already be queued in the same batch as this click.
+            if (outcome.applied > 0 and self.dirty == .clean) self.dirty = .evaluate_state;
             return outcome;
         }
 
@@ -181,7 +183,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
         pub fn render(self: *Self, cx: *gooey.Cx, on_button: ?gooey.Handler) render_mod.Stats {
             assert(self.text_bytes <= text_bytes_max);
             self.update();
-            assert(!self.stale);
+            assert(self.dirty == .clean);
             const store = &self.evaluator.store;
             const stats = render_mod.render(cx, limits.render, store, self.result.root, &.{
                 .stack = &self.stack,
@@ -197,23 +199,27 @@ pub fn Reply(comptime limits: GenUILimits) type {
         /// a headless app may call it directly.
         pub fn update(self: *Self) void {
             assert(self.text_bytes <= text_bytes_max);
-            if (!self.stale) return;
-            self.stale = false;
+            const pending = self.dirty;
+            if (pending == .clean) return;
+            self.dirty = .clean;
             // The rebuild resets the store the last frame's buttons point into.
             self.button_count = 0;
-            const source = self.text();
-            const root = render_mod.root_component;
-            const built = if (self.finished)
-                self.program.build(source, root)
-            else
-                self.program.buildCompleted(source, root);
-            built catch |err| {
-                self.build_error = err;
-                self.result.root = evaluate.null_value;
-                self.result.limit = null;
-                return;
-            };
-            self.build_error = null;
+            if (pending == .parse) {
+                const source = self.text();
+                const root = render_mod.root_component;
+                const built = if (self.finished)
+                    self.program.build(source, root)
+                else
+                    self.program.buildCompleted(source, root);
+                built catch |err| {
+                    self.build_error = err;
+                    self.result.root = evaluate.null_value;
+                    self.result.limit = null;
+                    return;
+                };
+                self.build_error = null;
+            }
+            assert(self.build_error == null);
             self.result = self.evaluator.run(&self.program, self.options);
             assert(self.result.root.tag == .component or self.result.root.tag == .null_value);
         }
@@ -260,9 +266,9 @@ test "feed builds completed statements and finish builds the rest" {
     try reply.feed("root = Stack([t])\n");
     try reply.feed("t = Text(\"he");
     try reply.feed("llo\")");
-    try std.testing.expect(reply.stale);
+    try std.testing.expectEqual(Dirty.parse, reply.dirty);
     reply.update();
-    try std.testing.expect(!reply.stale);
+    try std.testing.expectEqual(Dirty.clean, reply.dirty);
     try std.testing.expectEqual(@as(?evaluate.Limit, null), reply.status().limit);
     const children_before = reply.evaluator.store.value_count;
     reply.finish();
@@ -385,6 +391,7 @@ test "press after reset or a rebuild does nothing" {
     app.window.render_requested = true;
     app.tick(0);
     const first = reply.press(0);
+    try std.testing.expectEqual(Dirty.evaluate_state, reply.dirty);
     try std.testing.expectEqual(@as(usize, 1), first.external().len);
     try std.testing.expectEqual(@as(u32, 1), first.applied);
     try std.testing.expectEqual(@as(usize, 0), reply.press(1).external().len);
@@ -399,6 +406,17 @@ test "press after reset or a rebuild does nothing" {
     try std.testing.expectEqual(@as(usize, 1), reply.press(0).external().len);
     reply.reset();
     try std.testing.expectEqual(@as(usize, 0), reply.press(0).external().len);
+
+    // Source takes priority when a press and a chunk arrive between the same frames.
+    try reply.feed("$n = 1\nroot = Stack([Button(\"Go\", @Set($n, 2)), tail])\ntail = ");
+    app.window.render_requested = true;
+    app.tick(0);
+    try reply.feed("Button(\"Next\")\n");
+    reply.finish();
+    try std.testing.expectEqual(1, reply.press(0).applied);
+    app.window.render_requested = true;
+    app.tick(0);
+    try std.testing.expectEqual(1, reply.press(1).external().len);
 }
 
 // Goal: `status` reports only the current reply's evaluation limit. Method: a run that
