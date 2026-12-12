@@ -319,7 +319,8 @@ pub const ActionOutcome = struct {
     /// `@Set` and `@Reset` steps that changed state; rebuild to show them.
     applied: u32 = 0,
     /// Steps that could not apply, such as a list value, a full overrides table, or an
-    /// external step past `external_step_count_max`.
+    /// external step past `external_step_count_max`. An oversize plan counts as one
+    /// rejection, before any step can mutate state.
     rejected: u32 = 0,
     /// The steps the app performs itself, in click order. Valid until the next run.
     external_steps: [external_step_count_max]ExternalStep = undefined,
@@ -595,21 +596,39 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
                 .array => self.store.span(action),
                 else => &.{},
             };
-            // An array may name one action many times, so the outcome is bounded by the
-            // steps visited, not by the store: each step counts at most once per target.
-            var visited_count: u64 = 0;
+            // Reused actions can expand quadratically. Charge every argument before
+            // applying the first step so exhaustion never leaves half a plan in state.
+            const cost = self.action_cost(lists) orelse return .{ .rejected = 1 };
             for (lists) |list| {
                 if (list.tag != .action) continue;
                 const steps = self.store.span(list);
                 var pair: u32 = 0;
                 while (pair < list.b) : (pair += 1) {
                     const args = steps[pair * 2 + 1];
-                    visited_count += if (args.tag == .array) @max(1, args.b) else 1;
                     self.runStep(steps[pair * 2], args, &outcome);
                 }
             }
-            assert(outcome.applied + outcome.rejected + outcome.external_count <= visited_count);
+            assert(outcome.applied + outcome.rejected + outcome.external_count <= cost);
             return outcome;
+        }
+
+        fn action_cost(self: *const Self, lists: []const Value) ?u32 {
+            if (lists.len > limits.step_count_max) return null;
+            var cost: u32 = @intCast(lists.len);
+            for (lists) |list| {
+                if (list.tag != .action) continue;
+                const steps = self.store.span(list);
+                assert(steps.len == list.b * 2);
+                var pair: u32 = 0;
+                while (pair < list.b) : (pair += 1) {
+                    const args = steps[pair * 2 + 1];
+                    const units = if (args.tag == .array) @max(1, args.b) else 1;
+                    if (units > limits.step_count_max - cost) return null;
+                    cost += units;
+                }
+            }
+            assert(cost <= limits.step_count_max);
+            return cost;
         }
 
         fn runStep(self: *Self, name: Value, args: Value, outcome: *ActionOutcome) void {
@@ -1333,8 +1352,14 @@ pub fn Evaluator(comptime limits: Limits, comptime P: type) type {
                 .action => (&list)[0..1],
                 else => &.{},
             };
+            const remaining = limits.value_count_max - self.store.value_count;
+            const pairs_max = @divFloor(remaining, 2);
             for (elements) |element| {
-                if (element.tag == .action) step_count += element.b;
+                if (element.tag != .action) continue;
+                if (element.b > pairs_max - step_count) {
+                    return self.pushValue(self.store.fail(.values));
+                }
+                step_count += element.b;
             }
             const start = self.store.reserveValues(step_count * 2) orelse {
                 return self.pushValue(dropped);
@@ -2105,6 +2130,33 @@ test "an action array repeating one action counts every step it visits" {
     const outcome = evaluator.runAction(action);
     try std.testing.expectEqual(@as(u32, 0), outcome.applied);
     try std.testing.expectEqual(@as(u32, 144), outcome.rejected);
+}
+
+// The same three-argument reset twice costs eight units. Adding an empty action costs
+// one more. The rejected click must not clear the override installed by the first click.
+test "action expansion fits exactly or rejects the whole click" {
+    const Small = Evaluator(testLimits(.{ .step_count_max = 8 }), TestProgram);
+    const evaluator = try std.testing.allocator.create(Small);
+    defer std.testing.allocator.destroy(evaluator);
+
+    evaluator.initInPlace();
+    const store = &evaluator.store;
+    const target = store.copyString("$n");
+    const args = store.makeArray(&.{ target, target, target });
+    const start = store.reserveValues(2).?;
+    store.values[start] = store.copyString("Reset");
+    store.values[start + 1] = args;
+    const reset: Value = .{ .tag = .action, .a = start, .b = 1 };
+    const empty: Value = .{ .tag = .action };
+    const full = store.makeArray(&.{ reset, reset });
+    const over = store.makeArray(&.{ reset, reset, empty });
+    var setup: ActionOutcome = .{};
+    evaluator.setOverride(target, numberValue(7), &setup);
+    try std.testing.expectEqual(1, setup.applied);
+    try std.testing.expectEqual(1, evaluator.runAction(over).rejected);
+    try std.testing.expectEqual(1, evaluator.override_count);
+    try std.testing.expectEqual(1, evaluator.runAction(full).applied);
+    try std.testing.expectEqual(0, evaluator.override_count);
 }
 
 // Goal: one click reports at most `external_step_count_max` steps, and the step past it is
