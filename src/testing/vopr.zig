@@ -567,6 +567,9 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         held: Held,
         frame_number_checked: u64,
         rebuild_dump: [dump_bytes_max]u8,
+        /// Interaction state of the frame a stable rebuild replaces. Like `rebuild_dump`,
+        /// each rebuild captures it before reading it.
+        rebuild_baseline: invariants.RebuildBaseline,
         stable_rebuild_count: u32,
         dialogs: Dialogs,
         answer_bytes: [App.limits.events.dialog_path_bytes_max]u8,
@@ -1118,10 +1121,13 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             assert(before.len <= self.rebuild_dump.len);
             @memcpy(self.rebuild_dump[0..before.len], before);
             const frame_number = win.rendered().frame_number;
+            self.rebuild_baseline.capture(win);
             win.render_requested = true;
             self.tickMain();
             assert(win.frame_in_flight.load(.acquire));
             self.present();
+            // `rendered()` still holds the old frame and `built()` the rebuilt one.
+            invariants.checkStableRebuild(win, &self.rebuild_baseline);
             self.check();
             const after = self.driver.renderer.frameDump();
             const expected = self.rebuild_dump[0..before.len];
