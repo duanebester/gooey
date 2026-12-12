@@ -5,11 +5,37 @@ const Workload = @import("vopr_workload.zig").Workload;
 pub fn seed(workload: Workload) u64 {
     return switch (workload) {
         .virtual_list => 284,
+        .nested_overlay => 6,
+        .text_area => 26,
         .dynamic_counters => 12,
         .retained_counters => 5,
         else => 1,
     };
 }
+
+const nested_overlay_minimum = .{
+    .menu_opens = 10,
+    .dialog_opens = 1,
+    .two_layer_frames = 5,
+    .blocked_activations = 1,
+    .focus_returned = 1,
+    .closes_from_inside = 1,
+    .dialog_input_drains = 100,
+};
+
+const text_area_minimum = .{
+    .vertical_moves = 1,
+    .multiline_pastes = 1,
+    .commits_on_blur = 1,
+    .unicode_inputs = 100,
+    .ime_updates = 20,
+    .ime_commits = 20,
+    .ime_cancels = 3,
+    .repeats = 3,
+    .held_losses = 5,
+    .mac_shortcuts = 5,
+    .capture_releases = 10,
+};
 
 // One comparison per named counter after each 12,000-step replay. No frame work or storage.
 pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !void {
@@ -26,8 +52,8 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
         .virtual_list => .{ .tops = 1, .bottoms = 1, .jumps = 1, .frames_covered = 10 },
         .splitter => .{ .drags_moved = 10, .cancels = 10, .presses_during_capture = 1 },
         .actions => .{ .save_outside = 1, .field_history = 1 },
-        .nested_overlay => .{ .menu_opens = 10, .dialog_opens = 1, .two_layer_frames = 1 },
-        .text_area => .{ .vertical_moves = 1, .multiline_pastes = 1, .commits_on_blur = 1 },
+        .nested_overlay => nested_overlay_minimum,
+        .text_area => text_area_minimum,
         .images => .{ .landed = 1, .failed = 1, .landed_offscreen = 1, .scale_clears = 1 },
         .file_dialog => .{ .selected_many = 1, .cancelled = 1, .failed = 1, .refused_full = 1 },
         .jobs => .{

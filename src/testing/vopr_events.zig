@@ -73,8 +73,8 @@ pub fn lower(action: *const Action) Events {
         },
         .drag => |gesture| lowerGesture(&events, gesture),
         .key => |chord| {
-            events.push(.{ .key_down = chord });
-            events.push(.key_up);
+            if (chord.phase != .up) events.push(.{ .key_down = chord });
+            if (chord.phase == .tap or chord.phase == .up) events.push(.key_up);
         },
         .cancel => |cancel| events.push(switch (cancel.kind) {
             .pointer_cancelled, .focus_lost_with_pointer => .pointer_cancelled,
@@ -107,6 +107,14 @@ fn lowerGesture(events: *Events, gesture: Action.Gesture) void {
             events.push(.{ .up = held });
         },
     }
+}
+
+pub fn activates(chord: Action.Chord) bool {
+    assert(chord.phase != .up);
+    if (chord.phase == .repeat) return false;
+    const mods = chord.modifiers;
+    if (mods.ctrl or mods.alt or mods.cmd) return false;
+    return chord.key == .@"return" or chord.key == .space;
 }
 
 /// Predicts which clickable record each event activates, from the frame the drain hit
@@ -160,10 +168,9 @@ pub const Clicks = struct {
             self.focus = vopr_frame.nextTabStop(frame, self.focus, chord.modifiers.shift);
             return null;
         }
-        const m = chord.modifiers;
-        const activates = chord.key == .@"return" or chord.key == .space;
-        if (!activates or m.ctrl or m.alt or m.cmd) return null;
+        if (!activates(chord)) return null;
         const index = vopr_frame.findHit(frame, self.focus) orelse return null;
+        if (index < frame.modal_hit_start) return null;
         if (frame.hits[index].on_click == records.index_none) return null;
         return index;
     }

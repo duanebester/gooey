@@ -2,6 +2,7 @@ const std = @import("std");
 const gooey = @import("gooey");
 const nested_overlay = @import("nested_overlay_example");
 const vopr = @import("vopr.zig");
+const events = @import("vopr_events.zig");
 const vopr_frame = @import("vopr_frame.zig");
 
 const assert = std.debug.assert;
@@ -17,8 +18,12 @@ pub const NestedOverlayModel = struct {
     frame_number_seen: u64,
     menu_shown_last: bool,
     dialog_shown_last: bool,
-    focus_in_dialog: bool,
-    pointer_action_count: u32,
+    focus_before: records.ElementId,
+    focus_event: ?events.Event,
+    activates_initial_focus: bool,
+    input_pending: bool,
+    dialog_drain: bool,
+    dialog_open_last: bool,
     selected_last: ?usize,
     counts: Stats,
 
@@ -40,6 +45,8 @@ pub const NestedOverlayModel = struct {
         two_layer_frames: u32,
         closes_from_inside: u32,
         focus_returned: u32,
+        dialog_input_drains: u32,
+        blocked_activations: u32,
         choices: u32,
 
         const zero: Stats = .{
@@ -52,17 +59,20 @@ pub const NestedOverlayModel = struct {
             .two_layer_frames = 0,
             .closes_from_inside = 0,
             .focus_returned = 0,
+            .dialog_input_drains = 0,
+            .blocked_activations = 0,
             .choices = 0,
         };
 
         pub fn format(self: Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
             try writer.print("{d} frames, {d} with the menu ({d} opens, {d} flipped, " ++
                 "{d} past an edge); {d} dialog opens, {d} frames with both layers, " ++
-                "{d} closes from inside ({d} returned focus); {d} choices", .{
+                "{d} closes from inside ({d} returned focus); {d} dialog input drains, " ++
+                "{d} blocked activations, {d} choices", .{
                 self.frames,              self.menu_frames,         self.menu_opens,
                 self.menu_flipped_frames, self.menu_clipped_frames, self.dialog_opens,
                 self.two_layer_frames,    self.closes_from_inside,  self.focus_returned,
-                self.choices,
+                self.dialog_input_drains, self.blocked_activations, self.choices,
             });
         }
     };
@@ -71,8 +81,12 @@ pub const NestedOverlayModel = struct {
         self.frame_number_seen = 0;
         self.menu_shown_last = false;
         self.dialog_shown_last = false;
-        self.focus_in_dialog = true;
-        self.pointer_action_count = 0;
+        self.focus_before = .root;
+        self.focus_event = null;
+        self.activates_initial_focus = false;
+        self.input_pending = false;
+        self.dialog_drain = false;
+        self.dialog_open_last = false;
         self.selected_last = null;
         self.counts = .zero;
         assert(option_count > 0);
@@ -90,49 +104,87 @@ pub const NestedOverlayModel = struct {
     pub fn queue(self: *NestedOverlayModel, action: Action) void {
         assert(action != .tick_main);
         assert(action != .present);
-        switch (action) {
-            .pointer, .drag => self.pointer_action_count += 1,
-            else => {},
+        // Close is the only tab stop. Only the last press or Tab determines focus,
+        // so even a full queue needs one event and one hit test per drain.
+        const lowered = events.lower(&action);
+        for (lowered.slice()) |event| {
+            switch (event) {
+                .down => self.focus_event = event,
+                .key_down => |chord| {
+                    if (chord.key == .tab) self.focus_event = event;
+                    if (self.focus_event == null and events.activates(chord)) {
+                        self.activates_initial_focus = true;
+                    }
+                },
+                else => {},
+            }
         }
+        if (action != .resize) self.input_pending = true;
     }
 
     pub fn beginDrain(self: *NestedOverlayModel, window: *Window) void {
         assert(window.phase == .idle);
-        const frame = window.rendered();
-        self.focus_in_dialog = self.focus_in_dialog and focusInDialog(frame, window.focus);
+        self.focus_before = window.focus;
     }
 
     pub fn endDrain(self: *NestedOverlayModel, window: *Window, published: bool) void {
-        if (published) {
-            self.checkFocusReturned(window);
-            self.pointer_action_count = 0;
-            self.focus_in_dialog = true;
+        // The tick flips a presented frame before routing, even when it builds nothing.
+        const frame = window.rendered();
+        self.dialog_drain = nodeIndex(frame, .dialog, 1) != null;
+        if (self.dialog_drain) {
+            if (self.input_pending) self.counts.dialog_input_drains += 1;
+            if (self.activates_initial_focus and !self.dialog_open_last) {
+                const opener = buttonNamed(frame, "Open dialog").?;
+                if (self.focus_before == frame.hits[opener].id) {
+                    self.counts.blocked_activations += 1;
+                }
+            }
+            if (published) self.checkFocusReturned(window);
         }
+        self.focus_event = null;
+        self.activates_initial_focus = false;
+        self.input_pending = false;
         self.observe(window);
     }
 
     fn checkFocusReturned(self: *NestedOverlayModel, window: *Window) void {
-        if (!self.focus_in_dialog) return;
-        if (self.pointer_action_count > 0) return;
+        const frame = window.rendered();
+        const close = buttonNamed(frame, "Close").?;
+        const focused = if (self.focus_event) |event| switch (event) {
+            .key_down => true,
+            .down => |press| if (vopr_frame.hitIndex(frame, press.point.x, press.point.y)) |hit|
+                inside(frame, hit, close)
+            else
+                false,
+            else => unreachable,
+        } else self.focus_before == frame.hits[close].id;
+        if (!focused) return;
         const built = window.built();
-        const layers = layersOf(built) orelse return;
-        if (layers.dialog != null) return;
+        if (nodeIndex(built, .dialog, 1) != null) return;
         self.counts.closes_from_inside += 1;
-        const focused = vopr_frame.findHit(built, window.focus);
-        const returned = if (focused) |index| inside(built, index, layers.modal) else false;
-        if (!returned) {
-            std.debug.panic("vopr nested_overlay: frame {d} closed the dialog with focus " ++
-                "inside it, and focus went to {x}, not a control of the modal beneath", .{
-                built.frame_number, @backingInt(window.focus),
+        const opener = built.hits[buttonNamed(built, "Open dialog").?].id;
+        if (window.focus != opener) {
+            std.debug.panic("vopr nested_overlay: frame {d} returned focus to {x}, " ++
+                "expected opener {x}", .{
+                built.frame_number, @backingInt(window.focus), @backingInt(opener),
             });
         }
         self.counts.focus_returned += 1;
     }
 
     pub fn check(self: *NestedOverlayModel, state: *const nested_overlay.State, step: u64) void {
-        _ = step;
         if (state.selected) |index| assert(index < option_count);
+        // A close can be awaiting presentation. Its opener is still behind the dialog
+        // in the frame used for routing and cannot reopen it in that interval.
+        if (self.dialog_drain and !self.dialog_open_last and state.dialog_open) {
+            std.debug.panic("vopr nested_overlay: activated blocked opener at step {d}", .{step});
+        }
+        self.dialog_open_last = state.dialog_open;
         if (!std.meta.eql(state.selected, self.selected_last)) {
+            if (self.dialog_drain) {
+                std.debug.panic("vopr nested_overlay: selection behind dialog changed at " ++
+                    "step {d}", .{step});
+            }
             if (state.selected != null) self.counts.choices += 1;
             self.selected_last = state.selected;
         }
@@ -191,13 +243,6 @@ pub const NestedOverlayModel = struct {
         if (right > window.width or bottom > window.height) self.counts.menu_clipped_frames += 1;
     }
 };
-
-fn focusInDialog(frame: *const records.Frame, focus: records.ElementId) bool {
-    const layers = layersOf(frame) orelse return false;
-    const dialog = layers.dialog orelse return false;
-    const focused = vopr_frame.findHit(frame, focus) orelse return false;
-    return inside(frame, focused, dialog);
-}
 
 const Layers = struct { modal: u32, dialog: ?u32, menu: ?u32 };
 

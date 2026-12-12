@@ -41,6 +41,8 @@ comptime {
 
 pub const TextAreaModel = struct {
     field: Field,
+    mac: bool,
+    key_down: ?input.KeyCode,
     focus: ElementId,
     press_path: [press_path_len_max]ElementId,
     press_len: u32,
@@ -75,10 +77,22 @@ pub const TextAreaModel = struct {
     };
 
     pub const text_alphabet: []const []const u8 = &.{
-        "a", "b", "Z", "1", " ", "\u{e9}", "\n", "\t", long_word,
+        "a",        "b", "Z", "1", " ", "\u{e9}", "\n", "\t", long_word,
+        "漢",
+        "🦎",
+        "e\u{301}",
+        "👩\u{200d}💻",
     };
 
     pub const Stats = struct {
+        unicode_inputs: u32 = 0,
+        ime_updates: u32 = 0,
+        ime_commits: u32 = 0,
+        ime_cancels: u32 = 0,
+        repeats: u32 = 0,
+        held_losses: u32 = 0,
+        mac_shortcuts: u32 = 0,
+        capture_releases: u32 = 0,
         newlines: u32,
         vertical_moves: u32,
         columns_remembered: u32,
@@ -110,6 +124,11 @@ pub const TextAreaModel = struct {
         };
 
         pub fn format(self: Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            try writer.print("{d} Unicode inputs, IME {d} updates, {d} commits, {d} cancels, " ++
+                "{d} repeats, {d} held losses, {d} Mac shortcuts, {d} capture releases; ", .{
+                self.unicode_inputs, self.ime_updates, self.ime_commits,   self.ime_cancels,
+                self.repeats,        self.held_losses, self.mac_shortcuts, self.capture_releases,
+            });
             try writer.print("{d} newlines, {d} vertical moves ({d} remembered a column), " ++
                 "{d} line cuts, {d} joins refused, {d} multi-line pastes, {d} commits on " ++
                 "blur, {d} undos ({d} checked), resizes {d} selecting and {d} composing, " ++
@@ -196,6 +215,8 @@ pub const TextAreaModel = struct {
     };
 
     pub fn init(self: *TextAreaModel) void {
+        self.mac = false;
+        self.key_down = null;
         self.field.len = 0;
         self.field.cursor = 0;
         self.field.anchor = 0;
@@ -276,6 +297,7 @@ pub const TextAreaModel = struct {
 
     pub fn beginDrain(self: *TextAreaModel, window: *Window) void {
         assert(window.phase == .idle);
+        self.checkKeys(window);
         self.focus = window.focus;
         for (self.pending[0..self.pending_count], 0..) |*action, index| {
             self.pending_on_scrollbar[index] = switch (action.*) {
@@ -294,6 +316,43 @@ pub const TextAreaModel = struct {
         assert(self.field.preedit_known);
     }
 
+    // Follow the actual queued edges independently of the generator. One linear pass
+    // over at most queue_count_max events needs only the previous physical key.
+    fn checkKeys(self: *TextAreaModel, window: *const Window) void {
+        const queued = window.queue.pending();
+        assert(queued.len <= pending_count_max);
+        for (queued) |*event| {
+            if (event.* != .input) continue;
+            switch (event.input) {
+                .key_down => |key| {
+                    if (key.is_repeat) {
+                        assert(self.key_down == key.key);
+                        self.counts.repeats += 1;
+                    } else {
+                        assert(self.key_down == null);
+                        self.key_down = key.key;
+                    }
+                },
+                .key_up => |key| {
+                    assert(!key.is_repeat);
+                    assert(self.key_down == key.key);
+                    self.key_down = null;
+                },
+                .focus_lost => |lost| {
+                    if (self.key_down) |key| {
+                        assert(lost.keys_held.count() == 1);
+                        assert(lost.keys_held.isSet(@backingInt(key)));
+                        self.counts.held_losses += 1;
+                        self.key_down = null;
+                    } else {
+                        assert(lost.keys_held.count() == 0);
+                    }
+                },
+                else => {},
+            }
+        }
+    }
+
     pub fn endDrain(self: *TextAreaModel, window: *Window, published: bool) void {
         assert(window.phase == .idle);
         const frame = window.rendered();
@@ -303,6 +362,7 @@ pub const TextAreaModel = struct {
             return;
         };
         const actions = self.pending[0..self.pending_count];
+        const captured = self.capture_button != null;
         for (actions, 0..) |*action, index| {
             const folds = action.* == .scroll and index + 1 < actions.len and
                 actions[index + 1] == .scroll;
@@ -311,6 +371,15 @@ pub const TextAreaModel = struct {
         }
         self.pending_count = 0;
         self.pending_text_len = 0;
+        if (self.capture_button) |button| {
+            assert(window.capture.id == area_id);
+            assert(window.capture.button == button);
+        } else {
+            if (window.capture.id != .root) {
+                std.debug.panic("vopr text_area: leaked capture after step {d}", .{self.step_last});
+            }
+            if (captured) self.counts.capture_releases += 1;
+        }
         if (self.focus != window.focus) {
             std.debug.panic("vopr text_area model: after step {d} focus is {x}, the model " ++
                 "expects {x}", .{
@@ -360,17 +429,28 @@ pub const TextAreaModel = struct {
         switch (action.*) {
             .pointer => |pointer_action| self.pointer(frame, area_id, pointer_action, on_scrollbar),
             .key => |chord| {
-                self.keyDown(frame, area_id, chord);
-                if (self.focus == area_id) self.sync();
+                if (chord.phase != .up) self.keyDown(frame, area_id, chord);
+                if (chord.phase == .tap or chord.phase == .up) {
+                    if (self.focus == area_id) self.sync();
+                }
             },
             .text => |value| if (self.focus == area_id) {
                 self.sync();
+                if (self.field.preedit_len > 0) self.counts.ime_commits += 1;
+                if (codepointCount(value) < value.len) self.counts.unicode_inputs += 1;
                 self.insert(value);
                 self.dragging = false;
                 self.click_pending = false;
             },
             .compose => |value| if (self.focus == area_id) {
                 self.sync();
+                if (self.field.preedit_len > 0) {
+                    if (value.len == 0) {
+                        self.counts.ime_cancels += 1;
+                    } else {
+                        self.counts.ime_updates += 1;
+                    }
+                }
                 self.setPreedit(value);
                 self.dragging = false;
                 self.click_pending = false;
@@ -523,22 +603,22 @@ pub const TextAreaModel = struct {
         }
         if (self.focus == area_id) {
             self.sync();
-            if (self.applyKey(chord)) {
-                if (commandOf(chord).? != .copy) {
-                    self.dragging = false;
-                    self.click_pending = false;
+            if (commandOf(chord, self.mac)) |command| {
+                if (self.applyKey(command)) {
+                    if (chord.modifiers.cmd) self.counts.mac_shortcuts += 1;
+                    if (command != .copy) {
+                        self.dragging = false;
+                        self.click_pending = false;
+                    }
+                    return;
                 }
-                return;
             }
         }
         if (chord.key == .tab) {
             self.focus = vopr_frame.nextTabStop(frame, self.focus, chord.modifiers.shift);
             return;
         }
-        const mods = chord.modifiers;
-        const plain = !mods.ctrl and !mods.alt and !mods.cmd;
-        const activates = chord.key == .@"return" or chord.key == .space;
-        if (!plain or !activates or self.focus == area_id) return;
+        if (!vopr_events.activates(chord) or self.focus == area_id) return;
         const focused = findHit(frame, self.focus) orelse return;
         if (frame.hits[focused].on_click == records.index_none) return;
         self.activate(frame, self.focus);
@@ -559,32 +639,30 @@ pub const TextAreaModel = struct {
         }
     }
 
-    fn applyKey(self: *TextAreaModel, chord: Action.Chord) bool {
+    fn applyKey(self: *TextAreaModel, command: Command) bool {
+        const writes = command == .copy or command == .cut;
         if (!self.field.preedit_known and self.field.preedit_len > 0) {
-            if (takesKey(chord)) {
-                if (clipboardWrite(chord)) self.clipboard_known = false;
-                self.field.text_known = false;
-                self.field.caret_known = false;
-                self.history.complete = false;
-                self.click_pending = false;
-                self.moved = false;
-            }
+            if (writes) self.clipboard_known = false;
+            self.field.text_known = false;
+            self.field.caret_known = false;
+            self.history.complete = false;
+            self.click_pending = false;
+            self.moved = false;
             return false;
         }
         if (self.field.preedit_len > 0) return false;
-        if (!takesKey(chord)) return false;
         // An unclaimed cut leaves any pointer gesture waiting for layout intact.
-        if (self.field.known() and clipboardWrite(chord)) {
+        if (self.field.known() and writes) {
             if (self.field.cursor == self.field.anchor) return false;
         }
         if (!self.field.known()) {
-            if (clipboardWrite(chord)) self.clipboard_known = false;
+            if (writes) self.clipboard_known = false;
             self.field.text_known = false;
             self.field.caret_known = false;
             self.history.complete = false;
             return true;
         }
-        switch (commandOf(chord).?) {
+        switch (command) {
             .move => |move| self.moveBy(move.motion, move.extend),
             .delete => |motion| self.deleteBy(motion),
             .newline => {
@@ -595,7 +673,7 @@ pub const TextAreaModel = struct {
                 self.field.anchor = 0;
                 self.moveTo(self.field.len, true);
             },
-            .copy, .cut, .paste => self.applyClipboard(commandOf(chord).?),
+            .copy, .cut, .paste => self.applyClipboard(command),
             .undo, .redo => {
                 self.counts.undos += 1;
                 self.field.text_known = false;
@@ -930,17 +1008,24 @@ const Command = union(enum) {
     redo,
 };
 
-fn clipboardWrite(chord: Action.Chord) bool {
-    const command = commandOf(chord) orelse return false;
-    return command == .copy or command == .cut;
-}
-
-fn takesKey(chord: Action.Chord) bool {
-    return commandOf(chord) != null;
-}
-
-fn commandOf(chord: Action.Chord) ?Command {
+fn commandOf(chord: Action.Chord, mac: bool) ?Command {
     const mods = chord.modifiers;
+    if (mac) {
+        if (mods.cmd) return switch (chord.key) {
+            .left => plainCommand(.home, mods.shift),
+            .right => plainCommand(.end, mods.shift),
+            .up => ctrlCommand(.home, mods.shift),
+            .down => ctrlCommand(.end, mods.shift),
+            .delete, .forward_delete => if (mods.shift) null else ctrlCommand(chord.key, true),
+            else => ctrlCommand(chord.key, mods.shift),
+        };
+        if (mods.alt) return switch (chord.key) {
+            .left, .right => ctrlCommand(chord.key, mods.shift),
+            .delete, .forward_delete => if (mods.shift) null else ctrlCommand(chord.key, false),
+            else => null,
+        };
+        if (mods.ctrl) return if (chord.key == .a) plainCommand(.home, mods.shift) else null;
+    }
     if (mods.alt or mods.cmd) return null;
     if (mods.ctrl) return ctrlCommand(chord.key, mods.shift);
     return plainCommand(chord.key, mods.shift);
@@ -1142,6 +1227,42 @@ fn startArea() !*AreaSimulation {
     return instance;
 }
 
+// Hold Backspace across a drain after an IME commit. Each down removes one codepoint,
+// and the release must not delete the remaining ASCII prefix.
+test "a held key repeats across drains after a Unicode commit" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    click(instance, areaCentre(window.rendered()));
+    instance.quiesce();
+    instance.perform(.{ .compose = "漢" });
+    instance.perform(.{ .compose = "漢🦎" });
+    instance.perform(.{ .text = "a漢🦎" });
+    instance.quiesce();
+    const engine = findEngine(window);
+    try std.testing.expectEqualStrings("a漢🦎", engine.text());
+    try std.testing.expectEqualStrings("", engine.preeditText());
+
+    var chord: Action.Chord = .{ .key = .delete, .modifiers = .{}, .phase = .down };
+    instance.perform(.{ .key = chord });
+    try std.testing.expectEqual(1, window.queue.count);
+    try std.testing.expect(!window.queue.pending()[0].input.key_down.is_repeat);
+    instance.quiesce();
+    try std.testing.expectEqualStrings("a漢", engine.text());
+
+    chord.phase = .repeat;
+    instance.perform(.{ .key = chord });
+    chord.phase = .up;
+    instance.perform(.{ .key = chord });
+    try std.testing.expectEqual(2, window.queue.count);
+    try std.testing.expect(window.queue.pending()[0].input.key_down.is_repeat);
+    try std.testing.expect(!window.queue.pending()[1].input.key_up.is_repeat);
+    instance.quiesce();
+    try std.testing.expectEqualStrings("a", engine.text());
+}
+
 // Seed 1: select more rows than fit and compose before the next build. The committed
 // cursor is on the last line, but the composition replaces the selection on line zero.
 test "a composition over a selection keeps its caret on the selection's first line" {
@@ -1289,6 +1410,16 @@ test "text_area seeds with composition and selection changes" {
         );
         try std.testing.expect(result.stats.checks.carets_in_view > 0);
         try std.testing.expect(result.stats.vertical_moves > 0);
+        if (seed == 26) {
+            try std.testing.expect(result.stats.unicode_inputs > 0);
+            try std.testing.expect(result.stats.ime_updates > 0);
+            try std.testing.expect(result.stats.ime_commits > 0);
+            try std.testing.expect(result.stats.ime_cancels > 0);
+            try std.testing.expect(result.stats.repeats > 0);
+            try std.testing.expect(result.stats.held_losses > 0);
+            try std.testing.expect(result.stats.mac_shortcuts > 0);
+            try std.testing.expect(result.stats.capture_releases > 0);
+        }
     }
 }
 
