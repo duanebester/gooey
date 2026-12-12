@@ -5010,6 +5010,81 @@ test "images: fed bytes draw, corrupt bytes fail, and the feed limits fail one p
     try testing.expectEqual(images_mod.Status.failed, loader.status(atlas, huge));
 }
 
+// Goal: fed decode failures, which a network or model can repeat without bound, never use
+// up the loader's entries. Method: fail more distinct fed keys than `small` has request
+// entries, one at a time; every feed is accepted, the oldest failures read `.none` once
+// their entries are reused, and a real PNG still decodes after. Before the fix the feed
+// one past the entries returned ImageBusy forever, and a path image then panicked.
+test "images: failed fed images yield their entries to later feeds" {
+    const images_mod = gooey.internals.images;
+    const app = try testing.allocator.create(FedApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const loader = &app.window.images;
+    const atlas = app.window.resources.image_atlas;
+    const entry_count = gooey.ResourceLimits.small.atlas.image_request_count_max;
+    try testing.expectEqual(entry_count, @as(u32, @intCast(loader.entries.len)));
+    var now: u64 = 0;
+    var name_buffer: [16]u8 = undefined;
+    var round: u32 = 0;
+    while (round < entry_count + 2) : (round += 1) {
+        const name = try std.fmt.bufPrint(&name_buffer, "bad-{d}", .{round});
+        const key = images_mod.keyOf(name);
+        try loader.feed(key, "not an image");
+        try settleFed(app, key, &now);
+        try testing.expectEqual(images_mod.Status.failed, loader.status(atlas, key));
+    }
+    const oldest = images_mod.keyOf("bad-0");
+    try testing.expectEqual(images_mod.Status.none, loader.status(atlas, oldest));
+
+    var png_buffer: [16 * 1024]u8 = undefined;
+    const png = try std.Io.Dir.cwd().readFile(testing.io, "assets/gooey-logo-320.png", &png_buffer);
+    app.state.key = images_mod.keyOf("logo");
+    try loader.feed(app.state.key, png);
+    try settleFed(app, app.state.key, &now);
+    try testing.expectEqual(images_mod.Status.ready, loader.status(atlas, app.state.key));
+}
+
+// Goal: a fed image the atlas dropped reads `.none` and draws again once refed, as the
+// `feedImage` contract says; it must not stay `.ready`, stick at `.pending`, or treat the
+// refeed as a no-op. Method: land a PNG and draw it, clear the atlas as eviction (or an
+// atlas consumer reset) does, check `.none` and no sprite, then feed again and draw it.
+test "images: an evicted fed image reads none and draws again when refed" {
+    const images_mod = gooey.internals.images;
+    const app = try testing.allocator.create(FedApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const loader = &app.window.images;
+    const atlas = app.window.resources.image_atlas;
+    var png_buffer: [16 * 1024]u8 = undefined;
+    const png = try std.Io.Dir.cwd().readFile(testing.io, "assets/gooey-logo-320.png", &png_buffer);
+    app.state.key = images_mod.keyOf("logo");
+    var now: u64 = 0;
+    var sprites: [4]internals.records.Sprite = undefined;
+    try loader.feed(app.state.key, png);
+    try settleFed(app, app.state.key, &now);
+    try testing.expectEqual(images_mod.Status.ready, loader.status(atlas, app.state.key));
+
+    atlas.clear();
+    try testing.expectEqual(images_mod.Status.none, loader.status(atlas, app.state.key));
+    now += 1;
+    app.window.render_requested = true;
+    app.tick(now);
+    try testing.expectEqual(images_mod.Status.none, app.state.status_built);
+    try testing.expectEqual(@as(u32, 0), imageSprites(app.window.rendered(), &sprites));
+
+    try loader.feed(app.state.key, png);
+    try testing.expectEqual(images_mod.Status.pending, loader.status(atlas, app.state.key));
+    try settleFed(app, app.state.key, &now);
+    try testing.expectEqual(images_mod.Status.ready, app.state.status_built);
+    now += 1;
+    app.window.render_requested = true;
+    app.tick(now);
+    try testing.expectEqual(@as(u32, 1), imageSprites(app.window.rendered(), &sprites));
+}
+
 test "dashboard draws every chart within .standard and t switches its theme" {
     const App = dashboard.App;
     const app = try testing.allocator.create(App);

@@ -16,6 +16,7 @@ const Mode = enum {
     @"core-box-depth",
     @"core-begin-box-depth",
     @"core-begin-box-unclosed",
+    @"core-feed-disabled",
     @"core-layout-elements",
     @"core-layer-count",
     @"core-a11y-elements",
@@ -97,6 +98,7 @@ fn runMode(init: std.process.Init, mode: Mode) void {
         .@"core-box-depth" => coreTick(init.gpa, init.io, CoreApp.deepBoxes),
         .@"core-begin-box-depth" => coreTick(init.gpa, init.io, CoreApp.deepRuntimeBoxes),
         .@"core-begin-box-unclosed" => coreTick(init.gpa, init.io, CoreApp.unclosedBox),
+        .@"core-feed-disabled" => coreFeedDisabled(init.gpa, init.io),
         .@"core-layout-elements" => coreTick(init.gpa, init.io, CoreApp.manyBoxes),
         .@"core-layer-count" => coreTick(init.gpa, init.io, CoreApp.manyLayers),
         .@"core-a11y-elements" => coreTick(init.gpa, init.io, CoreApp.manyAccessible),
@@ -942,6 +944,22 @@ fn coreDeinitRunning(gpa: std.mem.Allocator, io: std.Io) void {
 fn coreTick(gpa: std.mem.Allocator, io: std.Io, comptime render: fn (*gooey.Cx) void) void {
     const app = initCoreApp(gooey.App(CoreState, render, core_config), gpa, io);
     app.tick(1);
+}
+
+/// A budget with no feed slots says the app never feeds, so a feed is a configuration
+/// mistake that names the limit instead of a busy pool a retry could never clear.
+fn coreFeedDisabled(gpa: std.mem.Allocator, io: std.Io) void {
+    comptime var limits: gooey.ResourceLimits = .nano;
+    limits.atlas.image_feed_count_max = 0;
+    const config: gooey.Config(CoreState) = .{
+        .title = "fail-fast",
+        .width = 100,
+        .height = 100,
+        .limits = limits,
+    };
+    const app = initCoreApp(gooey.App(CoreState, CoreApp.empty, config), gpa, io);
+    std.debug.assert(app.window.images.feed_slots.len == 0);
+    app.window.images.feed(gooey.internals.images.keyOf("logo"), "png") catch unreachable;
 }
 
 fn coreShaderParams(gpa: std.mem.Allocator, io: std.Io) void {

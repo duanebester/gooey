@@ -136,11 +136,14 @@ pub const Loader = struct {
         self.request_tail = .init(0);
         self.request_ready = .{ .permits = 0 };
         self.staging_free = .{ .permits = 1 };
-        self.staging = if (decodes_fed)
+        // Path images decode only where the worker runs; elsewhere staging serves fed
+        // images alone, so an app that never feeds (the web's common case) reserves none.
+        const staging_needed = supported or (decodes_fed and limits.image_feed_count_max > 0);
+        self.staging = if (staging_needed)
             try reservation.reserve(u8, limits.image_decode_bytes_max)
         else
             &.{};
-        errdefer if (decodes_fed) reservation.release(u8, self.staging, 0);
+        errdefer if (staging_needed) reservation.release(u8, self.staging, 0);
         self.staging_used_max = 0;
         try self.initFeedSlots(gpa, limits);
         errdefer self.deinitFeedSlots(gpa);
@@ -168,7 +171,7 @@ pub const Loader = struct {
             thread.join();
         }
         if (self.asset_dir) |dir| dir.close(self.io);
-        if (decodes_fed) reservation.release(u8, self.staging, self.staging_used_max);
+        if (self.staging.len > 0) reservation.release(u8, self.staging, self.staging_used_max);
         self.deinitFeedSlots(gpa);
         gpa.free(self.requests);
         gpa.free(self.path_bytes);
@@ -205,6 +208,7 @@ pub const Loader = struct {
             frame_number,
         });
         const entry = &self.entries[index];
+        assert(entry.state == .free or entry.source == .fed);
         entry.state = .pending;
         entry.source = .path;
         entry.source_hash = key.source_hash;
@@ -251,11 +255,16 @@ pub const Loader = struct {
 
     /// Copies an encoded image into a feed slot and queues its decode under `key`. A key
     /// already pending is a no-op (the caller skips keys already drawn), so feeding every
-    /// frame is safe; a failed fed key is decoded again. The caller may free `bytes` on return.
+    /// frame is safe; a failed fed key is decoded again. The caller may free `bytes` on
+    /// return, but the atlas may later evict the image, so it keeps a way to feed again.
     pub fn feed(self: *Loader, key: ImageKey, bytes: []const u8) FeedError!void {
         assert(bytes.len > 0);
         assert(self.feed_slots.len == self.feed_busy.len);
-        if (self.feed_slots.len == 0) return error.ImageBusy;
+        // Zero slots is the budget saying this app never feeds: a retry could never
+        // succeed, so this is a configuration mistake, not a busy pool.
+        if (self.feed_slots.len == 0) std.debug.panic("Effects.feedImage with feeding " ++
+            "disabled: ResourceLimits.atlas.image_feed_count_max is 0, 1 requested ({d} B). " ++
+            "Raise image_feed_count_max.", .{bytes.len});
         if (bytes.len > self.feed_slots[0].len) return error.ImageTooLarge;
         const found = self.find(key.source_hash);
         if (found) |existing| {
@@ -426,9 +435,16 @@ pub const Loader = struct {
         return null;
     }
 
+    /// A free entry, or else a failed fed one. Fed bytes come from the network or a model,
+    /// so failures are operating errors an app can repeat without bound; a failed fed
+    /// entry holds no slot and no work, so it yields its entry, and its key then reads
+    /// `.none`. A failed path entry is kept: it stops `Painter.image` retrying every frame.
     fn freeEntry(self: *const Loader) ?u32 {
         for (self.entries, 0..) |*entry, index| {
             if (entry.state == .free) return @intCast(index);
+        }
+        for (self.entries, 0..) |*entry, index| {
+            if (entry.state == .failed and entry.source == .fed) return @intCast(index);
         }
         return null;
     }

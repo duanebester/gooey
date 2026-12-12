@@ -498,8 +498,13 @@ pub const Effects = struct {
     pub const ImageFeed = struct { loader: *images.Loader, atlas: *ImageAtlas };
 
     /// Hands Gooey an encoded image the app fetched, under `key` from `images.keyOf`.
-    /// The bytes are copied, so the caller may free them on return. Draw it with
+    /// The bytes are copied, so the caller may free its buffer on return. Draw it with
     /// `Painter.imageKey`; a full feed pool returns `error.ImageBusy`, so retry later.
+    ///
+    /// The image atlas is a bounded cache: it evicts images not drawn recently, and Gooey
+    /// cannot read a fed image again the way it rereads a path. An evicted or failed fed
+    /// key reads `.none` from `Cx.imageStatus`, so an app that may draw it again keeps the
+    /// bytes, or a way to fetch them, and feeds again on `.none`.
     pub fn feedImage(
         self: *Effects,
         key: images.ImageKey,
