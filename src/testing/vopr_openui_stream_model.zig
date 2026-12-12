@@ -3,8 +3,14 @@
 //! `gooey-openui`. Each frame carries the prefix length it was built from in a11y. After
 //! every published frame the model rebuilds that same prefix itself, counts the
 //! components and buttons the evaluated tree holds, and checks the frame's clickable
-//! records and reported visit count against them. Clicks on generated buttons must only
-//! ever increase the press count.
+//! records and reported visit count against them.
+//!
+//! A click on a generated button runs as the chat flow does: `Reply.press` must hand back
+//! `@ToAssistant` with that button's label, and the app then `reset`s and streams the reply
+//! again, as the next reply would. A second click queued in the same event batch reaches
+//! `press` after that `reset`, while the last frame's buttons are still on screen, and
+//! must report nothing. Each frame also carries its reply generation, so the model knows
+//! the component count restarts at a reset and must never drop within one reply.
 //!
 //! The model owns its own program and evaluator (about 450 KiB). VOPR heap-allocates each
 //! simulation, model included, before it runs, and the model initializes them in place.
@@ -91,7 +97,7 @@ const response =
 /// partial for dozens of frames however far the simulation's waits jump the clock.
 const bytes_per_frame: u32 = 32;
 const frame_ms: u32 = 16;
-const status_text_len: u32 = 16;
+const status_text_len: u32 = 24;
 /// Components or buttons one frame of `response` can hold; the walk asserts against it.
 const value_walk_max: u32 = 256;
 /// The complete response, counted by hand rather than by the parser the model shares with
@@ -112,6 +118,8 @@ const value_walk_max: u32 = 256;
 const complete_component_count: u32 = 16;
 const complete_image_source = "team-Payments.png";
 const complete_button_count: u32 = 2;
+/// Each button's label, by its tree-order ordinal, as `press` must report it.
+const button_labels = [complete_button_count][]const u8{ "Assign", "Snooze" };
 
 comptime {
     assert(response.len <= genui_limits.program.source_bytes_max);
@@ -121,13 +129,56 @@ comptime {
 pub const State = struct {
     /// The app side drives the public routing API; the model rebuilds independently.
     reply: Reply = undefined,
+    /// Clicks on a live button, each of which reset the reply.
     presses: u32 = 0,
+    /// Clicks on a button a `reset` already removed, which must report nothing.
+    presses_stale: u32 = 0,
+    /// Replies started: one per reset, so frames of different replies are told apart.
+    generation: u32 = 0,
     /// Bytes of `response` fed so far; null before the first frame.
     fed_length: ?u32 = null,
 
     pub fn press(self: *State, ordinal: u32) void {
         assert(ordinal < render_limits.visit_count_max);
+        const outcome = self.reply.press(ordinal);
+        const steps = outcome.external();
+        if (steps.len == 0) {
+            // Only a click the reset outran may report nothing: these buttons have no
+            // `@Set` or `@Reset`, so a live one always sends its label.
+            if (outcome.applied + outcome.rejected != 0) std.debug.panic("vopr openui: " ++
+                "stale press {d} applied {d}, rejected {d}", .{
+                ordinal, outcome.applied, outcome.rejected,
+            });
+            self.presses_stale += 1;
+            return;
+        }
+        self.checkPress(ordinal, steps);
         self.presses += 1;
+        // The press sends a message; the assistant's next reply replaces this one.
+        self.reply.reset();
+        self.fed_length = 0;
+        self.generation += 1;
+        assert(self.reply.status().text_bytes == 0);
+    }
+
+    /// A live press reports exactly `@ToAssistant(label)` for the button it names.
+    fn checkPress(
+        self: *const State,
+        ordinal: u32,
+        steps: []const openui.evaluate.ExternalStep,
+    ) void {
+        assert(steps.len > 0);
+        if (ordinal < complete_button_count and steps.len == 1) {
+            const step = steps[0];
+            if (std.mem.eql(u8, step.name, "ToAssistant") and step.args.len == 1) {
+                const label = self.reply.argText(step.args[0]) orelse "";
+                if (std.mem.eql(u8, label, button_labels[ordinal])) return;
+            }
+        }
+        std.debug.panic("vopr openui: press {d} reported {d} steps, first {s}; button {d} " ++
+            "sends only @ToAssistant with its label", .{
+            ordinal, steps.len, steps[0].name, ordinal,
+        });
     }
 };
 
@@ -166,11 +217,14 @@ pub fn render(cx: *Cx) void {
     assert(reply_status.build_error == null);
     assert(reply_status.limit == null);
     assert(stats.bound == null);
-    // The frame carries its own prefix length and visit count for the model.
+    // The frame carries its reply generation, prefix length, and visit count for the model.
     var status: [status_text_len]u8 = undefined;
-    // Proof for the `catch unreachable`: two numbers below 2^24 fit 16 hex digits.
-    _ = std.fmt.bufPrint(&status, "{x:0>8}{x:0>8}", .{ length, stats.visits }) catch
-        unreachable;
+    // Proof for the `catch unreachable`: three `u32` values fit 24 hex digits.
+    _ = std.fmt.bufPrint(&status, "{x:0>8}{x:0>8}{x:0>8}", .{
+        state.generation,
+        length,
+        stats.visits,
+    }) catch unreachable;
     cx.render(ui.box(.{
         .key = .{ .name = "openui-status" },
         .a11y = .{ .role = .group, .label = "Stream status", .value = &status },
@@ -180,7 +234,11 @@ pub fn render(cx: *Cx) void {
 pub const OpenUIStreamModel = struct {
     frame_number_seen: u64,
     presses_seen: u32,
-    /// Components in the latest checked frame; frames arrive in stream order.
+    presses_stale_seen: u32,
+    /// The reply generation of the latest checked frame; a reset raises it.
+    generation_seen: u32,
+    /// Components in the latest checked frame of this generation; frames of one reply
+    /// arrive in stream order.
     components_seen: u32,
     counts: Stats,
     program: Program,
@@ -193,6 +251,8 @@ pub const OpenUIStreamModel = struct {
     pub const Stats = struct {
         frames: u32,
         presses: u32,
+        presses_stale: u32,
+        resets: u32,
         complete_frames: u32,
         partial_frames: u32,
         visits_frame_max: u32,
@@ -200,6 +260,8 @@ pub const OpenUIStreamModel = struct {
         const zero: Stats = .{
             .frames = 0,
             .presses = 0,
+            .presses_stale = 0,
+            .resets = 0,
             .complete_frames = 0,
             .partial_frames = 0,
             .visits_frame_max = 0,
@@ -207,12 +269,15 @@ pub const OpenUIStreamModel = struct {
 
         pub fn format(self: Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
             try writer.print("{d} frames checked, {d} complete, {d} partial; " ++
-                "up to {d} components; {d} button presses", .{
+                "up to {d} components; {d} button presses, {d} after a reset; " ++
+                "{d} replies reset", .{
                 self.frames,
                 self.complete_frames,
                 self.partial_frames,
                 self.visits_frame_max,
                 self.presses,
+                self.presses_stale,
+                self.resets,
             });
         }
     };
@@ -220,6 +285,8 @@ pub const OpenUIStreamModel = struct {
     pub fn init(self: *OpenUIStreamModel) void {
         self.frame_number_seen = 0;
         self.presses_seen = 0;
+        self.presses_stale_seen = 0;
+        self.generation_seen = 0;
         self.components_seen = 0;
         self.counts = .zero;
         self.program.initInPlace();
@@ -257,15 +324,37 @@ pub const OpenUIStreamModel = struct {
                 step, self.presses_seen, state.presses,
             });
         }
+        if (state.presses_stale < self.presses_stale_seen) {
+            std.debug.panic("vopr openui: after step {d} stale presses fell from {d} to {d}", .{
+                step, self.presses_stale_seen, state.presses_stale,
+            });
+        }
+        // Every live press resets exactly once, and nothing else resets.
+        if (state.generation != state.presses) {
+            std.debug.panic("vopr openui: after step {d} {d} presses made {d} resets", .{
+                step, state.presses, state.generation,
+            });
+        }
         self.presses_seen = state.presses;
+        self.presses_stale_seen = state.presses_stale;
         checkImages(state, step);
         self.counts.presses = state.presses;
+        self.counts.presses_stale = state.presses_stale;
+        self.counts.resets = state.generation;
     }
 
     fn observe(self: *OpenUIStreamModel, frame: *const records.Frame) void {
         if (frame.frame_number == self.frame_number_seen) return;
         const status = frameStatus(frame) orelse return; // Before the first build.
         self.frame_number_seen = frame.frame_number;
+        if (status.generation < self.generation_seen) {
+            std.debug.panic("vopr openui: frame {d} shows reply {d} after reply {d}", .{
+                frame.frame_number, status.generation, self.generation_seen,
+            });
+        }
+        // A reset starts a new reply, whose stream grows from nothing again.
+        if (status.generation > self.generation_seen) self.components_seen = 0;
+        self.generation_seen = status.generation;
         buildPrefix(&self.program, status.length) catch |err|
             std.debug.panic("vopr openui: model build failed: {t}", .{err});
         const result = self.evaluator.run(&self.program, evaluate_options);
@@ -296,7 +385,7 @@ pub const OpenUIStreamModel = struct {
     }
 };
 
-const Status = struct { length: u32, visits: u32 };
+const Status = struct { generation: u32, length: u32, visits: u32 };
 
 fn frameStatus(frame: *const records.Frame) ?Status {
     const id = ElementId.root.child(.{ .name = "openui-status" });
@@ -304,11 +393,12 @@ fn frameStatus(frame: *const records.Frame) ?Status {
         if (node.id != id) continue;
         const text = frame.text(node.value) orelse return null;
         assert(text.len == status_text_len);
-        // The app wrote both fields as hex, so parsing cannot fail.
-        const length = std.fmt.parseInt(u32, text[0..8], 16) catch unreachable;
-        const visits = std.fmt.parseInt(u32, text[8..16], 16) catch unreachable;
+        // The app wrote every field as hex, so parsing cannot fail.
+        const generation = std.fmt.parseInt(u32, text[0..8], 16) catch unreachable;
+        const length = std.fmt.parseInt(u32, text[8..16], 16) catch unreachable;
+        const visits = std.fmt.parseInt(u32, text[16..24], 16) catch unreachable;
         assert(length <= response.len);
-        return .{ .length = length, .visits = visits };
+        return .{ .generation = generation, .length = length, .visits = visits };
     }
     return null;
 }

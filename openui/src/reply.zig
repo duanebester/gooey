@@ -52,6 +52,10 @@ pub fn Reply(comptime limits: GenUILimits) type {
         button_actions: [button_count_max]Value,
         /// Each rendered Button's label, by ordinal, for a Button without an action.
         button_labels: [button_count_max]Value,
+        /// Buttons whose action and label are valid against the current store: those the
+        /// latest frame drew, or none after `reset` or a rebuild. A click queued before
+        /// either names a button that is gone.
+        button_count: u32,
         /// Each rendered Image's key and `src`, by ordinal, from the latest frame.
         image_keys: [image_count_max]gooey.images.Key,
         image_sources: [image_count_max]Value,
@@ -90,6 +94,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.build_error = null;
             self.stale = false;
             self.finished = false;
+            self.button_count = 0;
             self.image_count = 0;
             assert(self.program.statement_count == 0);
         }
@@ -100,9 +105,12 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.text_bytes = 0;
             self.evaluator.clearOverrides();
             self.result.root = evaluate.null_value;
+            self.result.limit = null;
             self.build_error = null;
             self.stale = false;
             self.finished = false;
+            self.button_count = 0;
+            self.image_count = 0;
             assert(self.text().len == 0);
         }
 
@@ -129,9 +137,12 @@ pub fn Reply(comptime limits: GenUILimits) type {
         /// Runs the action of the Button with this ordinal, as `render`'s `on_button`
         /// handler reports it. `@Set` and `@Reset` show on the next frame; the outcome's
         /// `external()` steps are the app's to perform, in order. A Button without an
-        /// action sends its label, as upstream's `@ToAssistant(label)` does.
+        /// action sends its label, as upstream's `@ToAssistant(label)` does. A click on a
+        /// button that `reset` or a rebuild removed does nothing.
         pub fn press(self: *Self, ordinal: u32) evaluate.ActionOutcome {
             assert(ordinal < button_count_max);
+            assert(self.button_count <= button_count_max);
+            if (ordinal >= self.button_count) return .{};
             // A Button exists only in a rendered reply, so there is text behind it.
             assert(self.text_bytes > 0);
             const action = self.button_actions[ordinal];
@@ -182,6 +193,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
                 .image_keys = &self.image_keys,
                 .image_sources = &self.image_sources,
             });
+            self.button_count = @min(stats.buttons, button_count_max);
             self.image_count = stats.images;
             return stats;
         }
@@ -192,6 +204,9 @@ pub fn Reply(comptime limits: GenUILimits) type {
             assert(self.text_bytes <= text_bytes_max);
             if (!self.stale) return;
             self.stale = false;
+            // The rebuild resets the store the last frame's buttons and images point into.
+            self.button_count = 0;
+            self.image_count = 0;
             const source = self.text();
             const root = render_mod.root_component;
             const built = if (self.finished)
@@ -201,6 +216,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
             built catch |err| {
                 self.build_error = err;
                 self.result.root = evaluate.null_value;
+                self.result.limit = null;
                 return;
             };
             self.build_error = null;
@@ -387,4 +403,67 @@ test "press reports external steps with their arguments in click order" {
     try std.testing.expectEqualStrings("{\"id\":42}", writer.buffered());
     try std.testing.expectEqualStrings("OpenUrl", steps[1].name);
     try std.testing.expectEqualStrings("https://x.dev", reply.argText(steps[1].args[0]).?);
+}
+
+// Goal: a click queued before `reset` or a rebuild is ignored instead of crashing or reading
+// another reply's store. Method: render one button and press it, which sets state; press
+// it again after the rebuild that state forces but before the next frame, then after
+// `reset` (the chat flow's next stream), and one past the drawn buttons. Each reports
+// nothing; before the fix the press after `reset` failed an assertion.
+test "press after reset or a rebuild does nothing" {
+    const State = struct { reply: *TestReply = undefined };
+    const App = gooey.App(State, struct {
+        fn render(cx: *gooey.Cx) void {
+            _ = cx.state(State).reply.render(cx, null);
+        }
+    }.render, .{ .title = "press", .width = 800, .height = 600, .limits = .small });
+    const app = try std.testing.allocator.create(App);
+    defer std.testing.allocator.destroy(app);
+    const reply = try createTestReply();
+    defer std.testing.allocator.destroy(reply);
+
+    try app.initHeadless(std.testing.allocator, std.testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    try reply.feed(
+        \\$n = 1
+        \\root = Stack([Button("Next", Action([@Set($n, 2), @ToAssistant("go")]))])
+    );
+    reply.finish();
+    app.state.reply = reply;
+    app.window.render_requested = true;
+    app.tick(0);
+    const first = reply.press(0);
+    try std.testing.expectEqual(@as(usize, 1), first.external().len);
+    try std.testing.expectEqual(@as(u32, 1), first.applied);
+    try std.testing.expectEqual(@as(usize, 0), reply.press(1).external().len);
+
+    reply.update();
+    const rebuilt = reply.press(0);
+    try std.testing.expectEqual(@as(usize, 0), rebuilt.external().len);
+    try std.testing.expectEqual(@as(u32, 0), rebuilt.applied + rebuilt.rejected);
+
+    app.window.render_requested = true;
+    app.tick(0);
+    try std.testing.expectEqual(@as(usize, 1), reply.press(0).external().len);
+    reply.reset();
+    try std.testing.expectEqual(@as(usize, 0), reply.press(0).external().len);
+}
+
+// Goal: `status` reports only the current reply's evaluation limit. Method: a run that
+// hits the step limit reports it; after `reset`, and after a build that fails, it is gone.
+test "status forgets an evaluation limit after reset and after a failed build" {
+    const reply = try createTestReply();
+    defer std.testing.allocator.destroy(reply);
+
+    reply.result.limit = .steps;
+    try std.testing.expect(reply.status().limit != null);
+    reply.reset();
+    try std.testing.expectEqual(@as(?evaluate.Limit, null), reply.status().limit);
+
+    reply.result.limit = .steps;
+    for (0..test_limits.program.statement_count_max + 1) |_| try reply.feed("a = 1\n");
+    reply.finish();
+    reply.update();
+    try std.testing.expect(reply.status().build_error != null);
+    try std.testing.expectEqual(@as(?evaluate.Limit, null), reply.status().limit);
 }
