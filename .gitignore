@@ -16,5 +16,3 @@ bench-results/
 
 # Frame traces (-Dframe-trace)
 frame-trace.csv
-
-# OpenUI demo conversation file

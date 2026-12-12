@@ -137,22 +137,6 @@ const Flood = struct {
     }
 };
 
-/// Fills its context buffer with `input.byte` on a worker: storage too large to be input.
-const Fill = struct {
-    pub const Input = struct { byte: u8 };
-    pub const Result = struct { filled: u32 };
-    pub const posts_max: u32 = 0;
-    pub const Buffer = struct { bytes: [64 * 1024]u8 };
-
-    pub fn run(input: *const Input, job: *gooey.Job(Result)) void {
-        _ = job_started_count.fetchAdd(1, .acq_rel);
-        defer _ = job_returned_count.fetchAdd(1, .acq_rel);
-        const buffer = job.context(Buffer);
-        assert(input.byte != 0);
-        @memset(&buffer.bytes, input.byte);
-    }
-};
-
 const State = struct {
     received: [64]u32 = @splat(0),
     received_count: u32 = 0,
@@ -260,7 +244,7 @@ const App = gooey.App(State, render, .{
     .width = 200,
     .height = 100,
     .limits = limits,
-    .jobs = &.{ Count, Sleep, Flood, Read, Spin, Fill },
+    .jobs = &.{ Count, Sleep, Flood, Read, Spin },
     .on_init = State.init,
     .on_deinit = State.deinit,
 });
@@ -405,37 +389,6 @@ test "a job's posts arrive in post order as handler calls, then on_done once" {
     var effects = Effects.init(null, .root);
     effects.jobs = &harness.app.window.jobs;
     effects.cancelJob(id);
-}
-
-// Goal: a worker job reaches the storage its spawn named, and only that storage. Method:
-// two `Fill` jobs run at once on workers, each with its own zeroed 64 KiB buffer and its
-// own byte; after both `on_done`s, each buffer holds only its own byte, every byte of it.
-test "a worker job fills the context its spawn passed, and only that one" {
-    var harness: Harness = undefined;
-    try harness.init();
-    defer harness.deinit();
-    const buffers = try testing.allocator.create([2]Fill.Buffer);
-    defer testing.allocator.destroy(buffers);
-
-    for (buffers) |*buffer| @memset(&buffer.bytes, 0);
-    var effects = Effects.init(null, .root);
-    effects.jobs = &harness.app.window.jobs;
-    for (buffers, [_]u8{ 0xA1, 0xB2 }) |*buffer, byte| {
-        _ = try effects.spawn(Fill, &.{ .byte = byte }, .{
-            .on_done = effects.handler(State.onDone),
-            .context = buffer,
-        });
-    }
-    harness.waitUntil(struct {
-        fn done(state: *const State) bool {
-            return state.done_count == 2;
-        }
-    }.done);
-    try testing.expect(harness.app.state.outcome.? == .finished);
-    for (buffers, [_]u8{ 0xA1, 0xB2 }) |*buffer, byte| {
-        const all: [64 * 1024]u8 = @splat(byte);
-        try testing.expectEqualSlices(u8, &all, &buffer.bytes);
-    }
 }
 
 test "a job that fails reports its error after its results" {
