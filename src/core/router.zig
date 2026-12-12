@@ -1563,6 +1563,17 @@ fn clickRequested(window: *Window, id: ElementId, event: ?*const input.InputEven
 fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Effects) void {
     assert(effects.click_request == null);
     assert(!effects.propagation_stopped);
+    // The displayed frame can outlive an entity while the next frame is in flight.
+    // Skip only expired app targets. Same-drain removals still resolve, and malformed
+    // handles must reach the normal diagnostics. Root handlers need no pool lookup.
+    const target = handler.target;
+    if (!target.isRoot()) {
+        if (window.store.findPool(target.type_id)) |pool| {
+            if (pool.app_pool) |entities| {
+                if (entities.check(target.slot, target.generation) == .stale) return;
+            }
+        }
+    }
     effects.clipboard = &window.clipboard;
     effects.store = window.store;
     effects.jobs = &window.jobs;
