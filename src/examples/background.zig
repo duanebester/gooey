@@ -214,12 +214,12 @@ pub const main = App.main;
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(24),
         .gap = 16,
     } }, .{
-        ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+        ui.row(.{ .gap = 8 }, .{
             Button{
                 .label = "Fetch",
                 .disabled = s.fetch != null,
@@ -240,7 +240,7 @@ pub fn render(cx: *Cx) void {
         }),
         ui.text(s.status(), .{ .size = 16 }),
         ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
+            .width = .fill,
             .padding = .all(12),
             .background = .surface,
             .corner_radius = .all(6),

@@ -66,8 +66,8 @@ const stroke_color = Color.hex(0xe2e8f0);
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = cx.safeArea().plus(.all(24)),
         .gap = 12,
         .background = .{ .rgba = background },
@@ -100,11 +100,10 @@ pub const IconRow = struct {
         const start = self.index * COLS;
         const end: u32 = @min(start + COLS, TOTAL_ICONS);
         assert(start < end);
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
+        cx.render(ui.row(.{
             .gap = COL_GAP,
             .alignment = .center_cross,
-        } }, .{IconCells{ .start = start, .end = end }}));
+        }, .{IconCells{ .start = start, .end = end }}));
     }
 };
 

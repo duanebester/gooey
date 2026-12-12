@@ -146,8 +146,8 @@ pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{
         .actions = &.{.{ .action = ui.action(ToggleTheme), .handler = toggle }},
         .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             // The background fills the window; content keeps clear of system bars.
             .padding = cx.safeArea().plus(.all(24)),
             .gap = 20,
@@ -159,13 +159,12 @@ pub fn render(cx: *Cx) void {
 const Header = struct {
     pub fn render(_: Header, cx: *Cx) void {
         const state = cx.state(State);
-        const title_row: ui.Style = .{ .direction = .row, .gap = 12, .alignment = .center_cross };
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
+        const title_row: ui.Style = .{ .gap = 12, .alignment = .center_cross };
+        cx.render(ui.row(.{
             .alignment = .{ .main = .space_between, .cross = .center },
-        } }, .{
+        }, .{
             ui.box(.{ .style = .{ .gap = 4 } }, .{
-                ui.box(.{ .style = title_row }, .{
+                ui.row(title_row, .{
                     paintBox(state, paintAccentDot, 8, 8),
                     ui.text("Analytics Dashboard", .{
                         .size = 26,
@@ -202,8 +201,8 @@ const Content = struct {
         cx.render(ui.box(.{
             .key = .{ .name = "dashboard-scroll" },
             .style = .{
-                .width = .{ .grow = 1 },
-                .height = .{ .grow = 1 },
+                .width = .fill,
+                .height = .fill,
                 .gap = 20,
                 .scroll = .{},
             },
@@ -229,11 +228,10 @@ const Section = struct {
 
     pub fn render(self: Section, cx: *Cx) void {
         const state = cx.state(State);
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
+        cx.render(ui.row(.{
             .gap = 8,
             .alignment = .{ .cross = .end },
-        } }, .{
+        }, .{
             ui.text(self.title, .{ .size = 15, .color = .{ .rgba = state.textColor() } }),
             ui.text(self.subtitle, .{ .size = 11, .color = .{ .rgba = state.mutedText() } }),
         }));

@@ -72,8 +72,8 @@ pub fn render(cx: *Cx) void {
     assert(fade_in >= 0);
     assert(fade_in <= 1);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(32),
         .gap = 24,
         .background = .{ .rgba = Color.rgb(0.95, 0.95, 0.95).withAlpha(fade_in) },
@@ -82,7 +82,7 @@ pub fn render(cx: *Cx) void {
             .size = 28,
             .color = .{ .rgba = Color.rgb(0.2, 0.2, 0.2).withAlpha(fade_in) },
         }),
-        ui.box(.{ .style = .{ .direction = .row, .gap = 24, .alignment = .center_cross } }, .{
+        ui.row(.{ .gap = 24, .alignment = .center_cross }, .{
             CounterDisplay{ .count = s.count },
             Button{
                 .label = if (s.pulse) "Stop Pulse" else "Start Pulse",
@@ -100,9 +100,7 @@ pub fn render(cx: *Cx) void {
 const ControlButtons = struct {
     pub fn render(_: ControlButtons, cx: *Cx) void {
         const s = cx.state(State);
-        cx.render(ui.box(.{
-            .style = .{ .direction = .row, .gap = 12, .alignment = .center_cross },
-        }, .{
+        cx.render(ui.row(.{ .gap = 12, .alignment = .center_cross }, .{
             Button{ .label = "-", .size = .large, .on_click = cx.on(State.decrement, .{}) },
             Button{ .label = "+", .size = .large, .on_click = cx.on(State.increment, .{}) },
             Button{

@@ -68,23 +68,22 @@ pub fn render(cx: *Cx) void {
         s.origin_y,
         s.gesture_count,
     }) catch unreachable;
-    var list: ui.Style = .{ .width = .{ .fixed = 260 }, .height = .{ .grow = 1 } };
+    var list: ui.Style = .{ .width = .{ .fixed = 260 }, .height = .fill };
     list.scroll = .{};
     list.background = .surface;
-    cx.render(ui.box(.{ .style = .{
-        .direction = .row,
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+    cx.render(ui.row(.{
+        .width = .fill,
+        .height = .fill,
         .padding = cx.safeArea(),
-    } }, .{
-        ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 }, .gap = 4 } }, .{
+    }, .{
+        ui.box(.{ .style = .{ .width = .fill, .height = .fill, .gap = 4 } }, .{
             ui.text(readout, .{ .size = 15, .color = .text }),
             ui.box(.{
                 .key = .{ .name = "canvas" },
-                .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 }, .clip = .clip },
+                .style = .{ .width = .fill, .height = .fill, .clip = .clip },
                 .on_gesture = cx.on(State.gesture, .{}),
             }, .{
-                ui.paint(State, s, paintGrid, .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } }),
+                ui.paint(State, s, paintGrid, .{ .width = .fill, .height = .fill }),
             }),
         }),
         ui.box(.{ .key = .{ .name = "list" }, .style = list }, .{Rows{}}),

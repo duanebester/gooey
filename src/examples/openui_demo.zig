@@ -142,8 +142,8 @@ pub fn render(cx: *Cx) void {
         }
     }
     cx.beginBox(&.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(24),
         .gap = 16,
         .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
@@ -183,7 +183,7 @@ fn footer(
     const status = std.fmt.bufPrint(&buffer, format, .{
         length, response.len, stats.visits, bound, pressed,
     }) catch unreachable;
-    cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 12 } }, .{
+    cx.render(ui.row(.{ .gap = 12 }, .{
         ui.text(status, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
         ui.box(.{
             .key = .{ .name = "replay" },

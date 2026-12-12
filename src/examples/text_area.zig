@@ -86,8 +86,8 @@ pub const main = App.main;
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(16),
         .gap = 12,
     } }, .{
@@ -99,7 +99,7 @@ pub fn render(cx: *Cx) void {
             .width = null,
             .rows = rows,
         },
-        ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+        ui.row(.{ .gap = 8 }, .{
             Button{ .label = "Sample", .on_click = cx.on(State.loadSample, .{}) },
             Button{
                 .label = "Clear",
@@ -117,23 +117,22 @@ const Preview = struct {
         const theme = cx.theme();
         const content = if (s.notes.len == 0) preview_placeholder else s.notes;
         cx.render(ui.box(.{ .key = .{ .name = "preview-scroll" }, .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .scroll = .{},
         } }, .{
             ui.box(.{ .key = .{ .name = "preview" }, .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .padding = .all(card_padding),
                 .gap = card_gap,
                 .background = .surface,
                 .corner_radius = .all(theme.radius_md),
             } }, .{
                 ui.text("Preview", .{ .size = label_size, .color = .muted }),
-                ui.box(.{ .style = .{
-                    .direction = .row,
-                    .width = .{ .grow = 1 },
+                ui.row(.{
+                    .width = .fill,
                     .padding = .{ .left = rule_inset },
-                } }, .{
+                }, .{
                     ui.text(content, .{ .size = preview_size, .wrap = .words }),
                 }),
             }),

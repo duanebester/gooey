@@ -202,7 +202,7 @@ const ButtonRow = struct {
     redo: []const u8,
 
     pub fn render(self: ButtonRow, cx: *Cx) void {
-        cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+        cx.render(ui.row(.{ .gap = 8 }, .{
             Button{ .label = self.undo, .on_click = cx.on(State.undo, .{}) },
             Button{ .label = self.redo, .on_click = cx.on(State.redo, .{}) },
         }));

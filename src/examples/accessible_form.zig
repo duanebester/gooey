@@ -124,8 +124,8 @@ pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{
         .key = .{ .name = "form-scroll" },
         .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .padding = .all(32),
             .gap = 24,
             .background = .{ .rgba = ui.Color.rgb(0.96, 0.96, 0.98) },
@@ -360,11 +360,10 @@ const NotificationsSection = struct {
                 .on_click = cx.on(State.toggleSmsAlerts, .{}),
             },
             FormField{ .label = "Emails per week", .error_message = null },
-            ui.box(.{ .style = .{
-                .direction = .row,
+            ui.row(.{
                 .gap = 16,
                 .alignment = .center_cross,
-            } }, .{
+            }, .{
                 Slider{
                     .key = "emails-per-week",
                     .bind = &s.emails_per_week,

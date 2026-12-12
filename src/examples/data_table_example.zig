@@ -170,15 +170,15 @@ pub const main = App.main;
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .bg,
         .padding = .all(16),
         .gap = 12,
     } }, .{
-        ui.box(.{ .style = .{ .direction = .row, .width = .{ .grow = 1 }, .gap = 8 } }, .{
+        ui.row(.{ .width = .fill, .gap = 8 }, .{
             ui.text("DataTable Demo", .{ .size = 18, .weight = .bold, .color = .text }),
-            ui.box(.{ .style = .{ .width = .{ .grow = 1 } } }, .{}),
+            ui.box(.{ .style = .{ .width = .fill } }, .{}),
             ui.text("10,000 rows × 5 columns - click headers to sort!", .{
                 .size = 12,
                 .color = .muted,
@@ -186,8 +186,8 @@ pub fn render(cx: *Cx) void {
         }),
         SortStatus{},
         ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .background = .surface,
             .corner_radius = .all(8),
         } }, .{
@@ -215,7 +215,7 @@ const SortStatus = struct {
         else
             "Sort: none";
         cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
+            .width = .fill,
             .padding = .symmetric(12, 8),
             .background = .surface,
             .corner_radius = .all(4),
@@ -229,13 +229,12 @@ const SortStatus = struct {
 const Header = struct {
     pub fn render(_: Header, cx: *Cx) void {
         const s = cx.state(State);
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
-            .width = .{ .grow = 1 },
+        cx.render(ui.row(.{
+            .width = .fill,
             .width_min = table_width,
             .height = .{ .fixed = header_height },
             .background = .{ .rgba = Color.rgba(0, 0, 0, 0.05) },
-        } }, .{HeaderCells{ .sort_column = s.sort_column, .direction = s.sort_direction }}));
+        }, .{HeaderCells{ .sort_column = s.sort_column, .direction = s.sort_direction }}));
     }
 };
 
@@ -265,7 +264,7 @@ fn cell_style(column: u32, height: f32) ui.Style {
     const width = column_widths[column];
     const grows = column == @backingInt(column_grow);
     return .{
-        .width = if (grows) .{ .grow = 1 } else .{ .fixed = width },
+        .width = if (grows) .fill else .{ .fixed = width },
         .width_min = if (grows) width else null,
         .height = .{ .fixed = height },
         .padding = .symmetric(8, 0),
@@ -297,13 +296,12 @@ const TableRow = struct {
             formatSize(&size_buffer, row.size_bytes),
             formatModified(&modified_buffer, row.modified_days_ago),
         };
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
-            .width = .{ .grow = 1 },
+        cx.render(ui.row(.{
+            .width = .fill,
             .width_min = table_width,
-            .height = .{ .grow = 1 },
+            .height = .fill,
             .background = background,
-        } }, .{RowCells{ .cells = &cells }}));
+        }, .{RowCells{ .cells = &cells }}));
     }
 };
 
