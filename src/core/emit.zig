@@ -11,7 +11,6 @@ const a11y_types = @import("../accessibility/types.zig");
 const layout_mod = @import("../layout/layout.zig");
 const image_mod = @import("../image/mod.zig");
 const images_mod = @import("images.zig");
-const ImageKey = images_mod.ImageKey;
 const TextureSlot = @import("texture_slots.zig").TextureSlot;
 
 const assert = std.debug.assert;
@@ -176,13 +175,6 @@ pub const Painter = struct {
         emitImage(paint_target.window, path, bounds, options);
     }
 
-    /// Draws an image the app fed under `key`; nothing until its decode lands.
-    pub fn imageKey(self: *Painter, key: ImageKey, bounds: Rect, options: ImageStyle) void {
-        const paint_target = targetOf(self);
-        if (paint_target.culled) return;
-        emitImageKey(paint_target.window, key, bounds, options);
-    }
-
     pub fn texture(self: *Painter, slot: TextureSlot, bounds: Rect, options: TextureStyle) void {
         const paint_target = targetOf(self);
         if (paint_target.culled) return;
@@ -243,6 +235,9 @@ const clip_depth_max: u32 = limits_mod.MAX_CLIP_STACK_DEPTH;
 pub fn emit(window: *Window) void {
     window.assertPhase(.emit);
     window.resources.svg_atlas.resetFrameBudget();
+    if (window.images.land(window.resources.image_atlas) == .deferred) {
+        window.render_requested = true;
+    }
     assert(window.layout.elements.items().len == window.node_count);
     emitAccessibility(window);
     var layers_open = LayerQueue{ .roots = undefined, .len = 0, .opened = 0 };
@@ -1908,18 +1903,10 @@ fn emitImage(window: *Window, path: []const u8, bounds: Rect, options: ImageStyl
     assert(options.opacity <= 1);
     if (bounds.width <= 0 or bounds.height <= 0) return;
     const key = images_mod.keyFor(path);
-    if (window.resources.image_atlas.get(key) == null) {
+    const cached = window.resources.image_atlas.get(key) orelse {
         window.images.request(path, key, window.frame_number);
         return;
-    }
-    emitImageKey(window, key, bounds, options);
-}
-
-fn emitImageKey(window: *Window, key: ImageKey, bounds: Rect, options: ImageStyle) void {
-    assert(options.grayscale >= 0);
-    assert(options.opacity <= 1);
-    if (bounds.width <= 0 or bounds.height <= 0) return;
-    const cached = window.resources.image_atlas.get(key) orelse return;
+    };
     assert(cached.region.width > 0);
     const fit = ImageAtlas.calculateFitResult(
         @floatFromInt(cached.source_width),

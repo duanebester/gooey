@@ -304,9 +304,8 @@ fn pinExact() void {
             "input",       "text",              "accessibility",     "log",
             "std_options", "testing",           "internals",         "TitleBar",
             "actions",     "keymaps",           "Shader",            "shaders",
-            "MenuItem",    "TextureSlot",       "media",             "images",
+            "MenuItem",    "TextureSlot",       "media",
         });
-        expectDecls(gooey.images, "gooey.images", &.{ "keyOf", "Key", "Status", "FeedError" });
         expectDecls(gooey.media, "gooey.media", &.{ "Video", "Event", "Status", "Seek" });
         expectDecls(gooey.shaders, "gooey.shaders", &.{
             "LinearGradient",        "LinearGradientParams", "Gradient",
@@ -327,34 +326,12 @@ fn pinExact() void {
             "richLabel",    "Link",
         });
         expectDecls(gooey.Cx, "gooey.Cx", &.{
-            "imageStatus",
-            "ScrollPosition",
-            "state",
-            "titleBarInset",
-            "fontMetrics",
-            "theme",
-            "hovered",
-            "focused",
-            "requestRenderAfter",
-            "now",
-            "limits",
-            "bounds",
-            "scroll",
-            "drag",
-            "on",
-            "retain",
-            "get",
-            "release",
-            "render",
-            "measureText",
-            "TextSize",
-            "measureRich",
-            "pointerPosition",
-            "focusVisibleWithin",
-            "safeArea",
-            "id",
-            "beginBox",
-            "endBox",
+            "ScrollPosition", "state",           "titleBarInset",      "fontMetrics", "theme",
+            "hovered",        "focused",         "requestRenderAfter", "now",         "limits",
+            "bounds",         "scroll",          "drag",               "on",          "retain",
+            "get",            "release",         "render",             "measureText", "TextSize",
+            "measureRich",    "pointerPosition", "focusVisibleWithin", "safeArea",    "id",
+            "beginBox",       "endBox",
         });
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",

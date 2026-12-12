@@ -1415,39 +1415,6 @@
           return allocHandle(handles.bindGroups, bindGroup);
         },
 
-        // Decodes a fed image off the main thread and writes straight RGBA into the
-        // wasm staging buffer, which Gooey keeps untouched until imageDecoded answers.
-        // Memory may grow while the decode runs, so the buffer is looked up at the end.
-        imageDecode: (entry, bytesPtr, bytesLen, stagingPtr, stagingLen) => {
-          const memory = wasmInstance.exports.memory;
-          const bytes = new Uint8Array(memory.buffer, bytesPtr, bytesLen).slice();
-          const answer = (width, height, status) =>
-            wasmInstance.exports.imageDecoded(entry, width, height, status);
-          // Gooey holds its staging until it hears back, so every path, including a throw
-          // while reading pixels back, must answer exactly once or every later decode waits.
-          const readBack = (bitmap) => {
-            try {
-              const { width, height } = bitmap;
-              if (width * height * 4 > stagingLen) return [width, height, 2];
-              const canvas = new OffscreenCanvas(width, height);
-              const context = canvas.getContext("2d", { willReadFrequently: true });
-              context.drawImage(bitmap, 0, 0);
-              const pixels = context.getImageData(0, 0, width, height).data;
-              new Uint8Array(memory.buffer, stagingPtr, pixels.length).set(pixels);
-              return [width, height, 0];
-            } finally {
-              bitmap.close();
-            }
-          };
-          createImageBitmap(new Blob([bytes]), { premultiplyAlpha: "none" })
-            .then(readBack)
-            .catch((error) => {
-              console.warn(`[Gooey] fed image ${entry} failed to decode: ${error}`);
-              return [0, 0, 1];
-            })
-            .then(([width, height, status]) => answer(width, height, status));
-        },
-
         videoCreatePlayers: (count) => {
           for (let index = 0; index < count; index++) {
             videoPlayers.push(createVideoPlayer(index));

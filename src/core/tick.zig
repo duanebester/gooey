@@ -60,11 +60,6 @@ fn buildFrame(comptime App: type, window: *Window) void {
     window.frame_number += 1;
     frame_trace.mark(&window.trace, window.frame_number, .build);
     window.atlas_frame = window.resources.atlas_uploads.beginFrame(window.atlas_consumer_key);
-    // Land the decode before the app builds, so `Cx.imageStatus` reports `.ready` in the
-    // same frame that draws the image instead of one frame later.
-    if (window.images.land(window.resources.image_atlas) == .deferred) {
-        window.render_requested = true;
-    }
     window.built().reset(window.frame_number, .{
         .width = window.width,
         .height = window.height,

@@ -427,9 +427,7 @@ pub fn App(
             assert(scale_factor > 0);
             try self.initCoreWith(io, &.{
                 .scale_factor = scale_factor,
-                // The web has no decode thread: its host steps the loader, and the
-                // browser decodes fed images.
-                .image_decodes = if (comptime builtin.cpu.arch.isWasm()) .stepped else .worker,
+                .image_decodes = .worker,
                 .job_runs = .host,
             });
         }
@@ -504,10 +502,6 @@ pub fn App(
                 effects.store = &self.store;
                 effects.jobs = &self.window.jobs;
                 effects.media = &self.window.media;
-                effects.images = .{
-                    .loader = &self.window.images,
-                    .atlas = self.window.resources.image_atlas,
-                };
                 on_init(&self.state, self.process, &effects);
                 assert(effects.file_dialog == null);
                 self.store.freeRemoved();

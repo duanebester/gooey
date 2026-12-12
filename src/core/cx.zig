@@ -70,13 +70,6 @@ pub const Cx = opaque {
         return @ptrCast(@alignCast(store.root_state));
     }
 
-    /// Where a fed or path image stands: none, pending, ready, or failed. A fed image the
-    /// atlas evicted, or whose failure a later feed displaced, reads `.none`: feed it again.
-    pub fn imageStatus(self: *Cx, key: window_mod.images.ImageKey) window_mod.images.Status {
-        const window = windowOf(self);
-        return window.images.status(window.resources.image_atlas, key);
-    }
-
     pub fn theme(self: *const Cx) *const element.Theme {
         return windowOf(self).theme;
     }

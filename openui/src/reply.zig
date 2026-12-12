@@ -34,7 +34,6 @@ pub const FeedError = error{TextTooLarge};
 pub fn Reply(comptime limits: GenUILimits) type {
     const text_bytes_max = limits.program.source_bytes_max;
     const button_count_max = limits.render.visit_count_max;
-    const image_count_max = limits.render.visit_count_max;
     const Program = program_mod.Program(limits.program);
     const Evaluator = evaluate.Evaluator(limits.evaluate, Program);
     comptime {
@@ -56,10 +55,6 @@ pub fn Reply(comptime limits: GenUILimits) type {
         /// latest frame drew, or none after `reset` or a rebuild. A click queued before
         /// either names a button that is gone.
         button_count: u32,
-        /// Each rendered Image's key and `src`, by ordinal, from the latest frame.
-        image_keys: [image_count_max]gooey.images.Key,
-        image_sources: [image_count_max]Value,
-        image_count: u32,
         /// The last build's error, if it failed; nothing renders until a build succeeds.
         build_error: ?program_mod.Error,
         /// New text or state since the last build.
@@ -95,7 +90,6 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.stale = false;
             self.finished = false;
             self.button_count = 0;
-            self.image_count = 0;
             assert(self.program.statement_count == 0);
         }
 
@@ -110,7 +104,6 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.stale = false;
             self.finished = false;
             self.button_count = 0;
-            self.image_count = 0;
             assert(self.text().len == 0);
         }
 
@@ -190,11 +183,8 @@ pub fn Reply(comptime limits: GenUILimits) type {
                 .on_button = on_button,
                 .button_actions = &self.button_actions,
                 .button_labels = &self.button_labels,
-                .image_keys = &self.image_keys,
-                .image_sources = &self.image_sources,
             });
             self.button_count = @min(stats.buttons, button_count_max);
-            self.image_count = stats.images;
             return stats;
         }
 
@@ -204,9 +194,8 @@ pub fn Reply(comptime limits: GenUILimits) type {
             assert(self.text_bytes <= text_bytes_max);
             if (!self.stale) return;
             self.stale = false;
-            // The rebuild resets the store the last frame's buttons and images point into.
+            // The rebuild resets the store the last frame's buttons point into.
             self.button_count = 0;
-            self.image_count = 0;
             const source = self.text();
             const root = render_mod.root_component;
             const built = if (self.finished)
@@ -222,19 +211,6 @@ pub fn Reply(comptime limits: GenUILimits) type {
             self.build_error = null;
             self.result = self.evaluator.run(&self.program, self.options);
             assert(self.result.root.tag == .component or self.result.root.tag == .null_value);
-        }
-
-        /// The `src` of each Image the last frame drew, for the app to fetch and feed
-        /// under `gooey.images.keyOf(src)`. Valid until the next `update`.
-        pub fn imageSource(self: *const Self, ordinal: u32) []const u8 {
-            assert(ordinal < self.image_count);
-            assert(self.image_sources[ordinal].tag == .string);
-            return self.evaluator.store.text(self.image_sources[ordinal]);
-        }
-
-        pub fn imageCount(self: *const Self) u32 {
-            assert(self.image_count <= image_count_max);
-            return self.image_count;
         }
 
         pub fn text(self: *const Self) []const u8 {
@@ -322,35 +298,6 @@ test "a reply past a program limit reports the error and reset recovers" {
     reply.update();
     try std.testing.expectEqual(@as(?program_mod.Error, null), reply.status().build_error);
     try std.testing.expectEqual(evaluate.Tag.component, reply.result.root.tag);
-}
-
-// Goal: an Image records its source for the app and its key matches `keyOf(src)`.
-// Method: render a reply with two images in a headless app; the reply reports both
-// sources in tree order, and an empty source is skipped.
-test "Image components report their sources in tree order" {
-    const State = struct { reply: *TestReply = undefined };
-    const App = gooey.App(State, struct {
-        fn render(cx: *gooey.Cx) void {
-            _ = cx.state(State).reply.render(cx, null);
-        }
-    }.render, .{ .title = "img", .width = 800, .height = 600, .limits = .small });
-    const app = try std.testing.allocator.create(App);
-    defer std.testing.allocator.destroy(app);
-    const reply = try createTestReply();
-    defer std.testing.allocator.destroy(reply);
-
-    try app.initHeadless(std.testing.allocator, std.testing.io, .{ .scale_factor = 1 });
-    defer app.deinitHeadless();
-    try reply.feed("root = Stack([Image(\"a.png\", \"A\"), Image(\"\"), Image(\"b.png\")])");
-    reply.finish();
-    app.state.reply = reply;
-    app.window.render_requested = true;
-    app.tick(0);
-    try std.testing.expectEqual(@as(u32, 2), reply.imageCount());
-    try std.testing.expectEqualStrings("a.png", reply.imageSource(0));
-    try std.testing.expectEqualStrings("b.png", reply.imageSource(1));
-    const expected = gooey.images.keyOf("b.png").source_hash;
-    try std.testing.expectEqual(expected, reply.image_keys[1].source_hash);
 }
 
 // Goal: a click hands the app every external step with its arguments, as upstream's

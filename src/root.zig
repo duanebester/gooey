@@ -51,15 +51,6 @@ pub const EditorEngine = core.EditorEngine;
 
 pub const ResourceLimits = core.ResourceLimits;
 
-/// Images the app fetched itself: name one with `keyOf`, hand its encoded bytes to
-/// `Effects.feedImage`, draw it with `Painter.imageKey`, and poll `Cx.imageStatus`.
-pub const images = struct {
-    pub const keyOf = core.images.keyOf;
-    pub const Key = core.images.ImageKey;
-    pub const Status = core.images.Status;
-    pub const FeedError = core.images.FeedError;
-};
-
 pub const FontLimits = core.FontLimits;
 pub const FontSource = core.FontSource;
 

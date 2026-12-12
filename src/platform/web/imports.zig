@@ -150,17 +150,6 @@ pub extern "env" fn createTextureLayout(packed_layout: u32) u32;
 pub extern "env" fn createVideoTexture(width: u32, height: u32) u32;
 pub extern "env" fn createTextureBindGroup(layout: u32, draws: u32, frame: u32, texture: u32) u32;
 
-/// Decodes `bytes` in the browser and answers with the `imageDecoded` export. The pixels
-/// go to `staging` as straight RGBA when they fit; the host keeps both buffers untouched
-/// until the answer arrives.
-pub extern "env" fn imageDecode(
-    entry: u32,
-    bytes_ptr: [*]const u8,
-    bytes_len: u32,
-    staging_ptr: [*]u8,
-    staging_len: u32,
-) void;
-
 pub extern "env" fn videoCreatePlayers(count: u32) void;
 pub extern "env" fn videoOpen(player: u32, path_ptr: [*]const u8, path_len: u32) bool;
 pub extern "env" fn videoCommand(player: u32, kind: u32, value: f64) void;

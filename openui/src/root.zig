@@ -13,7 +13,6 @@ pub const evaluate = @import("evaluate.zig");
 pub const merge = @import("merge.zig");
 pub const transcript = @import("transcript.zig");
 pub const reply = @import("reply.zig");
-pub const prompt = @import("prompt.zig").prompt;
 pub const Reply = reply.Reply;
 
 // Goal: every core ceiling is a coherent budget for this package. Method: build each
@@ -39,7 +38,6 @@ test {
     _ = merge;
     _ = transcript;
     _ = reply;
-    _ = @import("prompt.zig");
     _ = @import("conformance.zig");
     _ = @import("simulation.zig");
 }

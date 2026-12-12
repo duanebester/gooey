@@ -5,7 +5,6 @@ const records = @import("records.zig");
 const handler_mod = @import("handler.zig");
 const events = @import("events.zig");
 const images_mod = @import("images.zig");
-pub const images = images_mod;
 const texture_slots_mod = @import("texture_slots.zig");
 const media_mod = @import("media.zig");
 const jobs_mod = @import("jobs.zig");

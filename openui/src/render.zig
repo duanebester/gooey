@@ -4,7 +4,7 @@
 //! so every bound here degrades output instead of panicking:
 //!
 //! - Box depth stops at `box_depth_max`, below core's `ResourceLimits.build.box_depth_max`.
-//!   Leaves drawn as a box (Tag, Metric, Button, Image) count toward it like containers.
+//!   Leaves drawn as a box (Tag, Metric, Button) count toward it like containers.
 //! - A value reused in many places is visited once per use (section 2.3), which can
 //!   grow exponentially, so at most `visit_count_max` components render per frame.
 //! - The work stack holds `stack_count_max` items and takes at most `push_count_max`
@@ -54,69 +54,46 @@ pub const Bound = enum(u8) {
     stack_count,
     push_count,
     text_bytes,
-    /// More images than the options' `image_keys` slots.
-    image_count,
 };
 
 /// The standard catalog. Field order is positional argument order.
 pub const Stack = struct {
     pub const openui_name = "Stack";
-    pub const openui_description =
-        "Lays out its children in a column, or a row; every reply's root";
     children: catalog.Children,
     direction: ?enum { row, column } = null,
 };
 pub const Card = struct {
     pub const openui_name = "Card";
-    pub const openui_description = "A titled panel that groups related content";
     title: []const u8,
     children: ?catalog.Children = null,
 };
 pub const Text = struct {
     pub const openui_name = "Text";
-    pub const openui_description = "A paragraph of prose, or a heading";
     text: []const u8,
     variant: ?enum { body, heading } = null,
 };
 pub const Tag = struct {
     pub const openui_name = "Tag";
-    pub const openui_description = "A short colored label, such as a status";
     text: []const u8,
     color: ?enum { gray, green, red } = null,
 };
 pub const Metric = struct {
     pub const openui_name = "Metric";
-    pub const openui_description = "A labeled number, such as a KPI";
     label: []const u8,
     value: f64,
 };
 pub const Button = struct {
     pub const openui_name = "Button";
-    pub const openui_description = "A clickable button";
     label: []const u8,
     action: ?catalog.Action = null,
     variant: ?enum { primary, secondary } = null,
 };
 
-/// A picture by source, such as a URL. Gooey never fetches it: the app reads the sources
-/// `render` records, fetches the bytes, and calls `Effects.feedImage` under
-/// `gooey.images.keyOf(src)`. Until then the image's box stays empty.
-pub const Image = struct {
-    pub const openui_name = "Image";
-    pub const openui_description = "A picture by URL, fit inside a 320x200 box";
-    src: []const u8,
-    alt: ?[]const u8 = null,
-};
-
-pub const components = [_]type{ Stack, Card, Text, Tag, Metric, Button, Image };
+pub const components = [_]type{ Stack, Card, Text, Tag, Metric, Button };
 pub const specs = catalog.specsOf(&components);
 pub const root_component = "Stack";
 
-const Kind = enum(u8) { stack, card, text, tag, metric, button, image };
-
-/// The box a generated image draws in; images keep their aspect ratio inside it.
-const image_width: f32 = 320;
-const image_height: f32 = 200;
+const Kind = enum(u8) { stack, card, text, tag, metric, button };
 
 comptime {
     // `Kind` follows `components`, so a spec index is its kind.
@@ -136,12 +113,6 @@ pub const Options = struct {
     /// Filled with each rendered button's label, by ordinal, beside `button_actions`, so
     /// a button without an action can send its label (upstream's `@ToAssistant(label)`).
     button_labels: []Value = &.{},
-    /// Filled with each rendered Image's key, by ordinal. The paint callback reads it
-    /// after the walk, so it must outlive the frame's build. Images past its length are
-    /// skipped and counted in `Stats.truncated`.
-    image_keys: []gooey.images.Key = &.{},
-    /// Filled with each rendered Image's `src` value, by ordinal, so the app can fetch it.
-    image_sources: []Value = &.{},
 };
 
 pub const Stats = struct {
@@ -149,8 +120,6 @@ pub const Stats = struct {
     pushes: u32 = 0,
     /// Buttons rendered, in tree order; a click sends the button's ordinal.
     buttons: u32 = 0,
-    /// Images rendered, in tree order, each with a key and source in the options' arrays.
-    images: u32 = 0,
     /// Components skipped or strings cut because a bound was reached.
     truncated: u32 = 0,
     /// The first bound reached this frame, the limit to raise.
@@ -190,12 +159,6 @@ pub fn render(
     assert(walker.stats.pushes <= limits.push_count_max);
     if (walker.stats.truncated > 0) assert(walker.stats.bound != null);
     return walker.stats;
-}
-
-fn paintImage(key: *const gooey.images.Key, painter: *ui.Painter) void {
-    assert(painter.bounds.width > 0);
-    assert(painter.bounds.height > 0);
-    painter.imageKey(key.*, painter.bounds, .{ .fit = .contain });
 }
 
 fn Walker(comptime limits: Limits) type {
@@ -309,7 +272,6 @@ fn Walker(comptime limits: Limits) type {
                 .tag => self.emitTag(props),
                 .metric => self.emitMetric(props),
                 .button => self.emitButton(props, id),
-                .image => self.emitImage(props),
             }
         }
 
@@ -328,7 +290,7 @@ fn Walker(comptime limits: Limits) type {
             return true;
         }
 
-        /// Whether a leaf drawn as one box (Tag, Metric, Button, Image) fits. Leaves count
+        /// Whether a leaf drawn as one box (Tag, Metric, Button) fits. Leaves count
         /// toward `box_depth_max` like containers: a leaf under a container at full depth
         /// would open one box past core's limit, so it is skipped instead.
         fn leafFits(self: *Self) bool {
@@ -385,35 +347,6 @@ fn Walker(comptime limits: Limits) type {
                 ui.text(label, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
                 ui.text(value, .{ .size = 28, .weight = .semibold }),
             }));
-        }
-
-        fn emitImage(self: *Self, props: []const Value) void {
-            assert(props.len == 2);
-            assert(self.options.image_keys.len == self.options.image_sources.len);
-            if (props[0].tag != .string) return;
-            const source = self.store.text(props[0]);
-            if (source.len == 0) return;
-            const ordinal = self.stats.images;
-            if (ordinal == self.options.image_keys.len) {
-                self.note(.image_count);
-                return;
-            }
-            if (!self.leafFits()) return;
-            self.stats.images += 1;
-            self.options.image_keys[ordinal] = gooey.images.keyOf(source);
-            self.options.image_sources[ordinal] = props[0];
-            const alt = if (props[1].tag == .string) self.string(props[1]) else null;
-            self.cx.render(ui.box(.{
-                .style = .{
-                    .width = .{ .fixed = image_width },
-                    .height = .{ .fixed = image_height },
-                },
-                .a11y = .{ .role = .img, .label = alt orelse "" },
-            }, .{ui.paint(gooey.images.Key, &self.options.image_keys[ordinal], paintImage, .{
-                .width = .{ .grow = 1 },
-                .height = .{ .grow = 1 },
-            })}));
-            assert(self.stats.images <= self.options.image_keys.len);
         }
 
         fn emitButton(self: *Self, props: []const Value, id: u32) void {
@@ -603,36 +536,16 @@ test "a boxed leaf at full box depth is skipped, one level up it renders" {
         "Tag(\"x\")",
         "Metric(\"x\", 1)",
         "Button(\"x\")",
-        "Image(\"x.png\")",
     };
     for (leaves) |leaf| {
         const fits = try harness.frame(nestedLeaf(depth_max - 1, leaf, &buffer));
-        // Image has no slots in this harness, so it reports its own bound instead.
-        if (std.mem.startsWith(u8, leaf, "Image")) {
-            try std.testing.expectEqual(Bound.image_count, fits.bound.?);
-        } else {
-            try std.testing.expectEqual(@as(u32, 0), fits.truncated);
-        }
+        try std.testing.expectEqual(@as(u32, 0), fits.truncated);
         const full = try harness.frame(nestedLeaf(depth_max, leaf, &buffer));
         try std.testing.expectEqual(@as(u32, 1), full.truncated);
-        if (!std.mem.startsWith(u8, leaf, "Image")) {
-            try std.testing.expectEqual(Bound.box_depth, full.bound.?);
-        }
+        try std.testing.expectEqual(Bound.box_depth, full.bound.?);
         try std.testing.expectEqual(depth_max + 1, full.visits);
         try std.testing.expectEqual(@as(u32, 0), full.buttons);
     }
-}
-
-// Goal: an Image past the caller's `image_keys` slots degrades and names its bound. Method:
-// the harness passes no slots, so one Image is one past full; it used to trip render's
-// own `bound != null` assertion.
-test "an Image past image_keys slots is skipped and names image_count" {
-    var harness = try Harness.init();
-    defer harness.deinit();
-    const stats = try harness.frame("root = Stack([Image(\"a.png\", \"alt\"), Text(\"x\")])");
-    try std.testing.expectEqual(Bound.image_count, stats.bound.?);
-    try std.testing.expectEqual(@as(u32, 1), stats.truncated);
-    try std.testing.expectEqual(@as(u32, 0), stats.images);
 }
 
 // Goal: reuse that doubles per level (2^12 = 4096 leaves) stops at the visit cap.

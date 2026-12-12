@@ -1135,13 +1135,6 @@ pub const AtlasLimits = struct {
     svg_rasterization_count_frame_max: u32,
     image_entry_count_max: u32,
     image_path_bytes_max: u32,
-    /// Slots for encoded bytes the app hands over with `feedImage`, at most one per
-    /// request. Reserved as address space and only touched when fed. Zero disables
-    /// feeding: nothing is reserved for it, and on the web no decode staging either.
-    image_feed_count_max: u32,
-    /// Encoded bytes one fed image may hold, below the decode staging so the decoded
-    /// pixels still fit it.
-    image_feed_bytes_max: u32,
 
     pub const nano: AtlasLimits = .{
         .upload_bytes_frame_max = 256 * 1024,
@@ -1157,8 +1150,6 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 8,
         .image_path_bytes_max = 1_024,
-        .image_feed_count_max = 1,
-        .image_feed_bytes_max = 128 * 1024,
     };
 
     pub const embedded: AtlasLimits = .{
@@ -1175,16 +1166,13 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 16,
         .image_path_bytes_max = 1_024,
-        .image_feed_count_max = 1,
-        .image_feed_bytes_max = 384 * 384,
     };
 
     pub const small: AtlasLimits = .{
         .upload_bytes_frame_max = 1024 * 1024,
         .text_size = 1_024,
         .svg_size = 512,
-        // 1,024 px so a 512 px image, a 256 pt image at 2x, fits with its 1 px border.
-        .image_size = 1_024,
+        .image_size = 512,
         .svg_icon_size_max = 128,
         .svg_path_bytes_max = 4 * 1024,
         .svg_path_vertex_count_max = 8 * 1024,
@@ -1194,8 +1182,6 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 32,
         .image_path_bytes_max = 1_024,
-        .image_feed_count_max = 2,
-        .image_feed_bytes_max = 512 * 1024,
     };
 
     pub const standard: AtlasLimits = .{
@@ -1212,8 +1198,6 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 4,
         .image_entry_count_max = 256,
         .image_path_bytes_max = 1_024,
-        .image_feed_count_max = 4,
-        .image_feed_bytes_max = 2 * 1024 * 1024,
     };
 
     pub const large: AtlasLimits = .{
@@ -1230,8 +1214,6 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = 16,
         .image_entry_count_max = 1_024,
         .image_path_bytes_max = 1_024,
-        .image_feed_count_max = 8,
-        .image_feed_bytes_max = 6 * 1024 * 1024,
     };
 
     pub const ceiling: AtlasLimits = .{
@@ -1248,17 +1230,13 @@ pub const AtlasLimits = struct {
         .svg_rasterization_count_frame_max = MAX_SVG_RASTERIZATIONS_PER_FRAME,
         .image_entry_count_max = MAX_IMAGE_ENTRIES,
         .image_path_bytes_max = MAX_IMAGE_PATH_BYTES,
-        .image_feed_count_max = MAX_IMAGE_REQUESTS,
-        .image_feed_bytes_max = MAX_IMAGE_DECODE_BYTES / 4,
     };
 
     pub fn check(self: *const AtlasLimits) ?Violation {
         inline for (@typeInfo(AtlasLimits).@"struct".field_names) |field_name| {
             const value: u32 = @field(self, field_name);
             const bound: u32 = @field(ceiling, field_name);
-            // No feed slots means the app never feeds images, and reserves nothing for it.
-            const zero_allowed = comptime std.mem.eql(u8, field_name, "image_feed_count_max");
-            if (value == 0 and !zero_allowed) {
+            if (value == 0) {
                 return .{
                     .budget = .atlas,
                     .field = field_name,
@@ -1320,22 +1298,6 @@ pub const AtlasLimits = struct {
                 .value = self.image_entry_count_max,
                 .bound = self.image_request_count_max,
             };
-        }
-        if (self.image_feed_count_max > self.image_request_count_max) {
-            return relationship(
-                .atlas,
-                "image_feed_count_max",
-                self.image_feed_count_max,
-                self.image_request_count_max,
-            );
-        }
-        if (self.image_feed_bytes_max >= self.image_decode_bytes_max) {
-            return relationship(
-                .atlas,
-                "image_feed_bytes_max",
-                self.image_feed_bytes_max,
-                self.image_decode_bytes_max - 1,
-            );
         }
         if (self.svg_size < self.svg_icon_size_max + 2) {
             return .{
@@ -2603,23 +2565,6 @@ test "check bounds each atlas cache field by its ceiling and its relationships" 
     try std.testing.expectEqualStrings("svg_rasterization_count_frame_max", work.field);
     try std.testing.expectEqual(Violation.Rule.above_relationship, work.rule);
     try std.testing.expectEqual(limits.atlas.svg_entry_count_max, work.bound);
-}
-
-// Goal: an app that never feeds images can say so and reserve nothing for it, while the
-// exemption stays on that one field. Method: zero feed slots passes on every profile; the
-// request count next to it still rejects zero, and one slot past the requests is rejected.
-test "check lets image_feed_count_max be zero, and only that atlas field" {
-    inline for (.{ ResourceLimits.nano, ResourceLimits.small, ResourceLimits.large }) |profile| {
-        var limits = profile;
-        limits.atlas.image_feed_count_max = 0;
-        try std.testing.expect(limits.check() == null);
-        limits.atlas.image_request_count_max = 0;
-        try std.testing.expectEqual(Violation.Rule.zero, limits.check().?.rule);
-        try std.testing.expectEqualStrings("image_request_count_max", limits.check().?.field);
-    }
-    var limits = ResourceLimits.small;
-    limits.atlas.image_feed_count_max = limits.atlas.image_request_count_max + 1;
-    try std.testing.expectEqualStrings("image_feed_count_max", limits.check().?.field);
 }
 
 test "check bounds dialog_count_max by its ceiling and the completion ring" {

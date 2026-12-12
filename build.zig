@@ -1338,8 +1338,6 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "capacity 64, 64 in use, 1 requested, frame 1. Raise ResourceLimits.build.box_depth_max." },
     .{ .mode = "core-begin-box-unclosed", .stderr = "build ended with 1 boxes open: " ++
         "a cx.beginBox has no cx.endBox" },
-    .{ .mode = "core-feed-disabled", .stderr = "Effects.feedImage with feeding disabled: " ++
-        "ResourceLimits.atlas.image_feed_count_max is 0, 1 requested (3 B)." },
     .{ .mode = "core-layout-elements", .stderr = "build pool 'elements' exhausted: " ++
         "capacity 512, 512 in use, 1 requested, frame 1. Raise " ++
         "ResourceLimits.build.element_count_frame_max." },
