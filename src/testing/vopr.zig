@@ -174,6 +174,7 @@ pub fn runSeed(
     var prng = std.Random.DefaultPrng.init(seed);
     prng.random().bytes(bytes);
     const result = try runPaired(WorkloadApp(workload), WorkloadModel(workload), gpa, io, bytes, .{
+        .seed = seed,
         .step_count = step_count_cli,
         .verbose = verbose,
     });
@@ -233,8 +234,16 @@ pub fn Result(comptime Model: type) type {
 }
 
 pub const RunOptions = struct {
+    /// The seed that produced the input bytes, reported when the instances diverge.
+    seed: u64,
     step_count: u32,
     verbose: bool,
+};
+
+/// Where a paired run is, for divergence reports.
+const PairedStep = struct {
+    seed: u64,
+    step_index: u32,
 };
 
 pub fn runPaired(
@@ -259,38 +268,128 @@ pub fn runPaired(
     try second.initInPlace(gpa, io, &smith_second);
     defer second.deinit();
 
-    checkSame(V, first, second, 0);
+    checkSame(V, first, second, .{ .seed = options.seed, .step_index = 0 });
     var step_index: u32 = 0;
     while (step_index < options.step_count) : (step_index += 1) {
-        const action = first.generate(&smith_first);
+        // Both actions exist before either app sees one, so a difference in generation
+        // fails here even when both drawings would match after dispatch.
+        const actions = [2]Action{ first.generate(&smith_first), second.generate(&smith_second) };
         if (options.verbose) {
             if (step_index % swarm_epoch_step_count == 0) {
                 std.debug.print("swarm: {f}\n", .{first.swarm});
             }
-            std.debug.print("step {d}: {f}\n", .{ step_index, action });
+            std.debug.print("step {d}: {f}\n", .{ step_index, actions[0] });
         }
-        first.perform(action);
-        second.perform(second.generate(&smith_second));
-        checkSame(V, first, second, step_index);
+        try performPaired(V, .{ first, second }, &actions, .{
+            .seed = options.seed,
+            .step_index = step_index,
+        });
     }
     first.quiesce();
     second.quiesce();
-    checkSame(V, first, second, step_index);
+    checkSame(V, first, second, .{ .seed = options.seed, .step_index = step_index });
     assert(smith_first.in.?.len == smith_second.in.?.len);
     return .{ .summary = first.summary(step_index), .stats = first.model.stats() };
 }
 
-fn checkSame(comptime V: type, first: *V, second: *V, step_index: u32) void {
+/// Dispatches one generated action to each instance only when the two are equal by value,
+/// then requires the same drawing. A mismatch returns before either app receives its action.
+fn performPaired(
+    comptime V: type,
+    instances: [2]*V,
+    actions: *const [2]Action,
+    at: PairedStep,
+) error{ActionsDiverged}!void {
+    assert(instances[0] != instances[1]);
+    assert(instances[0].action_count == instances[1].action_count);
+    if (actionDifference(&actions[0], &actions[1])) |path| {
+        std.debug.print("vopr: seed {d} step {d}: generated actions differ at {s}: " ++
+            "{f} vs {f}\n", .{ at.seed, at.step_index, path, actions[0], actions[1] });
+        return error.ActionsDiverged;
+    }
+    instances[0].perform(actions[0]);
+    instances[1].perform(actions[1]);
+    checkSame(V, instances[0], instances[1], at);
+}
+
+/// The path of the first field where two actions differ, such as `action.pointer.x`, or
+/// null when they are equal by value.
+fn actionDifference(first: *const Action, second: *const Action) ?[]const u8 {
+    const path = valueDifference(Action, first, second, "action");
+    if (path) |difference| assert(std.mem.startsWith(u8, difference, "action"));
+    return path;
+}
+
+/// Compares two values field by field. Slices compare by contents because each instance
+/// writes text and dialog paths into its own buffer, so equal actions never share an
+/// address. Floats compare by bits because both instances must compute them identically.
+/// Each nested call instantiates a field's type, so the expansion is bounded by the type's
+/// depth and nothing recurses at run time. A field of any other type fails to compile, so
+/// a new `Action` payload must choose how it compares.
+fn valueDifference(
+    comptime T: type,
+    first: *const T,
+    second: *const T,
+    comptime path: []const u8,
+) ?[]const u8 {
+    switch (@typeInfo(T)) {
+        .void => return null,
+        .bool, .int, .@"enum" => return if (first.* == second.*) null else path,
+        .float => {
+            const Bits = @Int(.unsigned, @bitSizeOf(T));
+            const first_bits: Bits = @bitCast(first.*);
+            const second_bits: Bits = @bitCast(second.*);
+            return if (first_bits == second_bits) null else path;
+        },
+        .pointer => |pointer| {
+            comptime assert(pointer.size == .slice);
+            comptime assert(pointer.child == u8);
+            return if (std.mem.eql(u8, first.*, second.*)) null else path;
+        },
+        .optional => {
+            const first_value = first.* orelse return if (second.* == null) null else path;
+            const second_value = second.* orelse return path;
+            return valueDifference(@TypeOf(first_value), &first_value, &second_value, path);
+        },
+        .@"struct" => |info| {
+            comptime assert(info.field_names.len == info.field_types.len);
+            inline for (info.field_names, info.field_types) |name, Field| {
+                // Copies, because a packed field such as a modifier flag has no aligned address.
+                const first_field: Field = @field(first.*, name);
+                const second_field: Field = @field(second.*, name);
+                const field_path = path ++ "." ++ name;
+                if (valueDifference(Field, &first_field, &second_field, field_path)) |at| {
+                    return at;
+                }
+            }
+            return null;
+        },
+        .@"union" => {
+            if (std.meta.activeTag(first.*) != std.meta.activeTag(second.*)) return path;
+            switch (first.*) {
+                inline else => |*payload, tag| {
+                    const name = @tagName(tag);
+                    const Payload = @TypeOf(payload.*);
+                    return valueDifference(Payload, payload, &@field(second.*, name), path ++
+                        "." ++ name);
+                },
+            }
+        },
+        else => @compileError("vopr: no by-value comparison for " ++ @typeName(T)),
+    }
+}
+
+fn checkSame(comptime V: type, first: *V, second: *V, at: PairedStep) void {
     assert(first != second);
-    const a = first.summary(step_index);
-    const b = second.summary(step_index);
+    const a = first.summary(at.step_index);
+    const b = second.summary(at.step_index);
     if (a.frame_number != b.frame_number or a.draw_count != b.draw_count or
         a.dump_hash != b.dump_hash)
     {
-        std.debug.panic("vopr: instances diverged at step {d}: frame {d} vs {d}, " ++
+        std.debug.panic("vopr: seed {d}: instances diverged at step {d}: frame {d} vs {d}, " ++
             "{d} vs {d} draws, dump hash {x} vs {x}", .{
-            step_index,   a.frame_number, b.frame_number, a.draw_count,
-            b.draw_count, a.dump_hash,    b.dump_hash,
+            at.seed,      at.step_index, a.frame_number, b.frame_number,
+            a.draw_count, b.draw_count,  a.dump_hash,    b.dump_hash,
         });
     }
 }
@@ -1963,7 +2062,7 @@ fn runPairedSeed(comptime workload: Workload, prng_seed: u64) !Result(WorkloadMo
 
     var prng = std.Random.DefaultPrng.init(prng_seed);
     prng.random().bytes(bytes);
-    const options: RunOptions = .{ .step_count = step_count, .verbose = false };
+    const options: RunOptions = .{ .seed = prng_seed, .step_count = step_count, .verbose = false };
     const result = try runPaired(
         WorkloadApp(workload),
         WorkloadModel(workload),
@@ -2015,6 +2114,163 @@ test "two instances fed the same bytes draw the same frames" {
     try std.testing.expect(main_thread.stats.runs_batched > 0);
     try std.testing.expect(main_thread.stats.runs_deferred > 0);
     try std.testing.expect(main_thread.stats.chained_full > 0);
+}
+
+// Goal: paired replay compares actions by value and names the first field that differs.
+// Method: equal text and dialog paths written into separate buffers must match, since each
+// instance owns its buffer. Then change one field at a time, including a float, an
+// optional and the tag, and require that field's path.
+test "paired actions compare by value and name the first difference" {
+    var first_text = "ab".*;
+    var second_text = "ab".*;
+    var changed_text = "ac".*;
+    try std.testing.expect(&first_text != &second_text);
+    const text: Action = .{ .text = &first_text };
+    try std.testing.expectEqual(null, actionDifference(&text, &.{ .text = &second_text }));
+    try std.testing.expectEqualStrings("action.text", actionDifference(&text, &.{
+        .text = &changed_text,
+    }).?);
+    try std.testing.expectEqualStrings("action", actionDifference(&text, &.{
+        .compose = &second_text,
+    }).?);
+
+    const pointer: Action.Pointer = .{
+        .kind = .move,
+        .button = .left,
+        .x = 10,
+        .y = 20,
+        .click_count = 0,
+        .releases_held = false,
+    };
+    var moved = pointer;
+    moved.x = 10.5;
+    try std.testing.expectEqualStrings("action.pointer.x", actionDifference(
+        &.{ .pointer = pointer },
+        &.{ .pointer = moved },
+    ).?);
+
+    const cancel: Action = .{ .cancel = .{ .kind = .focus_lost, .key_held = null } };
+    try std.testing.expectEqualStrings("action.cancel.key_held", actionDifference(&cancel, &.{
+        .cancel = .{ .kind = .focus_lost, .key_held = .a },
+    }).?);
+
+    var first_paths = "/a\x00/b".*;
+    var second_paths = "/a\x00/b".*;
+    var changed_paths = "/a\x00/c".*;
+    const answer: vopr_dialogs.Answer = .{
+        .route = .queue,
+        .target = 0,
+        .outcome = .selected,
+        .paths = &first_paths,
+        .path_count = 2,
+    };
+    var same_answer = answer;
+    same_answer.paths = &second_paths;
+    try std.testing.expectEqual(null, actionDifference(
+        &.{ .dialog = answer },
+        &.{ .dialog = same_answer },
+    ));
+    same_answer.paths = &changed_paths;
+    try std.testing.expectEqualStrings("action.dialog.paths", actionDifference(
+        &.{ .dialog = answer },
+        &.{ .dialog = same_answer },
+    ).?);
+}
+
+const PairedTodo = Vopr(todo.App, TodoModel);
+
+fn createPairedTodo(gpa: std.mem.Allocator) !*PairedTodo {
+    const instance = try gpa.create(PairedTodo);
+    errdefer gpa.destroy(instance);
+
+    const swarm_bytes: [64]u8 = @splat(0);
+    var smith: Smith = .{ .in = &swarm_bytes };
+    try instance.initInPlace(gpa, std.testing.io, &smith);
+    return instance;
+}
+
+fn destroyPairedTodo(gpa: std.mem.Allocator, instance: *PairedTodo) void {
+    instance.deinit();
+    gpa.destroy(instance);
+}
+
+/// Everything an app's input could change: its queue, its model's room and its drawing.
+const PairedSnapshot = struct {
+    summary: Summary,
+    pending_room: u32,
+    now_ns: u64,
+
+    fn of(instance: *PairedTodo) PairedSnapshot {
+        return .{
+            .summary = instance.summary(0),
+            .pending_room = instance.model.pendingRoom(),
+            .now_ns = instance.driver.now_ns,
+        };
+    }
+};
+
+fn emptyMove(x: f32) Action {
+    return .{ .pointer = .{
+        .kind = .move,
+        .button = .left,
+        .x = x,
+        .y = @as(f32, @floatFromInt(todo.App.height)) - 4,
+        .click_count = 0,
+        .releases_held = false,
+    } };
+}
+
+// Goal: a paired run fails on differing actions before either app receives one, even when
+// both drawings would match. Method: on a twin pair, show that two pointer moves over empty
+// space draw identical frames, so the frame check alone passes. Then give the same pair to
+// `performPaired` on fresh instances and require an error with each app's queue, model,
+// clock and drawing unchanged. Equal text from separate buffers is the control: it must
+// reach both apps and draw the same frames.
+test "a paired mismatch with identical paint fails before dispatch" {
+    const gpa = std.testing.allocator;
+    const width: f32 = @floatFromInt(todo.App.width);
+    const mismatch = [2]Action{ emptyMove(width - 4), emptyMove(width - 8) };
+    try std.testing.expectEqualStrings("action.pointer.x", actionDifference(
+        &mismatch[0],
+        &mismatch[1],
+    ).?);
+
+    const twin_first = try createPairedTodo(gpa);
+    defer destroyPairedTodo(gpa, twin_first);
+    const twin_second = try createPairedTodo(gpa);
+    defer destroyPairedTodo(gpa, twin_second);
+    twin_first.perform(mismatch[0]);
+    twin_second.perform(mismatch[1]);
+    twin_first.quiesce();
+    twin_second.quiesce();
+    try std.testing.expectEqual(twin_first.summary(1), twin_second.summary(1));
+
+    const first = try createPairedTodo(gpa);
+    defer destroyPairedTodo(gpa, first);
+    const second = try createPairedTodo(gpa);
+    defer destroyPairedTodo(gpa, second);
+    const first_before: PairedSnapshot = .of(first);
+    const second_before: PairedSnapshot = .of(second);
+    const at: PairedStep = .{ .seed = 0, .step_index = 0 };
+    try std.testing.expectError(error.ActionsDiverged, performPaired(
+        PairedTodo,
+        .{ first, second },
+        &mismatch,
+        at,
+    ));
+    try std.testing.expectEqual(first_before, PairedSnapshot.of(first));
+    try std.testing.expectEqual(second_before, PairedSnapshot.of(second));
+
+    var first_text = "ab".*;
+    var second_text = "ab".*;
+    const control = [2]Action{ .{ .text = &first_text }, .{ .text = &second_text } };
+    try performPaired(PairedTodo, .{ first, second }, &control, at);
+    try std.testing.expectEqual(first_before.summary.events_queued + 1, first.summary(0)
+        .events_queued);
+    try std.testing.expectEqual(PairedSnapshot.of(first), PairedSnapshot.of(second));
+    first.quiesce();
+    second.quiesce();
+    try std.testing.expectEqual(first.summary(1), second.summary(1));
 }
 
 fn clickTarget(frame: *const records.Frame, rank: u32) Point {
