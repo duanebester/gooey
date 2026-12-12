@@ -112,8 +112,8 @@ pub const main = App.main;
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(32),
         .gap = 24,
         .background = .{ .rgba = .rgb(0.12, 0.12, 0.14) },
@@ -123,7 +123,7 @@ pub fn render(cx: *Cx) void {
             .size = 14,
             .color = .{ .rgba = .rgb(0.6, 0.6, 0.6) },
         }),
-        ui.box(.{ .style = .{ .direction = .row, .gap = 32 } }, .{
+        ui.row(.{ .gap = 32 }, .{
             ItemList{ .side = .left },
             ItemList{ .side = .right },
         }),
@@ -147,7 +147,7 @@ const ItemList = struct {
             .a11y = .{ .role = .list, .label = title },
             .style = .{
                 .width_min = 200,
-                .height = .{ .grow = 1 },
+                .height = .fill,
                 .height_min = 300,
                 .padding = .all(16),
                 .gap = 8,
@@ -162,10 +162,10 @@ const ItemList = struct {
             },
         }, .{
             ui.text(title, .{ .size = 18, .color = .{ .rgba = .rgb(0.8, 0.8, 0.8) } }),
-            ui.box(.{ .style = .{ .height = .{ .grow = 1 } } }, .{}),
+            ui.box(.{ .style = .{ .height = .fill } }, .{}),
             Cards{ .ids = ids },
             ui.when(ids.len == 0, emptyState),
-            ui.box(.{ .style = .{ .height = .{ .grow = 1 } } }, .{}),
+            ui.box(.{ .style = .{ .height = .fill } }, .{}),
         }));
     }
 };
@@ -224,8 +224,8 @@ const DragHandle = struct {
 
 fn emptyState(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(32),
         .alignment = .center,
     } }, .{

@@ -108,8 +108,8 @@ pub const App = gooey.App(State, render, .{
 pub const main = App.main;
 
 const pane: ui.Style = .{
-    .width = .{ .grow = 1 },
-    .height = .{ .grow = 1 },
+    .width = .fill,
+    .height = .fill,
     .padding = .all(16),
     .gap = 8,
 };
@@ -130,8 +130,8 @@ pub fn render(cx: *Cx) void {
     const content_id = cx.id(.{ .name = "panes" }).child(.{ .name = "content" });
     cx.render(ui.box(.{ .key = .{ .name = "panes" }, .style = .{
         .direction = .row,
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .bg,
     } }, .{
         ui.box(.{ .style = sidebar, .a11y = .{ .role = .group, .label = "Sidebar" } }, .{
@@ -194,11 +194,11 @@ const Splitter = struct {
         switch (self.range.orientation) {
             .vertical => {
                 style.width = .{ .fixed = splitter_size };
-                style.height = .{ .grow = 1 };
+                style.height = .fill;
                 style.cursor = .resize_left_right;
             },
             .horizontal => {
-                style.width = .{ .grow = 1 };
+                style.width = .fill;
                 style.height = .{ .fixed = splitter_size };
                 style.cursor = .resize_up_down;
             },

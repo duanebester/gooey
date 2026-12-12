@@ -30,13 +30,13 @@ const muted: Color = .hex(0x64748B);
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .{ .rgba = page },
         .padding = .all(16),
         .gap = 12,
     } }, .{
-        ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .direction = .row, .gap = 12 } }, .{
+        ui.row(.{ .width = .fill, .gap = 12 }, .{
             FormPanel{},
             TablePanel{},
         }),
@@ -45,7 +45,7 @@ pub fn render(cx: *Cx) void {
 }
 
 const panel: ui.Style = .{
-    .width = .{ .grow = 1 },
+    .width = .fill,
     .padding = .all(14),
     .gap = 10,
     .background = .{ .rgba = card },
@@ -73,7 +73,7 @@ const FormPanel = struct {
             title("Form"),
             caption("columns .fit and .grow(1): every label lines up"),
             ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .grid = .{ .columns = &columns, .row_gap = 8 },
                 .gap = 12,
                 .alignment = .center_cross,
@@ -97,7 +97,7 @@ const Field = struct {
 
     pub fn render(self: Field, cx: *Cx) void {
         cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
+            .width = .fill,
             .padding = .symmetric(10, 7),
             .background = .{ .rgba = page },
             .border = .{ .width = 1, .color = .{ .rgba = line } },
@@ -138,7 +138,7 @@ const TablePanel = struct {
             title("Table"),
             caption("row boxes keep their cells under the header; hover a row"),
             ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .grid = .{ .columns = &columns, .row_gap = 0 },
                 .gap = 12,
             } }, .{
@@ -204,7 +204,7 @@ const DashboardPanel = struct {
             title("Dashboard"),
             caption("12 .grow(1) columns; cards span 3, 4, 6 or 8 and stretch to their row"),
             ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .grid = .{ .columns = &twelve },
                 .gap = 12,
             } }, .{
@@ -232,8 +232,8 @@ const Card = struct {
         std.debug.assert(self.span <= 12);
         cx.render(ui.box(.{ .style = .{
             .cell = .{ .column_span = self.span },
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .padding = .all(12),
             .gap = 4,
             .background = .{ .rgba = page },

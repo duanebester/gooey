@@ -104,12 +104,12 @@ pub const main = App.main;
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(24),
         .gap = 16,
     } }, .{
-        ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+        ui.row(.{ .gap = 8 }, .{
             Button{ .label = "Open\u{2026}", .on_click = cx.on(State.openFile, .{}) },
             Button{ .label = "Open Files\u{2026}", .on_click = cx.on(State.openFiles, .{}) },
             Button{ .label = "Open Folder\u{2026}", .on_click = cx.on(State.openFolder, .{}) },

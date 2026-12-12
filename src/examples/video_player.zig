@@ -90,13 +90,13 @@ pub const main = App.main;
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(12),
         .gap = 10,
         .background = .bg,
     } }, .{
-        ui.paint(State, s, paintVideo, .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } }),
+        ui.paint(State, s, paintVideo, .{ .width = .fill, .height = .fill }),
         Controls{},
     }));
 }
@@ -116,12 +116,11 @@ const Controls = struct {
             minutes(s.duration_s), seconds(s.duration_s),
         }) catch unreachable;
         const fraction: f32 = if (s.duration_s > 0) @floatCast(s.position_s / s.duration_s) else 0;
-        cx.render(ui.box(.{ .style = .{
-            .direction = .row,
-            .width = .{ .grow = 1 },
+        cx.render(ui.row(.{
+            .width = .fill,
             .gap = 12,
             .alignment = .center_cross,
-        } }, .{
+        }, .{
             Button{
                 .key = "play",
                 .label = if (playing) "Pause" else "Play",
@@ -144,7 +143,7 @@ const Scrub = struct {
         cx.render(ui.box(.{
             .key = .{ .name = "scrub" },
             .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .height = .{ .fixed = 24 },
                 .alignment = .center_cross,
                 .cursor = .pointer,
@@ -152,16 +151,15 @@ const Scrub = struct {
             .on_pointer_drag = cx.on(State.scrub, .{ .arg = track }),
             .a11y = .{ .role = .slider, .label = "Position" },
         }, .{
-            ui.box(.{ .style = .{
-                .direction = .row,
-                .width = .{ .grow = 1 },
+            ui.row(.{
+                .width = .fill,
                 .height = .{ .fixed = 6 },
                 .background = .surface,
                 .corner_radius = .all(3),
-            } }, .{
+            }, .{
                 ui.box(.{ .style = .{
                     .width = .{ .grow = @max(self.fraction, 0.001) },
-                    .height = .{ .grow = 1 },
+                    .height = .fill,
                     .background = .primary,
                     .corner_radius = .all(3),
                 } }, .{}),

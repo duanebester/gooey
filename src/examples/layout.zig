@@ -52,8 +52,8 @@ pub fn render(cx: *Cx) void {
             .handler = cx.on(State.closeDropdown, .{}),
         }},
         .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .background = .{ .rgba = .rgb(0.95, 0.95, 0.95) },
             .padding = .all(20),
             .gap = 20,
@@ -66,14 +66,13 @@ pub fn render(cx: *Cx) void {
 
 const Header = struct {
     pub fn render(_: Header, cx: *Cx) void {
-        cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
+        cx.render(ui.row(.{
+            .width = .fill,
             .padding = .all(16),
             .background = .{ .rgba = .white },
             .corner_radius = .all(8),
-            .direction = .row,
             .alignment = .{ .main = .space_between, .cross = .center },
-        } }, .{
+        }, .{
             ui.text("Floating Dropdown Test", .{ .size = 24 }),
             DropdownTrigger{},
         }));
@@ -142,7 +141,7 @@ const MenuItem = struct {
         cx.render(ui.box(.{
             .key = key,
             .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .padding = .symmetric(12, 8),
                 .corner_radius = .all(4),
                 .background = .{ .rgba = if (hovered) hover_gray else .white },
@@ -156,7 +155,7 @@ const MenuItem = struct {
 const MenuDivider = struct {
     pub fn render(_: MenuDivider, cx: *Cx) void {
         cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
+            .width = .fill,
             .height = .{ .fixed = 1 },
             .background = .{ .rgba = divider_gray },
         } }, .{}));
@@ -177,8 +176,8 @@ const ContentArea = struct {
         var points: [bullets.len]BulletPoint = undefined;
         for (&points, bullets) |*point, text| point.* = .{ .text = text };
         cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .padding = .all(20),
             .background = .{ .rgba = .white },
             .corner_radius = .all(8),
@@ -203,7 +202,7 @@ const BulletPoint = struct {
 
     pub fn render(self: BulletPoint, cx: *Cx) void {
         assert(self.text.len > 0);
-        cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 8 } }, .{
+        cx.render(ui.row(.{ .gap = 8 }, .{
             ui.text("•", .{ .size = 14, .color = .{ .rgba = text_bullet } }),
             ui.text(self.text, .{ .size = 14, .color = .{ .rgba = text_bullet } }),
         }));

@@ -43,8 +43,8 @@ pub const main = App.main;
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .{ .rgba = .rgb(0.15, 0.24, 0.38) },
         .alignment = .center,
     } }, .{
@@ -82,7 +82,7 @@ const ModalContent = struct {
                 .width = 280,
             },
             ui.box(.{ .key = .{ .name = "expected-area" }, .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .height = .{ .fixed = 120 },
                 .background = .{ .rgba = .rgb(1.0, 0.93, 0.72) },
                 .padding = .all(16),

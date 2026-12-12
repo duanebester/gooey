@@ -45,8 +45,8 @@ const ink_token: ui.ColorToken = .{ .rgba = ink };
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .{ .rgba = page },
         .padding = .all(16),
         .gap = 12,
@@ -127,7 +127,7 @@ const Panel = struct {
         std.debug.assert(self.body.len > 0);
         const cut = self.width != null;
         cx.render(ui.box(.{ .style = .{
-            .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
+            .width = if (self.width) |width| .{ .fixed = width } else .fill,
             .padding = .all(12),
             .gap = 6,
             .background = .{ .rgba = card },
