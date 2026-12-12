@@ -7,6 +7,7 @@ const events = @import("events.zig");
 const window_mod = @import("window.zig");
 const input = @import("../input/mod.zig");
 const keymap = @import("keymap.zig");
+const actions = @import("actions.zig");
 const text_engine = @import("text_engine.zig");
 const debugger = @import("debugger.zig");
 const a11y_types = @import("../accessibility/types.zig");
@@ -1372,12 +1373,26 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
     var path = FocusPath.init(window);
     while (path.next()) |record| {
         const handler = path.frame.actionHandler(record, action) orelse continue;
+        if (action == actions.copy or action == actions.cut) {
+            if (!clipboard_target_enabled(window, handler.target)) continue;
+        }
         return .{ .id = record.id, .handler = handler, .action = action, .arg = arg };
     }
     return null;
 }
 
 const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_engine.EditorEngine };
+
+// Only built-in fields need a live selection. An ancestor may provide its own command.
+fn clipboard_target_enabled(window: *const Window, target: handler_mod.Target) bool {
+    inline for (text_engines) |Engine| {
+        if (target.type_id == handler_mod.typeId(Engine)) {
+            const engine = window.store.resolve(Engine, target);
+            return !engine.composingLive() and engine.selection_live();
+        }
+    }
+    return true;
+}
 
 fn focusComposing(window: *const Window) bool {
     const frame = window.rendered();
