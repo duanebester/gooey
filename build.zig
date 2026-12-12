@@ -388,6 +388,14 @@ pub fn build(b: *std.Build) void {
         bench_all_step.dependOn(&core_bench_run.step);
         bench_all_step.dependOn(&text_bench_run.step);
         bench_all_step.dependOn(&accessibility_bench_run.step);
+        addOpenUIBench(b, .{
+            .target = target,
+            .gooey = bench_gooey_mod,
+            .bench = bench_mod,
+            .all = bench_all_step,
+            .json_dir = bench_json_dir,
+            .linux_backend = null,
+        });
 
         const watcher_exe = b.addExecutable(.{
             .name = "gooey-hot",
@@ -695,6 +703,14 @@ pub fn build(b: *std.Build) void {
         bench_all_step.dependOn(&core_bench_run.step);
         bench_all_step.dependOn(&text_bench_run.step);
         bench_all_step.dependOn(&accessibility_bench_run.step);
+        addOpenUIBench(b, .{
+            .target = target,
+            .gooey = bench_gooey_mod,
+            .bench = bench_mod,
+            .all = bench_all_step,
+            .json_dir = bench_json_dir,
+            .linux_backend = linux_backend,
+        });
 
         const mod_tests = b.addTest(.{
             .root_module = mod,
@@ -1736,6 +1752,33 @@ fn addLinuxDefaultSteps(
     run_cmd.addPassthruArgs();
     run_cmd.step.dependOn(&install.step);
     run_step.dependOn(&run_cmd.step);
+}
+
+fn addOpenUIBench(b: *std.Build, options: struct {
+    target: std.Build.ResolvedTarget,
+    gooey: *std.Build.Module,
+    bench: *std.Build.Module,
+    all: *std.Build.Step,
+    json_dir: ?[]const u8,
+    linux_backend: ?LinuxBackend,
+}) void {
+    const exe = b.addExecutable(.{
+        .name = "openui-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("openui/src/benchmarks.zig"),
+            .target = options.target,
+            .optimize = .fast,
+            .imports = &.{
+                .{ .name = "gooey", .module = options.gooey },
+                .{ .name = "bench", .module = options.bench },
+            },
+        }),
+    });
+    if (options.linux_backend) |backend| linkLinuxLibraries(exe, backend);
+    const run = b.addRunArtifact(exe);
+    if (options.json_dir) |dir| run.addArgs(&.{ "--json-dir", dir });
+    b.step("bench-openui", "Run headless OpenUI frame benchmarks").dependOn(&run.step);
+    options.all.dependOn(&run.step);
 }
 
 fn benchOptionsModule(b: *std.Build, values: struct { fixed_iterations: bool }) *std.Build.Module {
