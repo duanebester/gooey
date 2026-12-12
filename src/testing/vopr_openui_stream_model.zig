@@ -9,14 +9,15 @@
 //! ordinal to `Reply.press`, and when the outcome has steps it `reset`s and streams the
 //! reply again, as the next reply would. The model predicts each press on its own, by
 //! routing the input against the displayed frame: a press is live when it activates a
-//! button of the reply the app is streaming, and must send exactly `@ToAssistant` with
-//! the label that button shows. A press after a live one in the same event batch still
+//! button of the reply the app is streaming, and must send the plan for its label.
+//! A press after a live one in the same event batch still
 //! lands on the old buttons, which the reset removed, and must report nothing. Each frame
 //! also carries its reply generation, so the model knows the component count restarts at
 //! a reset and must never drop within one reply.
 //!
-//! The model owns its own program and evaluator (about 450 KiB). VOPR heap-allocates each
-//! simulation, model included, before it runs, and the model initializes them in place.
+//! The model also streams into a smaller reply in 47-byte chunks. At most one extra
+//! prefix build per frame, plus a final tail build, and two 4 KiB JSON buffers at finish.
+//! VOPR reserves both evaluators and the replay reply in place before the simulation.
 const std = @import("std");
 const gooey = @import("gooey");
 const openui = @import("gooey-openui");
@@ -95,10 +96,25 @@ const response =
     \\card = Card("Needs attention", [queue, Text(@Count(counts) + " queues")])
     \\queue = Stack(@Each(queues, "q", Tag(q, "red")))
     \\queues = ["Late", "VIP"]
-    \\actions = Stack([Button("Assign"), Button("Snooze", "secondary"), cyc], "row")
+    \\plan = Action([@Set($team, "Later"), @ToAssistant("Snooze"), @OpenUrl("/later")])
     \\cyc = Card("Loop", [cyc])
+    \\actions = Stack([Button("Assign"), Button("Snooze", plan, "secondary"), cyc], "row")
     \\```
 ;
+
+const replay_chunk_bytes = 47;
+const Replay = openui.Reply(blk: {
+    var limits = genui_limits;
+    limits.program.source_bytes_max = response.len;
+    limits.program.token_count_max = 1024;
+    limits.program.node_count_max = 1024;
+    limits.program.extra_count_max = 1024;
+    limits.evaluate.value_count_max = 1024;
+    limits.evaluate.string_bytes_max = 4096;
+    limits.evaluate.state_count_max = 1;
+    assert(limits.check() == null);
+    break :blk limits;
+});
 
 /// Bytes revealed per rendered frame. Revealing by frame, not by time, keeps the stream
 /// partial for dozens of frames however far the simulation's waits jump the clock.
@@ -124,6 +140,11 @@ const complete_button_count: u32 = 2;
 
 comptime {
     assert(response.len <= genui_limits.program.source_bytes_max);
+    // The final chunk must complete the actions line. Until then the streams can show
+    // different trees, but neither offers a button that the other cannot replay.
+    const last_chunk_start = @divFloor(response.len - 1, bytes_per_frame) * bytes_per_frame;
+    assert(last_chunk_start <= response.len - "\n```".len);
+    assert(replay_chunk_bytes > bytes_per_frame);
     assert(status_text_len <= App.limits.a11y.value_bytes_max);
 }
 
@@ -134,45 +155,13 @@ pub const State = struct {
     presses: u32 = 0,
     /// Presses whose outcome carried no steps.
     presses_stale: u32 = 0,
-    /// `applied` plus `rejected` over every press without steps; these buttons have no
-    /// `@Set` or `@Reset`, so the model expects zero.
+    /// A stale ordinal must not even attempt a state change.
     stale_effects: u32 = 0,
     /// Replies started: one per reset, so frames of different replies are told apart.
     generation: u32 = 0,
     /// Bytes of `response` fed so far; null before the first frame.
     fed_length: ?u32 = null,
-    /// The latest press with steps, exactly as `Reply.press` reported it, for the model.
-    last: Reported = .none,
-
-    /// One outcome's steps, copied before `reset` frees the store they point into. Each
-    /// text is cut at `text_bytes_max`; its length is kept whole so a cut never matches.
-    pub const Reported = struct {
-        step_count: u32,
-        /// The first step's argument count.
-        arg_count: u32,
-        name: [text_bytes_max]u8,
-        name_len: u32,
-        label: [text_bytes_max]u8,
-        label_len: u32,
-
-        pub const text_bytes_max: u32 = 32;
-        pub const none: Reported = .{
-            .step_count = 0,
-            .arg_count = 0,
-            .name = @splat(0),
-            .name_len = 0,
-            .label = @splat(0),
-            .label_len = 0,
-        };
-
-        fn nameText(self: *const Reported) []const u8 {
-            return self.name[0..@min(self.name_len, text_bytes_max)];
-        }
-
-        fn labelText(self: *const Reported) []const u8 {
-            return self.label[0..@min(self.label_len, text_bytes_max)];
-        }
-    };
+    last: Plan = .invalid,
 
     /// Runs the chat flow without judging it: a press whose outcome has steps sends a
     /// message, so the app resets and streams the next reply. The model decides from the
@@ -186,7 +175,7 @@ pub const State = struct {
             self.stale_effects += outcome.applied + outcome.rejected;
             return;
         }
-        self.last = report(&self.reply, steps);
+        self.last = classify(&self.reply, &outcome);
         self.presses += 1;
         // The press sends a message; the assistant's next reply replaces this one.
         self.reply.reset();
@@ -194,24 +183,40 @@ pub const State = struct {
         self.generation += 1;
         assert(self.reply.status().text_bytes == 0);
     }
-
-    fn report(reply: *const Reply, steps: []const openui.Action) Reported {
-        assert(steps.len > 0);
-        var reported: Reported = .none;
-        reported.step_count = @intCast(steps.len);
-        const name = steps[0].name;
-        const name_kept = @min(name.len, Reported.text_bytes_max);
-        @memcpy(reported.name[0..name_kept], name[0..name_kept]);
-        reported.name_len = @intCast(name.len);
-        reported.arg_count = @intCast(steps[0].args.len);
-        if (steps[0].args.len == 0) return reported;
-        const label = reply.arg_text(steps[0].args[0]) orelse return reported;
-        const label_kept = @min(label.len, Reported.text_bytes_max);
-        @memcpy(reported.label[0..label_kept], label[0..label_kept]);
-        reported.label_len = @intCast(label.len);
-        return reported;
-    }
 };
+
+const Plan = enum { invalid, assign, snooze };
+
+/// Recognize only the two exact transcripts before reset invalidates their arguments.
+/// The hand-written contract also catches a duplicate or reorder shared by both budgets.
+fn classify(reply: anytype, outcome: *const reference.evaluate.ActionOutcome) Plan {
+    const steps = outcome.external();
+    if (outcome.rejected != 0) return .invalid;
+    if (steps.len == 1) {
+        if (outcome.applied != 0) return .invalid;
+        if (reply.evaluator.override_count != 0) return .invalid;
+        if (matches(reply, &steps[0], "ToAssistant", "Assign")) return .assign;
+        return .invalid;
+    }
+    if (steps.len != 2) return .invalid;
+    if (!matches(reply, &steps[0], "ToAssistant", "Snooze")) return .invalid;
+    if (!matches(reply, &steps[1], "OpenUrl", "/later")) return .invalid;
+    if (outcome.applied != 1) return .invalid;
+    if (reply.evaluator.override_count != 1) return .invalid;
+    const change = &reply.evaluator.overrides[0];
+    if (!std.mem.eql(u8, change.name[0..change.name_len], "$team")) return .invalid;
+    if (change.value.tag != .string) return .invalid;
+    if (!std.mem.eql(u8, change.text[0..change.value.b], "Later")) return .invalid;
+    return .snooze;
+}
+
+fn matches(reply: anytype, action: *const openui.Action, name: []const u8, arg: []const u8) bool {
+    assert(name.len > 0);
+    assert(arg.len > 0);
+    if (!std.mem.eql(u8, action.name, name)) return false;
+    if (action.args.len != 1) return false;
+    return std.mem.eql(u8, reply.arg_text(action.args[0]) orelse return false, arg);
+}
 
 fn onInit(state: *State, _: gooey.Init, _: *gooey.Effects) void {
     state.reply.init_in_place();
@@ -275,10 +280,8 @@ pub const OpenUIStreamModel = struct {
     presses_stale: u32,
     /// The reply the app should be streaming: one more than the live presses before it.
     generation: u32,
-    /// The label of the button the latest live press hit, read from its accessibility
-    /// name in the displayed frame; the press must send exactly this text.
-    label_expected: [State.Reported.text_bytes_max]u8,
-    label_expected_len: u32,
+    replay: Replay,
+    expected: Plan,
     /// The reply generation of the latest checked frame; a reset raises it.
     generation_seen: u32,
     /// Components in the latest checked frame of this generation; frames of one reply
@@ -297,6 +300,8 @@ pub const OpenUIStreamModel = struct {
         presses: u32,
         presses_stale: u32,
         resets: u32,
+        documents: u32,
+        ordered_plans: u32,
         complete_frames: u32,
         partial_frames: u32,
         visits_frame_max: u32,
@@ -306,6 +311,8 @@ pub const OpenUIStreamModel = struct {
             .presses = 0,
             .presses_stale = 0,
             .resets = 0,
+            .documents = 0,
+            .ordered_plans = 0,
             .complete_frames = 0,
             .partial_frames = 0,
             .visits_frame_max = 0,
@@ -314,7 +321,7 @@ pub const OpenUIStreamModel = struct {
         pub fn format(self: Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
             try writer.print("{d} frames checked, {d} complete, {d} partial; " ++
                 "up to {d} components; {d} button presses, {d} after a reset; " ++
-                "{d} replies reset", .{
+                "{d} replies reset, {d} documents compared, {d} ordered plans", .{
                 self.frames,
                 self.complete_frames,
                 self.partial_frames,
@@ -322,6 +329,8 @@ pub const OpenUIStreamModel = struct {
                 self.presses,
                 self.presses_stale,
                 self.resets,
+                self.documents,
+                self.ordered_plans,
             });
         }
     };
@@ -333,8 +342,8 @@ pub const OpenUIStreamModel = struct {
         self.presses = 0;
         self.presses_stale = 0;
         self.generation = 0;
-        self.label_expected = @splat(0);
-        self.label_expected_len = 0;
+        self.replay.init_in_place();
+        self.expected = .invalid;
         self.generation_seen = 0;
         self.components_seen = 0;
         self.counts = .zero;
@@ -401,15 +410,26 @@ pub const OpenUIStreamModel = struct {
         const node = vopr_frame.findA11y(frame, frame.hits[index].id) orelse unreachable;
         assert(node.role == .button);
         assert(status.generation <= self.generation);
+        const label = frame.text(node.name) orelse unreachable;
+        const ordinal: u32 = if (std.mem.eql(u8, label, "Assign")) 0 else 1;
+        if (ordinal == 1) assert(std.mem.eql(u8, label, "Snooze"));
+        const outcome = self.replay.press(ordinal);
         if (status.generation < self.generation) {
+            assert(outcome.external().len == 0);
+            assert(outcome.applied == 0);
+            assert(outcome.rejected == 0);
             self.presses_stale += 1;
             return;
         }
-        const label = frame.text(node.name) orelse "";
-        assert(label.len > 0);
-        assert(label.len <= self.label_expected.len);
-        @memcpy(self.label_expected[0..label.len], label);
-        self.label_expected_len = @intCast(label.len);
+        assert(status.length == response.len);
+        assert(self.replay.status().finished);
+        self.expected = if (ordinal == 0) .assign else .snooze;
+        if (classify(&self.replay, &outcome) != self.expected) {
+            std.debug.panic("vopr openui: replay diverged from {s} plan in reply {d}", .{
+                label, self.generation,
+            });
+        }
+        self.replay.reset();
         self.presses += 1;
         self.generation += 1;
     }
@@ -435,28 +455,60 @@ pub const OpenUIStreamModel = struct {
                 step, state.stale_effects,
             });
         }
-        if (self.presses > 0) self.checkReported(&state.last, step);
+        // The displayed generation permits at most one live press per drain. Compare it
+        // before another drain can overwrite the transcript, including across resets.
+        if (self.presses != self.counts.presses) {
+            assert(self.presses == self.counts.presses + 1);
+            if (state.last != self.expected) {
+                std.debug.panic("vopr openui: step {d} press {d} expected {t}, got {t}", .{
+                    step, self.presses, self.expected, state.last,
+                });
+            }
+            if (self.expected == .snooze) self.counts.ordered_plans += 1;
+        }
+        assert(state.reply.evaluator.override_count == 0);
+        assert(self.replay.evaluator.override_count == 0);
+        self.advance(&state.reply, state.fed_length orelse 0);
         self.counts.presses = self.presses;
         self.counts.presses_stale = self.presses_stale;
         self.counts.resets = self.generation;
     }
 
-    /// The latest live press sent only `@ToAssistant` with the label its button showed.
-    fn checkReported(self: *const OpenUIStreamModel, last: *const State.Reported, step: u64) void {
-        const expected = self.label_expected[0..self.label_expected_len];
-        assert(expected.len > 0);
-        const exact = last.step_count == 1 and last.arg_count == 1 and
-            std.mem.eql(u8, last.nameText(), "ToAssistant") and
-            last.name_len == "ToAssistant".len and
-            last.label_len == expected.len and
-            std.mem.eql(u8, last.labelText(), expected);
-        if (exact) return;
-        std.debug.panic("vopr openui: after step {d} the latest live press reported {d} " ++
-            "steps, first {s} with {d} args and label \"{s}\"; its button sends only " ++
-            "@ToAssistant(\"{s}\")", .{
-            step,             last.step_count, last.nameText(), last.arg_count,
-            last.labelText(), expected,
-        });
+    /// Buffer until a whole replay chunk is available. Only finish aligns the two trees.
+    fn advance(self: *OpenUIStreamModel, app: *const Reply, length: u32) void {
+        const replay = &self.replay;
+        assert(app.text().len == length);
+        assert(app.status().finished == (length == response.len));
+        var offset = replay.status().text_bytes;
+        assert(offset <= length);
+        while (offset < length) {
+            const end = @min(response.len, offset + replay_chunk_bytes);
+            if (end > length) return;
+            replay.feed(response[offset..end]) catch |err|
+                std.debug.panic("vopr openui: replay feed at {d}: {t}", .{ offset, err });
+            offset = end;
+            if (end == response.len) replay.finish();
+            replay.update();
+            const status = replay.status();
+            assert(status.build_error == null);
+            assert(status.limit == null);
+            assert(status.degraded == null);
+            if (end != response.len) continue;
+            assert(status.finished);
+            assert(app.status().degraded == null);
+            var first: [4096]u8 = undefined;
+            var second: [4096]u8 = undefined;
+            if (!std.mem.eql(u8, tree_json(app, &first), tree_json(replay, &second))) {
+                std.debug.panic("vopr openui: final trees differ in reply {d}", .{self.generation});
+            }
+            const counts = countTree(&replay.evaluator.store, replay.result.root, .{
+                .replay = replay,
+            });
+            assert(counts.buttons == complete_button_count);
+            assert(counts.components == complete_component_count);
+            replay.button_count = counts.buttons;
+            self.counts.documents += 1;
+        }
     }
 
     fn observe(self: *OpenUIStreamModel, frame: *const records.Frame) void {
@@ -475,7 +527,7 @@ pub const OpenUIStreamModel = struct {
             std.debug.panic("vopr openui: model build failed: {t}", .{err});
         const result = self.evaluator.run(&self.program, &evaluate_options);
         assert(result.limit == null);
-        const expected = countTree(&self.evaluator.store, result.root);
+        const expected = countTree(&self.evaluator.store, result.root, .{ .replay = null });
         if (expected.components != status.visits) {
             std.debug.panic("vopr openui: frame {d} at {d} bytes rendered {d} components; " ++
                 "the evaluated tree has {d}", .{
@@ -521,9 +573,22 @@ fn frameStatus(frame: *const records.Frame) ?Status {
 
 const Counts = struct { components: u32, buttons: u32 };
 
+fn tree_json(reply: anytype, buffer: []u8) []const u8 {
+    assert(reply.status().finished);
+    var writer = std.Io.Writer.fixed(buffer);
+    reply.write_arg_json(reply.result.root, &writer) catch |err|
+        std.debug.panic("vopr openui: final tree JSON ({d} bytes): {t}", .{ buffer.len, err });
+    assert(writer.buffered().len > 0);
+    return writer.buffered();
+}
+
 /// Components reachable from the root through children lists, the ones the renderer
 /// visits, counted with an explicit stack.
-fn countTree(store: *const reference.evaluate.Store, root: reference.evaluate.Value) Counts {
+fn countTree(
+    store: *const reference.evaluate.Store,
+    root: reference.evaluate.Value,
+    options: struct { replay: ?*Replay },
+) Counts {
     var counts: Counts = .{ .components = 0, .buttons = 0 };
     if (root.tag != .component) return counts;
     var stack: [value_walk_max]reference.evaluate.Value = undefined;
@@ -536,16 +601,24 @@ fn countTree(store: *const reference.evaluate.Store, root: reference.evaluate.Va
         const value = stack[count];
         if (value.tag != .component) continue;
         counts.components += 1;
+        const props = store.span(value);
         if (std.mem.eql(u8, reference.render.specs[value.component].name, "Button")) {
+            // The headless replay has no renderer. Bind the evaluated buttons in tree
+            // order so Reply.press sees the same ordinals without copying app handlers.
+            if (options.replay) |reply| {
+                assert(counts.buttons < reply.button_actions.len);
+                reply.button_labels[counts.buttons] = props[0];
+                reply.button_actions[counts.buttons] = props[1];
+            }
             counts.buttons += 1;
         }
-        const props = store.span(value);
         for (reference.render.specs[value.component].props, props) |prop, child| {
             if (prop.type != .children) continue;
             if (child.tag != .array) continue;
-            for (store.span(child)) |element| {
+            const children = store.span(child);
+            for (0..children.len) |index| {
                 assert(count < value_walk_max);
-                stack[count] = element;
+                stack[count] = children[children.len - 1 - index];
                 count += 1;
             }
         }
@@ -589,4 +662,17 @@ fn buildPrefix(program: *Program, length: u32) reference.program.Error!void {
     const root = reference.render.root_component;
     if (length < response.len) return program.buildCompleted(response[0..length], root);
     return program.build(response[0..length], root);
+}
+
+// Seed 2 reaches both plans, stale input and a fresh document after a stateful reset.
+// Require the transitions rather than a particular number of intermediate frames.
+test "openui replay compares completed documents and ordered actions across resets" {
+    const testing = std.testing;
+    const result = try vopr.runSeed(.openui_stream, testing.allocator, testing.io, 2, false);
+    const stats = result.stats;
+    try testing.expect(stats.documents > stats.resets);
+    try testing.expect(stats.ordered_plans > 0);
+    try testing.expect(stats.ordered_plans < stats.presses);
+    try testing.expect(stats.presses_stale > 0);
+    try testing.expectEqual(stats.presses, stats.resets);
 }

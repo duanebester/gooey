@@ -1242,7 +1242,9 @@ fn keyToFocus(window: *Window, event: *const input.InputEvent) void {
     }
     const frame = window.rendered();
     const target = findRecord(frame, window.focus);
-    if (target == index_none) {
+    // A build can restore focus to the opener before the closing frame is presented.
+    // Until the flip, Tab still traverses the dialog and its opener cannot take input.
+    if (target == index_none or target < frame.modal_hit_start) {
         if (event.* == .key_down and event.key_down.key == .tab) {
             moveFocus(window, event.key_down.modifiers.shift);
         }
@@ -1315,7 +1317,10 @@ const FocusPath = struct {
         const frame = window.rendered();
         const focused = findRecord(frame, window.focus);
         if (focused != index_none) {
-            return .{ .frame = frame, .next_index = focused, .focused = true, .steps = 0 };
+            // Block shortcut lookup as well as raw key delivery. A blocked control
+            // must not fall back to the top-level handlers used when nothing has focus.
+            const start = if (focused < frame.modal_hit_start) index_none else focused;
+            return .{ .frame = frame, .next_index = start, .focused = true, .steps = 0 };
         }
         var path = FocusPath{ .frame = frame, .next_index = 0, .focused = false, .steps = 0 };
         path.next_index = path.nextTopLevel(0);

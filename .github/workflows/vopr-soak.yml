@@ -1,0 +1,32 @@
+name: VOPR soak
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  rotate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: "0.17.1"
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev libwayland-dev libfreetype-dev libharfbuzz-dev \
+            libfontconfig-dev libpng-dev libdbus-1-dev
+      - name: Rotate random seeds across workloads
+        run: zig build vopr-soak -Dskip-shader-compile=true -- --app all --minutes 30 --jobs 2
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: vopr-soak-${{ github.sha }}
+          path: zig-out/vopr-soak/
+          if-no-files-found: error

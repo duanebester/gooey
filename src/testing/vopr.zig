@@ -4,6 +4,7 @@ const todo = @import("todo_example");
 const drag_drop = @import("drag_drop_example");
 const virtual_list = @import("virtual_list_example");
 const splitter = @import("splitter_example");
+const animation_model = @import("vopr_animation_model.zig");
 const actions_model = @import("vopr_actions_model.zig");
 const nested_overlay = @import("nested_overlay_example");
 const text_area = @import("text_area_example");
@@ -94,6 +95,7 @@ fn WorkloadApp(comptime workload: Workload) type {
         .openui_stream => openui_stream_model.App,
         .dynamic_counters => counters_model.App,
         .retained_counters => counters_model.RetainedApp,
+        .animation => animation_model.App,
     };
 }
 
@@ -114,6 +116,7 @@ fn WorkloadModel(comptime workload: Workload) type {
         .openui_stream => openui_stream_model.OpenUIStreamModel,
         .dynamic_counters => counters_model.DynamicCountersModel,
         .retained_counters => counters_model.RetainedCountersModel,
+        .animation => animation_model.AnimationModel,
     };
 }
 
@@ -121,8 +124,8 @@ pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
-            "runtime_tree|openui_stream|dynamic_counters|retained_counters] " ++
-            "[seed] [--verbose]\n", .{});
+            "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation] " ++
+            "[seed] [--verbose] [--require-coverage]\n", .{});
         return error.InvalidArguments;
     };
     const seed = options.seed orelse seed: {
@@ -162,6 +165,9 @@ fn runCli(
     if (@sizeOf(Model.Stats) > 0) {
         std.debug.print("vopr: {s} seed {d} stats: {f}\n", .{ name, seed, result.stats });
     }
+    if (options.require_coverage) {
+        try @import("vopr_coverage.zig").check(workload, seed, &result.stats);
+    }
 }
 
 /// Runs one seed exactly as `vopr --app <workload> <seed>` does, so a test can keep a
@@ -191,6 +197,7 @@ const CliOptions = struct {
     workload: Workload,
     seed: ?u64,
     verbose: bool,
+    require_coverage: bool = false,
 };
 
 fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
@@ -205,6 +212,10 @@ fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
         const arg = std.mem.span(args[index]);
         if (std.mem.eql(u8, arg, "--verbose")) {
             options.verbose = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--require-coverage")) {
+            options.require_coverage = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--app")) {
@@ -466,6 +477,7 @@ pub const Action = union(enum) {
     pub const Chord = struct {
         key: input.KeyCode,
         modifiers: input.Modifiers,
+        phase: enum { tap, down, repeat, up } = .tap,
     };
 
     pub const Scroll = struct {
@@ -484,11 +496,13 @@ pub const Action = union(enum) {
                 pointer.click_count,
                 if (pointer.releases_held) " (releases held)" else "",
             }),
-            .key => |chord| try writer.print("key {t}{s}{s}{s}", .{
+            .key => |chord| try writer.print("key {t} {t}{s}{s}{s}{s}", .{
+                chord.phase,
                 chord.key,
                 if (chord.modifiers.shift) " +shift" else "",
                 if (chord.modifiers.ctrl) " +ctrl" else "",
                 if (chord.modifiers.alt) " +alt" else "",
+                if (chord.modifiers.cmd) " +cmd" else "",
             }),
             .text => |text| try writer.print("text \"{s}\"", .{text}),
             .compose => |text| try writer.print("compose \"{s}\"", .{text}),
@@ -669,6 +683,8 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         action_count: u32,
         gesture: GestureState,
         held: Held,
+        // One physical key may span drains. A tap still bounds dispatch at two events.
+        held_key: ?Action.Chord,
         frame_number_checked: u64,
         rebuild_dump: [dump_bytes_max]u8,
         /// Interaction state of the frame a stable rebuild replaces. Like `rebuild_dump`,
@@ -689,6 +705,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         finger_count: u32,
 
         const Self = @This();
+        const holds_keys = Model == TextAreaModel or Model == NestedOverlayModel;
         const touch_as_pointer = @hasDecl(Model, "touch_as_pointer") and Model.touch_as_pointer;
         const Dialogs = vopr_dialogs.Dialogs(App.limits.events);
         const lists_dialog = std.mem.indexOfScalar(ActionKind, Model.action_kinds, .dialog) != null;
@@ -819,6 +836,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             self.action_count = 0;
             self.gesture = .idle;
             self.held = .none;
+            self.held_key = null;
             self.frame_number_checked = 0;
             self.stable_rebuild_count = 0;
             self.dialogs.init();
@@ -826,6 +844,10 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             self.answer_bytes = @splat(0);
             self.ring_answer_count = 0;
             self.model.init();
+            if (Model == TextAreaModel) {
+                self.model.mac = choose(smith, 2, "Mac keymap") == 1;
+                if (self.model.mac) internals.window.useKeymapConvention(self.window(), .mac);
+            }
             if (@hasDecl(Model, "attach")) self.model.attach(self.window());
             self.pending_room_idle = self.model.pendingRoom();
             assert(self.pending_room_idle > 0);
@@ -855,10 +877,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             switch (action) {
                 .pointer => |pointer| self.deliverPointer(pointer),
                 .drag => |gesture| self.deliverGesture(gesture),
-                .key => |chord| {
-                    self.deliver(.{ .key_down = keyEvent(chord) });
-                    self.deliver(.{ .key_up = keyEvent(chord) });
-                },
+                .key => |chord| self.deliverKey(chord),
                 .text => |text| {
                     assert(text.len > 0);
                     self.deliver(.{ .text_input = .{ .text = text } });
@@ -878,6 +897,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                     } } });
                 },
                 .cancel => |cancel| {
+                    if (cancel.kind != .pointer_cancelled) self.held_key = null;
                     // A focus loss that cancels the pointer cancels the touches too.
                     if (cancel.kind == .focus_lost_with_pointer) self.finger = null;
                     self.deliver(cancelEvent(cancel));
@@ -911,12 +931,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                     self.generateGesture(smith)
                 else
                     .tick_main,
-                .key => if (self.queueHasRoom(2, 0)) .{ .key = .{
-                    .key = keys[choose(smith, keys.len, "key")],
-                    .modifiers = modifier_choices[
-                        choose(smith, modifier_choices.len, "modifiers")
-                    ],
-                } } else .tick_main,
+                .key => if (self.queueHasRoom(2, 0)) self.generateKey(smith) else .tick_main,
                 .text => if (self.queueHasRoom(1, text_bytes_action_max_model))
                     .{ .text = self.generateText(smith, 1) }
                 else
@@ -929,9 +944,13 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                     .{ .scroll = self.generateScroll(smith) }
                 else
                     .tick_main,
-                .wait_ns => .{ .wait_ns = gap_ns_choices[
-                    choose(smith, gap_ns_choices.len, "gap")
-                ] },
+                .wait_ns => .{ .wait_ns = if (@hasDecl(Model, "deadlineGap"))
+                    self.model.deadlineGap(.{
+                        .now_ns = self.driver.now_ns,
+                        .boundary = choose(smith, 3, "deadline boundary"),
+                    })
+                else
+                    gap_ns_choices[choose(smith, gap_ns_choices.len, "gap")] },
                 .tick_main => .tick_main,
                 .present => if (in_flight) .present else .tick_main,
                 .resize => if (self.queueHasRoom(1, 0))
@@ -939,7 +958,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 else
                     .tick_main,
                 .cancel => if (self.queueHasRoom(1, 0))
-                    .{ .cancel = generateCancel(smith) }
+                    .{ .cancel = self.generateCancel(smith) }
                 else
                     .tick_main,
                 .image => if (!lists_image) unreachable else if (self.imageRequestOldest()) |entry|
@@ -1134,11 +1153,59 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             }
         }
 
-        fn generateCancel(smith: *Smith) Action.Cancel {
+        fn generateKey(self: *Self, smith: *Smith) Action {
+            if (self.held_key) |held| {
+                assert(holds_keys);
+                var chord = held;
+                chord.phase = if (choose(smith, 2, "repeat key") == 0) .repeat else .up;
+                return .{ .key = chord };
+            }
+            const mac_modifiers = [_]input.Modifiers{
+                .{},
+                .{ .shift = true },
+                .{ .cmd = true },
+                .{ .cmd = true, .shift = true },
+                .{ .alt = true },
+                .{ .alt = true, .shift = true },
+                .{ .ctrl = true },
+            };
+            const mac = Model == TextAreaModel and self.model.mac;
+            const choices: []const input.Modifiers = if (mac) &mac_modifiers else &modifier_choices;
+            const key = keys[choose(smith, keys.len, "key")];
+            const mods = choices[choose(smith, choices.len, "modifiers")];
+            const hold = holds_keys and choose(smith, 100, "hold key") < self.swarm.hold_percent;
+            return .{ .key = .{
+                .key = key,
+                .modifiers = mods,
+                .phase = if (hold) .down else .tap,
+            } };
+        }
+
+        fn deliverKey(self: *Self, chord: Action.Chord) void {
+            switch (chord.phase) {
+                .tap, .down => assert(self.held_key == null),
+                .repeat, .up => {
+                    assert(self.held_key.?.key == chord.key);
+                    assert(std.meta.eql(self.held_key.?.modifiers, chord.modifiers));
+                },
+            }
+            if (chord.phase == .down) self.held_key = chord;
+            if (chord.phase != .up) self.deliver(.{ .key_down = keyEvent(chord) });
+            if (chord.phase == .tap or chord.phase == .up) {
+                self.deliver(.{ .key_up = keyEvent(chord) });
+                self.held_key = null;
+            }
+        }
+
+        fn generateCancel(self: *Self, smith: *Smith) Action.Cancel {
             const Kind = @FieldType(Action.Cancel, "kind");
             const kind_count_cancel = std.enums.values(Kind).len;
             const kind_index = choose(smith, kind_count_cancel, "cancel kind");
             const kind: Kind = @fromBackingInt(@intCast(kind_index));
+            if (holds_keys) {
+                const held = if (kind == .pointer_cancelled) null else self.held_key;
+                return .{ .kind = kind, .key_held = if (held) |chord| chord.key else null };
+            }
             const holds = choose(smith, 2, "cancel holds key") == 0;
             const key = keys[choose(smith, keys.len, "cancel key")];
             return .{ .kind = kind, .key_held = if (holds) key else null };
@@ -1171,12 +1238,15 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         /// Deadlines still in the future and external work the simulation has not answered
         /// stay pending, as they would on a real idle window.
         pub fn quiesce(self: *Self) void {
+            const now_ns = self.driver.now_ns;
             const rounds_first = self.settle();
             self.checkStableRebuild();
             const rounds_second = self.settle();
+            assert(self.driver.now_ns == now_ns);
             self.quiescence_round_count = rounds_first + rounds_second;
             assert(self.quiescence_round_count <= quiescence_round_max * 2);
             const win = self.window();
+            if (@hasDecl(Model, "checkQuiescent")) self.model.checkQuiescent(win, now_ns);
             assert(win.queue.count == 0);
             assert(!win.awaiting_flip);
             assert(!win.render_requested);
@@ -1334,6 +1404,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             self.model.beginDrain(win);
             const opened_count_before = self.dialogs.opened_count;
             const published = tick.tickMain(&self.driver.app, win, self.driver.now_ns);
+            assert(win.now_ns == self.driver.now_ns);
             if (published) assert(win.frame_in_flight.load(.acquire));
             if (job_runs != .main_thread) assert(!ringPending(win));
             self.ring_answer_count = 0;
@@ -1723,7 +1794,7 @@ fn keyEvent(chord: Action.Chord) input.KeyEvent {
         .modifiers = chord.modifiers,
         .characters = null,
         .characters_ignoring_modifiers = null,
-        .is_repeat = false,
+        .is_repeat = chord.phase == .repeat,
     };
     assert(!internals.debugger.isToggle(&event));
     assert(event.key != .unknown);
@@ -1993,6 +2064,10 @@ test "fuzz: dynamic_counters vopr" {
     try fuzzCorpus(.dynamic_counters);
 }
 
+test "fuzz: animation vopr" {
+    try fuzzCorpus(.animation);
+}
+
 test "fuzz: retained_counters vopr" {
     try fuzzCorpus(.retained_counters);
 }
@@ -2099,6 +2174,20 @@ fn runPairedSeed(comptime workload: Workload, prng_seed: u64) !Result(WorkloadMo
     try std.testing.expect(result.summary.frame_number > 10);
     try std.testing.expect(result.summary.draw_count >= result.summary.frame_number);
     return result;
+}
+
+test "nested dialog shields the menu and returns focus to its opener" {
+    const testing = std.testing;
+    // Seed 6 presses Shift+Return after focus returns but before the closing frame flips.
+    for ([_]u64{ 4, 6 }) |seed| {
+        const result = try runSeed(.nested_overlay, testing.allocator, testing.io, seed, false);
+        const stats = result.stats;
+        if (seed == 6) try testing.expect(stats.blocked_activations > 0);
+        try testing.expect(stats.two_layer_frames > 0);
+        try testing.expect(stats.dialog_input_drains > 0);
+        try testing.expect(stats.closes_from_inside > 0);
+        try testing.expectEqual(stats.closes_from_inside, stats.focus_returned);
+    }
 }
 
 test "two instances fed the same bytes draw the same frames" {

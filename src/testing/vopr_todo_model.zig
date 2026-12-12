@@ -39,6 +39,7 @@ pub const TodoModel = struct {
     items: [item_count_max]Item,
     item_count: u32,
     item_id_next: u32,
+    counts: Stats,
     filter: todo.Filter,
     draft: Draft,
     focus: ElementId,
@@ -60,7 +61,14 @@ pub const TodoModel = struct {
         .pointer, .key, .text, .compose, .scroll, .wait_ns, .tick_main, .present, .resize,
     };
 
-    pub const Stats = struct {};
+    pub const Stats = struct {
+        toggles: u32,
+        deletes: u32,
+
+        pub fn format(self: Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            try writer.print("{d} toggles, {d} deletes", .{ self.toggles, self.deletes });
+        }
+    };
 
     const Item = struct {
         id: u32,
@@ -102,6 +110,7 @@ pub const TodoModel = struct {
     pub fn init(self: *TodoModel) void {
         self.item_count = 0;
         self.item_id_next = 1;
+        self.counts = .{ .toggles = 0, .deletes = 0 };
         self.filter = .all;
         self.draft.len = 0;
         self.draft.known = true;
@@ -125,7 +134,7 @@ pub const TodoModel = struct {
 
     pub fn stats(self: *const TodoModel) Stats {
         assert(self.item_count <= item_count_max);
-        return .{};
+        return self.counts;
     }
 
     pub fn pendingRoom(self: *const TodoModel) u32 {
@@ -491,8 +500,10 @@ pub const TodoModel = struct {
                 if (index_now != view.indexes[row]) self.stale_row_step = self.step_last;
                 const index = index_now orelse return;
                 if (control == .toggle) {
+                    self.counts.toggles += 1;
                     self.items[index].done = !self.items[index].done;
                 } else {
+                    self.counts.deletes += 1;
                     self.removeItem(index);
                 }
             },
