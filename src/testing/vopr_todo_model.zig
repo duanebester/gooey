@@ -44,6 +44,7 @@ pub const TodoModel = struct {
     draft: Draft,
     focus: ElementId,
     composing: bool,
+    capture_button: ?input.MouseButton,
     press_path: [press_path_len_max]ElementId,
     press_len: u32,
     pending: [pending_count_max]Action,
@@ -119,6 +120,7 @@ pub const TodoModel = struct {
         self.draft.anchor = 0;
         self.focus = .root;
         self.composing = false;
+        self.capture_button = null;
         self.press_len = 0;
         self.pending_count = 0;
         self.pending_text_len = 0;
@@ -210,6 +212,12 @@ pub const TodoModel = struct {
         for (self.pending[0..self.pending_count], 0..) |*action, index| {
             self.apply(frame, action, self.pending_on_scrollbar[index]);
         }
+        if (self.capture_button) |button| {
+            assert(window.capture.id != .root);
+            assert(window.capture.button == button);
+        } else {
+            assert(window.capture.id == .root);
+        }
         self.pending_count = 0;
         self.pending_text_len = 0;
         if (published) self.view_frame_pending = window.built().frame_number;
@@ -225,18 +233,13 @@ pub const TodoModel = struct {
             .pointer => |pointer| {
                 const point: Point = .{ .x = pointer.x, .y = pointer.y };
                 const takes_scrollbar = on_scrollbar and pointer.button == .left;
-                const left = pointer.button == .left;
-                if (pointer.releases_held and left) self.release(frame, point);
+                if (pointer.releases_held) self.release(frame, point, pointer.button);
                 switch (pointer.kind) {
                     .move => {},
-                    .press => self.press(frame, point, .{
-                        .left = left,
-                        .scrollbar = takes_scrollbar,
-                    }),
-                    .release => if (left) self.release(frame, point),
-                    .click => {
-                        self.press(frame, point, .{ .left = left, .scrollbar = takes_scrollbar });
-                        if (left) self.release(frame, point);
+                    .release => self.release(frame, point, pointer.button),
+                    .press, .click => {
+                        self.press(frame, point, pointer.button, takes_scrollbar);
+                        if (pointer.kind == .click) self.release(frame, point, pointer.button);
                     },
                 }
             },
@@ -260,11 +263,13 @@ pub const TodoModel = struct {
         self: *TodoModel,
         frame: *const records.Frame,
         point: Point,
-        options: struct { left: bool, scrollbar: bool },
+        button: input.MouseButton,
+        scrollbar: bool,
     ) void {
-        assert(options.left or !options.scrollbar);
-        if (options.left) self.press_len = 0;
-        if (options.scrollbar) return;
+        const left = button == .left;
+        assert(left or !scrollbar);
+        if (left) self.press_len = 0;
+        if (scrollbar) return;
         const deepest = hitIndex(frame, point.x, point.y) orelse {
             self.moveFocus(.root);
             return;
@@ -276,10 +281,13 @@ pub const TodoModel = struct {
             assert(depth < press_path_len_max);
             const record = &frame.hits[index];
             if (focus_id == .root and record.focusable) focus_id = record.id;
-            if (options.left) self.press_path[depth] = record.id;
+            if (self.capture_button == null and record.on_pointer_drag != records.index_none) {
+                self.capture_button = button;
+            }
+            if (left) self.press_path[depth] = record.id;
             index = record.parent;
         }
-        if (options.left) self.press_len = depth;
+        if (left) self.press_len = depth;
         self.moveFocus(focus_id);
         if (self.inputFocused(frame)) {
             if (self.draft.known and self.draft.len == 0) {
@@ -290,7 +298,14 @@ pub const TodoModel = struct {
         }
     }
 
-    fn release(self: *TodoModel, frame: *const records.Frame, point: Point) void {
+    fn release(
+        self: *TodoModel,
+        frame: *const records.Frame,
+        point: Point,
+        button: input.MouseButton,
+    ) void {
+        if (self.capture_button == button) self.capture_button = null;
+        if (button != .left) return;
         const pressed = self.press_path[0..self.press_len];
         self.press_len = 0;
         if (pressed.len == 0) return;
@@ -318,6 +333,12 @@ pub const TodoModel = struct {
     }
 
     fn key(self: *TodoModel, frame: *const records.Frame, chord: Action.Chord) void {
+        // Cancelling a captured input gesture also disarms a concurrent Add press.
+        if (chord.key == .escape and self.capture_button != null) {
+            self.capture_button = null;
+            self.press_len = 0;
+            return;
+        }
         if (chord.key == .tab) {
             if (self.composing) {
                 self.composing = false;

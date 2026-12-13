@@ -2206,6 +2206,27 @@ test "reduction requires an explicit seed and a bounded prefix" {
     try expect(options.steps == step_count_cli);
 }
 
+// Replay through the first divergent drain of each soak failure. Escape disarms Add
+// and Clear, but cancelling a middle-button capture preserves a pending left selection.
+test "mixed-button capture cancellation agrees with the todo and text area models" {
+    const testing = std.testing;
+    _ = try run_seed_prefix(.todo, testing.allocator, testing.io, &.{
+        .seed = 459801160519053386,
+        .step_count = 2168,
+        .verbose = false,
+    });
+    _ = try run_seed_prefix(.text_area, testing.allocator, testing.io, &.{
+        .seed = 14661797515839246646,
+        .step_count = 10683,
+        .verbose = false,
+    });
+    _ = try run_seed_prefix(.text_area, testing.allocator, testing.io, &.{
+        .seed = 8437781194888493346,
+        .step_count = 4608,
+        .verbose = false,
+    });
+}
+
 // Goal: quiescence finishes the run's last input and the stable rebuild's flip. Method:
 // replay the CLI's `actions` seed 2, whose last step queues text with no render request,
 // and check that nothing stayed queued or unflipped, then do the same for a single event

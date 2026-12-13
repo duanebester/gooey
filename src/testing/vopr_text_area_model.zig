@@ -596,9 +596,14 @@ pub const TextAreaModel = struct {
         chord: Action.Chord,
     ) void {
         if (chord.key == .escape and self.capture_button != null) {
+            // Escape cancels the router's press path for any capture. Only a left
+            // capture owns the text engine's pending selection.
+            self.press_len = 0;
+            if (self.capture_button == .left) {
+                self.dragging = false;
+                self.click_pending = false;
+            }
             self.capture_button = null;
-            self.dragging = false;
-            self.click_pending = false;
             return;
         }
         if (self.focus == area_id) {
