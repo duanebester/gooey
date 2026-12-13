@@ -7,7 +7,8 @@
 //! Frame storage and layout stay within the example's standard + chat limits (4,096 elements,
 //! 28,672 paint records, 8,192 glyphs and 2,048 accessibility nodes); use the existing
 //! bounded VOPR settle loop and frame buffers. At most 32 drains per gesture and a fixed
-//! number of hit and accessibility scans. No per-step heap or history of frames.
+//! number of hit and accessibility scans. One layout scan checks at most six reply
+//! strings per settled view. No per-step heap or history of frames.
 const std = @import("std");
 const gooey = @import("gooey");
 const chat = @import("chat_example");
@@ -100,6 +101,10 @@ pub const ChatModel = struct {
         anchored_updates: u32 = 0,
         anchored_completions: u32 = 0,
         idle: u32 = 0,
+        loading_views: u32 = 0,
+        partial_views: u32 = 0,
+        completed_views: u32 = 0,
+        other_station_views: u32 = 0,
 
         pub fn format(self: *const Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
             inline for (comptime std.meta.fieldNames(Stats), 0..) |name, index| {
@@ -399,11 +404,28 @@ pub const ChatModel = struct {
             if (!std.mem.eql(u8, self.rooms[self.selected].draft(), value)) {
                 @panic("chat: displayed draft mismatch");
             }
+            self.check_send(view);
         }
         self.checkHistory(win);
     }
 
-    fn checkHistory(self: *const ChatModel, win: *Window) void {
+    fn check_send(self: *const ChatModel, view: *const gooey.internals.records.Frame) void {
+        const room = &self.rooms[self.selected];
+        const enabled = !self.streaming() and room.sent < 16 and
+            std.mem.trim(u8, room.draft(), " ").len != 0;
+        const id = log.child(.{ .name = "composer" }).child(.{ .name = "Send" });
+        const node = frame.findA11y(view, id) orelse @panic("chat: missing Send button");
+        if (node.role != .button or node.state.disabled == enabled) {
+            @panic("chat: Send accessibility state mismatch");
+        }
+        const index = frame.findHit(view, id) orelse @panic("chat: missing Send hit");
+        const hit = &view.hits[index];
+        if (hit.focusable != enabled) @panic("chat: Send focusability mismatch");
+        const clickable = view.handlerAt(hit.on_click) != null;
+        if (clickable != enabled) @panic("chat: Send handler mismatch");
+    }
+
+    fn checkHistory(self: *ChatModel, win: *Window) void {
         const view = win.rendered();
         const list = log.child(.{ .name = stations[self.selected] });
         const scroll = win.retained.findConst(ScrollState, list) orelse @panic("chat: no log");
@@ -424,8 +446,77 @@ pub const ChatModel = struct {
         if (@abs(bounds.y - expected_y) > 1 or @abs(bounds.height - 76) > 1) {
             @panic("chat: history row shifted");
         }
+        if (room.sent > 0 and !room.above_end) {
+            const row = list.child(.{ .index = rows - 1 });
+            const reply = frame.findHit(view, row) orelse @panic("chat: missing reply row");
+            if (!view.hits[reply].bounds.overlaps(scroll.viewport)) @panic("chat: reply hidden");
+            self.check_reply(win, row);
+        }
+    }
+
+    fn check_reply(self: *ChatModel, win: *Window, row: gooey.ElementId) void {
+        assert(self.owner != null);
+        assert(self.delivered <= recording.len);
+        if (self.owner != self.selected) {
+            // Only the current owner renders OpenUI. Previous replies use a static summary.
+            var label: [32]u8 = undefined;
+            const author = std.fmt.bufPrint(&label, "{s}    /    {d}", .{
+                stations[self.selected], 1000 + 2 * self.rooms[self.selected].sent,
+            }) catch @panic("chat: station label exceeds 32 bytes");
+            check_row_text(win, row, &.{
+                author, "Clear sky 82%    /    Temperature 6 C    /    Wind 9 km/h",
+            });
+            self.counts.other_station_views += 1;
+            return;
+        }
+        // The fence and Stack declaration precede three newline-terminated metrics.
+        // Predict the visible prefix from the recording without using OpenUI's parser.
+        const lines = std.mem.count(u8, recording[0..self.delivered], "\n");
+        const metrics = lines -| 2;
+        if (metrics == 0) {
+            check_row_text(win, row, &.{"Reading local report..."});
+            self.counts.loading_views += 1;
+            return;
+        }
+        const readings = [_][]const u8{
+            "Clear sky (%)",   "82",
+            "Temperature (C)", "6",
+            "Wind (km/h)",     "9",
+        };
+        assert(metrics <= 3);
+        check_row_text(win, row, readings[0 .. metrics * 2]);
+        if (self.streaming()) {
+            self.counts.partial_views += 1;
+        } else {
+            self.counts.completed_views += 1;
+        }
     }
 };
+
+// Plain text has no accessibility node. Check the settled layout under the exact
+// keyed reply, so a matching label in another row cannot satisfy the expectation.
+fn check_row_text(win: *Window, row: gooey.ElementId, expected: []const []const u8) void {
+    assert(expected.len > 0);
+    assert(expected.len <= 6);
+    const nodes = win.nodes[0..win.node_count];
+    const elements = win.layout.elements.items();
+    assert(nodes.len == elements.len);
+    var depth: ?u8 = null;
+    var count: u32 = 0;
+    for (nodes, elements) |*node, *element| {
+        if (depth) |parent| {
+            if (node.depth <= parent) break;
+            const data = element.text_data orelse continue;
+            if (count == expected.len or !std.mem.eql(u8, expected[count], data.text)) {
+                std.debug.panic("chat: unexpected reply text {d}: {s}", .{ count, data.text });
+            }
+            count += 1;
+        } else if (node.id == row) {
+            depth = node.depth;
+        }
+    }
+    if (count != expected.len) @panic("chat: missing visible reply text");
+}
 
 fn click(x: f32, y: f32) Action {
     assert(x > 0);
