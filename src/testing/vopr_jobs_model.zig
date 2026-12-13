@@ -372,7 +372,8 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             cancels_late: u32,
             cancels_stale_free: u32,
             cancels_stale_reused: u32,
-            cancels_in_delivery: u32,
+            delivery_requests: u32,
+            cross_job_cancels: u32,
             runs_deferred: u32,
             runs_batched: u32,
             results_held_max: u32,
@@ -391,18 +392,19 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
                     "{d} results delivered, {d} dropped, {d} posts refused, at most {d} " ++
                     "held; ends: {d} finished, {d} cancelled, {d} failed; cancels: {d} " ++
                     "skipped, {d} interrupting, {d} late, {d} stale (free), {d} stale " ++
-                    "(reused), {d} in delivery; {d} runs deferred, {d} batched; " ++
+                    "(reused), {d} requests in delivery ({d} cancelled another live job); " ++
+                    "{d} runs deferred, {d} batched; " ++
                     "slot pairs ascending/descending: results {d}/{d}, ends {d}/{d}; " ++
                     "input cancels before/after result delivery {d}/{d}", .{
-                    self.spawned,              self.chained,             self.chained_full,
-                    self.refused,              self.results_delivered,   self.results_dropped,
-                    self.posts_refused,        self.results_held_max,    self.finished,
-                    self.cancelled,            self.failed,              self.cancels_skipped,
-                    self.cancels_interrupting, self.cancels_late,        self.cancels_stale_free,
-                    self.cancels_stale_reused, self.cancels_in_delivery, self.runs_deferred,
-                    self.runs_batched,         self.results_ascending,   self.results_descending,
-                    self.ends_ascending,       self.ends_descending,     self.input_before_result,
-                    self.input_after_result,
+                    self.spawned,              self.chained,            self.chained_full,
+                    self.refused,              self.results_delivered,  self.results_dropped,
+                    self.posts_refused,        self.results_held_max,   self.finished,
+                    self.cancelled,            self.failed,             self.cancels_skipped,
+                    self.cancels_interrupting, self.cancels_late,       self.cancels_stale_free,
+                    self.cancels_stale_reused, self.delivery_requests,  self.cross_job_cancels,
+                    self.runs_deferred,        self.runs_batched,       self.results_ascending,
+                    self.results_descending,   self.ends_ascending,     self.ends_descending,
+                    self.input_before_result,  self.input_after_result,
                 });
             }
         };
@@ -706,17 +708,19 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             return null;
         }
 
-        fn cancelJob(self: *Self, id: gooey.JobId) void {
+        // Only a fresh cancellation of this generation can change delivery.
+        fn cancelJob(self: *Self, id: gooey.JobId) bool {
             assert(id.slot < slot_count);
             const slot = &self.slots[id.slot];
             if (!slot.busy) {
                 self.counts.cancels_stale_free += 1;
-                return;
+                return false;
             }
             if (slot.generation != id.generation) {
                 self.counts.cancels_stale_reused += 1;
-                return;
+                return false;
             }
+            if (slot.cancel) return false;
             slot.cancel = true;
             switch (slot.phase) {
                 .pending => {
@@ -729,8 +733,9 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
                     self.counts.cancels_interrupting += 1;
                 },
                 .idle => self.counts.cancels_late += 1,
-                .skipped, .interrupting => {},
+                .skipped, .interrupting => unreachable,
             }
+            return true;
         }
 
         fn appSpawn(self: *Self, chain: bool) void {
@@ -758,12 +763,12 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             self.counts.spawned += 1;
         }
 
-        fn appCancel(self: *Self, row: u32) void {
+        fn appCancel(self: *Self, row: u32) bool {
             assert(row < row_count);
             assert(self.expected.rows.len == row_count);
             const shown = &self.expected.rows[row];
-            if (shown.status == .empty) return;
-            self.cancelJob(shown.id);
+            if (shown.status == .empty) return false;
+            return self.cancelJob(shown.id);
         }
 
         fn appResult(self: *Self, id: gooey.JobId, result: *const Work.Result) void {
@@ -774,8 +779,10 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             app.rows[row].result_count += 1;
             app.rows[row].value_last = result.value;
             if (result.cancel_row > 0) {
-                self.counts.cancels_in_delivery += 1;
-                self.appCancel(result.cancel_row - 1);
+                self.counts.delivery_requests += 1;
+                const target = result.cancel_row - 1;
+                const cancelled = self.appCancel(target);
+                if (cancelled and target != row) self.counts.cross_job_cancels += 1;
             }
         }
 
@@ -832,7 +839,7 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
                 .spawn_chain => self.appSpawn(true),
                 .cancel => |row| {
                     self.count_input_cancel(&self.expected.rows[row]);
-                    self.appCancel(row);
+                    _ = self.appCancel(row);
                     self.expected.status = .cancel_sent;
                 },
             }
@@ -1104,5 +1111,7 @@ fn check_order(order: [4]u1, timing: CancelTiming) !void {
     try std.testing.expectEqual(if (delivered) @as(u32, 11) else 0, app.rows[1].value_last);
     const status: RowStatus = if (finished) .finished else .cancelled;
     try std.testing.expectEqual(status, app.rows[1].status);
+    const cross_cancels: u32 = @intFromBool(timing == .first_result and !finished);
+    try std.testing.expectEqual(cross_cancels, simulation.model.stats().cross_job_cancels);
     if (timing == .input_after) try std.testing.expectEqual(Status.cancel_sent, app.status);
 }

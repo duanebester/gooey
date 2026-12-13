@@ -1365,6 +1365,48 @@ test "cut without a selection preserves the pending pointer placement" {
     try std.testing.expectEqualStrings("abc", findEngine(window).text());
 }
 
+// Seed 8437781194888493346: cancel a middle press before layout resolves a left
+// selection. A triple click selects the first line including its newline, independent
+// of glyph widths. Losing that selection would append the composition on the last line.
+test "cancelling middle capture preserves the pending left selection on IME blur" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    click(instance, areaCentre(window.rendered()));
+    instance.perform(.{ .text = "ab\nZ" });
+    instance.perform(.{ .compose = "漢" });
+    instance.quiesce();
+
+    const frame = window.rendered();
+    const bounds = frame.hits[findHit(frame, areaId(frame)).?].bounds;
+    var pointer: Action.Pointer = .{
+        .kind = .click,
+        .button = .left,
+        .x = bounds.x + 1,
+        .y = bounds.y + 1,
+        .click_count = 3,
+        .releases_held = false,
+    };
+    instance.perform(.{ .pointer = pointer });
+    pointer.kind = .press;
+    pointer.button = .middle;
+    pointer.click_count = 1;
+    instance.perform(.{ .pointer = pointer });
+    instance.perform(.{ .key = .{ .key = .escape, .modifiers = .{} } });
+    instance.quiesce();
+
+    const engine = findEngine(window);
+    try std.testing.expectEqual(0, engine.cursor);
+    try std.testing.expectEqual(3, engine.anchor);
+    try std.testing.expectEqualStrings("漢", engine.preeditText());
+    click(instance, .{ .x = 1, .y = 1 });
+    instance.quiesce();
+    try std.testing.expectEqualStrings("漢Z", engine.text());
+    try std.testing.expectEqualStrings("漢Z", instance.driver.app.state.notes);
+}
+
 // Seed 26: start above the first visible line, then drag below the field during IME.
 // The composition replaces the selection, so its caret belongs at the upper endpoint.
 test "dragging past the edge keeps the composition caret visible" {

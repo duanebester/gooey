@@ -67,11 +67,17 @@ fn probe(
         try std.fmt.bufPrint(&steps_text, "{d}", .{steps}),
     };
 
+    // Each pipe read shares the same deadline, even when the child keeps logging.
+    const deadline = std.Io.Clock.Timestamp.fromNow(init.io, .{
+        .raw = .fromSeconds(300),
+        .clock = .awake,
+    });
+
     const result = try std.process.run(init.gpa, init.io, .{
         .argv = &argv,
         .stdout_limit = .limited(16 * 1024),
         .stderr_limit = .limited(16 * 1024),
-        .timeout = .{ .duration = .{ .raw = .fromSeconds(300), .clock = .awake } },
+        .timeout = .{ .deadline = deadline },
     });
     defer init.gpa.free(result.stdout);
     defer init.gpa.free(result.stderr);

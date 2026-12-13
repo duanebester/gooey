@@ -7,6 +7,7 @@ pub fn seed(workload: Workload) u64 {
         .virtual_list => 284,
         .nested_overlay => 6,
         .text_area => 26,
+        .jobs => 2,
         .dynamic_counters => 12,
         .retained_counters => 7,
         else => 1,
@@ -59,7 +60,7 @@ const jobs_minimum = .{
     .ends_descending = 1,
     .input_before_result = 1,
     .input_after_result = 1,
-    .cancels_in_delivery = 1,
+    .cross_job_cancels = 1,
 };
 
 // One comparison per named counter after each 12,000-step replay. No frame work or storage.
