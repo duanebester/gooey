@@ -596,9 +596,14 @@ pub const TextAreaModel = struct {
         chord: Action.Chord,
     ) void {
         if (chord.key == .escape and self.capture_button != null) {
+            // Escape cancels the router's press path for any capture. Only a left
+            // capture owns the text engine's pending selection.
+            self.press_len = 0;
+            if (self.capture_button == .left) {
+                self.dragging = false;
+                self.click_pending = false;
+            }
             self.capture_button = null;
-            self.dragging = false;
-            self.click_pending = false;
             return;
         }
         if (self.focus == area_id) {
@@ -1358,6 +1363,48 @@ test "cut without a selection preserves the pending pointer placement" {
     instance.quiesce();
     try std.testing.expectEqual(0, findEngine(window).cursor);
     try std.testing.expectEqualStrings("abc", findEngine(window).text());
+}
+
+// Seed 8437781194888493346: cancel a middle press before layout resolves a left
+// selection. A triple click selects the first line including its newline, independent
+// of glyph widths. Losing that selection would append the composition on the last line.
+test "cancelling middle capture preserves the pending left selection on IME blur" {
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    click(instance, areaCentre(window.rendered()));
+    instance.perform(.{ .text = "ab\nZ" });
+    instance.perform(.{ .compose = "漢" });
+    instance.quiesce();
+
+    const frame = window.rendered();
+    const bounds = frame.hits[findHit(frame, areaId(frame)).?].bounds;
+    var pointer: Action.Pointer = .{
+        .kind = .click,
+        .button = .left,
+        .x = bounds.x + 1,
+        .y = bounds.y + 1,
+        .click_count = 3,
+        .releases_held = false,
+    };
+    instance.perform(.{ .pointer = pointer });
+    pointer.kind = .press;
+    pointer.button = .middle;
+    pointer.click_count = 1;
+    instance.perform(.{ .pointer = pointer });
+    instance.perform(.{ .key = .{ .key = .escape, .modifiers = .{} } });
+    instance.quiesce();
+
+    const engine = findEngine(window);
+    try std.testing.expectEqual(0, engine.cursor);
+    try std.testing.expectEqual(3, engine.anchor);
+    try std.testing.expectEqualStrings("漢", engine.preeditText());
+    click(instance, .{ .x = 1, .y = 1 });
+    instance.quiesce();
+    try std.testing.expectEqualStrings("漢Z", engine.text());
+    try std.testing.expectEqualStrings("漢Z", instance.driver.app.state.notes);
 }
 
 // Seed 26: start above the first visible line, then drag below the field during IME.

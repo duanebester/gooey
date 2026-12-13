@@ -134,9 +134,16 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
             "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation|" ++
-            "scroll_axes|chat] [seed] [--verbose] [--require-coverage]\n", .{});
+            "scroll_axes|chat] [seed] [--steps 0..12000] [--verbose] [--require-coverage]\n" ++
+            "       vopr --reduce [--app NAME] SEED [--steps 0..12000]\n", .{});
         return error.InvalidArguments;
     };
+    if (options.reduce) {
+        return @import("vopr_reduce.zig").reduce(&init, .{
+            .workload = options.workload,
+            .seed = options.seed.?,
+        }, options.steps);
+    }
     const seed = options.seed orelse seed: {
         var random_seed: u64 = 0;
         init.io.random(std.mem.asBytes(&random_seed));
@@ -155,10 +162,14 @@ fn runCli(
     options: *const CliOptions,
 ) !void {
     const name = @tagName(workload);
-    std.debug.print("vopr: {s} seed {d}, {d} steps\n", .{ name, seed, step_count_cli });
+    std.debug.print("vopr: {s} seed {d}, {d} steps\n", .{ name, seed, options.steps });
 
     const Model = WorkloadModel(workload);
-    const result = try runSeed(workload, gpa, io, seed, options.verbose);
+    const result = try run_seed_prefix(workload, gpa, io, &.{
+        .seed = seed,
+        .step_count = options.steps,
+        .verbose = options.verbose,
+    });
     const summary = result.summary;
     std.debug.print("vopr: {s} seed {d} passed: {d} steps, quiesced in {d} rounds, " ++
         "frame {d}, {d} draws, dump hash {x:0>16}, {d} stable rebuilds\n", .{
@@ -188,17 +199,28 @@ pub fn runSeed(
     seed: u64,
     verbose: bool,
 ) !Result(WorkloadModel(workload)) {
-    const bytes = try gpa.alloc(u8, bytes_cli);
-    defer gpa.free(bytes);
-
-    var prng = std.Random.DefaultPrng.init(seed);
-    prng.random().bytes(bytes);
-    const result = try runPaired(workload, gpa, io, bytes, .{
+    return run_seed_prefix(workload, gpa, io, &.{
         .seed = seed,
         .step_count = step_count_cli,
         .verbose = verbose,
     });
-    assert(result.summary.step_count == step_count_cli);
+}
+
+fn run_seed_prefix(
+    comptime workload: Workload,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    options: *const RunOptions,
+) !Result(WorkloadModel(workload)) {
+    assert(options.step_count <= step_count_cli);
+    // Keep the full Smith input even for a prefix so generation sees identical bytes.
+    const bytes = try gpa.alloc(u8, bytes_cli);
+    defer gpa.free(bytes);
+
+    var prng = std.Random.DefaultPrng.init(options.seed);
+    prng.random().bytes(bytes);
+    const result = try runPaired(workload, gpa, io, bytes, options.*);
+    assert(result.summary.step_count == options.step_count);
     return result;
 }
 
@@ -207,6 +229,8 @@ const CliOptions = struct {
     seed: ?u64,
     verbose: bool,
     require_coverage: bool = false,
+    steps: u32 = step_count_cli,
+    reduce: bool = false,
 };
 
 fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
@@ -216,9 +240,26 @@ fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
         .seed = null,
         .verbose = false,
     };
+    // Program, seed, two option/value pairs and three switches.
+    if (args.len > 9) return null;
+    var app_seen = false;
+    var steps_seen = false;
     var index: usize = 1;
     while (index < args.len) : (index += 1) {
         const arg = std.mem.span(args[index]);
+        if (std.mem.eql(u8, arg, "--reduce")) {
+            if (options.reduce) return null;
+            options.reduce = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--steps")) {
+            index += 1;
+            if (index == args.len or steps_seen) return null;
+            steps_seen = true;
+            options.steps = std.fmt.parseInt(u32, std.mem.span(args[index]), 10) catch return null;
+            if (options.steps > step_count_cli) return null;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--verbose")) {
             options.verbose = true;
             continue;
@@ -229,7 +270,8 @@ fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
         }
         if (std.mem.eql(u8, arg, "--app")) {
             index += 1;
-            if (index == args.len) return null;
+            if (index == args.len or app_seen) return null;
+            app_seen = true;
             const value = std.mem.span(args[index]);
             options.workload = std.meta.stringToEnum(Workload, value) orelse return null;
         } else {
@@ -238,6 +280,9 @@ fn parseArgs(args: []const [*:0]const u8) ?CliOptions {
         }
     }
     assert(index == args.len);
+    if (options.reduce) {
+        if (options.seed == null or options.verbose or options.require_coverage) return null;
+    }
     return options;
 }
 
@@ -272,7 +317,8 @@ pub fn runPaired(
     bytes: []const u8,
     options: RunOptions,
 ) !Result(WorkloadModel(workload)) {
-    assert(options.step_count > 0);
+    // An empty prefix still checks initialization and final quiescence.
+    assert(options.step_count <= step_count_cli);
     const V = Vopr(WorkloadApp(workload), WorkloadModel(workload));
     var context: diagnostics.Context = .{ .workload = workload, .seed = options.seed };
     var smith_first: Smith = .{ .in = bytes };
@@ -2141,6 +2187,44 @@ test "fuzz: retained_counters vopr" {
 // Runs the counters model's own tests with the VOPR's.
 test {
     _ = counters_model;
+    _ = @import("vopr_reduce.zig");
+}
+
+test "reduction requires an explicit seed and a bounded prefix" {
+    const expect = std.testing.expect;
+    try expect(parseArgs(&.{ "vopr", "--reduce" }) == null);
+    try expect(parseArgs(&.{ "vopr", "--reduce", "1", "--verbose" }) == null);
+    try expect(parseArgs(&.{ "vopr", "--steps" }) == null);
+    try expect(parseArgs(&.{ "vopr", "--steps", "12001" }) == null);
+    try expect(parseArgs(&.{ "vopr", "--steps", "1", "--steps", "2" }) == null);
+    try expect(parseArgs(&.{ "vopr", "--steps", "0" }).?.steps == 0);
+    try expect(parseArgs(&.{ "vopr", "--steps", "12000" }).?.steps == step_count_cli);
+    const options = parseArgs(&.{ "vopr", "--reduce", "--app", "chat", "0" }).?;
+    try expect(options.reduce);
+    try expect(options.workload == .chat);
+    try expect(options.seed == 0);
+    try expect(options.steps == step_count_cli);
+}
+
+// Replay through the first divergent drain of each soak failure. Escape disarms Add
+// and Clear, but cancelling a middle-button capture preserves a pending left selection.
+test "mixed-button capture cancellation agrees with the todo and text area models" {
+    const testing = std.testing;
+    _ = try run_seed_prefix(.todo, testing.allocator, testing.io, &.{
+        .seed = 459801160519053386,
+        .step_count = 2168,
+        .verbose = false,
+    });
+    _ = try run_seed_prefix(.text_area, testing.allocator, testing.io, &.{
+        .seed = 14661797515839246646,
+        .step_count = 10683,
+        .verbose = false,
+    });
+    _ = try run_seed_prefix(.text_area, testing.allocator, testing.io, &.{
+        .seed = 8437781194888493346,
+        .step_count = 4608,
+        .verbose = false,
+    });
 }
 
 // Goal: quiescence finishes the run's last input and the stable rebuild's flip. Method:

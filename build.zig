@@ -1412,6 +1412,8 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "fail_fast_check.CoreApp.Stranger; the root state is fail_fast_check.CoreState" },
     .{ .mode = "core-dialog-paths", .stderr = "file dialog selected 17 paths: " ++
         "capacity 16. Raise ResourceLimits.events.dialog_path_count_max." },
+    .{ .mode = "core-entity-full", .stderr = "effects.create: entity pool " ++
+        "'fail_fast_check.Counter' exhausted: capacity 3, requested 1" },
     .{ .mode = "core-job-posts", .stderr = "job fail_fast_check.Overpost posted more than " ++
         "its posts_max 1 in one run; without threads a post cannot wait for a drain. " ++
         "Raise fail_fast_check.Overpost.posts_max (at most " ++
@@ -2076,7 +2078,7 @@ fn addGoldens(
     const run_vopr = b.addRunArtifact(vopr);
     run_vopr.addPassthruArgs();
     const vopr_description = "Simulate an example app for one seed: vopr -- " ++
-        "[--app NAME] [seed] [--verbose]";
+        "[--app NAME] [seed] [--steps N] [--verbose]";
     b.step("vopr", vopr_description).dependOn(&run_vopr.step);
 
     addVoprSoak(b, target, wiring, test_step);
@@ -2180,6 +2182,12 @@ fn addVoprSoak(
     });
     if (wiring.compile_dependency) |dependency| vopr.step.dependOn(dependency);
     addVoprGate(b, vopr);
+    const reduce = b.addRunArtifact(vopr);
+    reduce.addArg("--reduce");
+    reduce.addPassthruArgs();
+    reduce.has_side_effects = true;
+    b.step("vopr-reduce", "Shrink a failing seed: vopr-reduce -- --app NAME SEED [--steps N]")
+        .dependOn(&reduce.step);
     const soak = b.addExecutable(.{
         .name = "vopr-soak",
         .root_module = b.createModule(.{

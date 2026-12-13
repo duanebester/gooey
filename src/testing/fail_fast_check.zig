@@ -52,6 +52,7 @@ const Mode = enum {
     @"core-start-drag-target",
     @"core-dialog-target",
     @"core-dialog-paths",
+    @"core-entity-full",
     @"core-job-posts",
     @"core-mono-unset",
     @"core-wrap-text",
@@ -134,6 +135,7 @@ fn runMode(init: std.process.Init, mode: Mode) void {
         .@"core-start-drag-target" => coreStartDragTarget(init.gpa, init.io),
         .@"core-dialog-target" => coreDialogTarget(init.gpa, init.io),
         .@"core-dialog-paths" => coreDialogPaths(init.gpa, init.io),
+        .@"core-entity-full" => core_entity_full(init.gpa, init.io),
         .@"core-job-posts" => coreJobPosts(init.gpa, init.io),
         .@"core-mono-unset" => coreTick(init.gpa, init.io, CoreApp.monoText),
         .@"core-wrap-text" => coreTick(init.gpa, init.io, CoreApp.wrapText),
@@ -819,6 +821,33 @@ fn coreDialogPaths(gpa: std.mem.Allocator, io: std.Io) void {
     var context: u8 = 0;
     app.window.file_dialog = .{ .context = &context, .open = TooManyPaths.open };
     clickCenter(app);
+}
+
+const Counter = struct { count: u32 };
+
+// Match the retained counters budget. A pending removal still owns its slot, so the
+// fourth create must abort even though only two counters remain visible.
+fn core_entity_full(gpa: std.mem.Allocator, io: std.Io) void {
+    const config = comptime blk: {
+        var budget = core_config;
+        budget.entities = &.{Counter};
+        budget.limits.entities.count_per_type_max = 3;
+        break :blk budget;
+    };
+    const App = gooey.App(CoreState, CoreApp.empty, config);
+    const app = initCoreApp(App, gpa, io);
+    var effects = gooey.Effects.init(null, .root);
+    effects.store = &app.store;
+    const capacity = App.limits.entities.count_per_type_max;
+    const first = effects.create(Counter, .{ .count = 1 });
+    for (1..capacity) |index| {
+        const handle = effects.create(Counter, .{ .count = @intCast(index + 1) });
+        std.debug.assert(handle.slot == index);
+    }
+    std.debug.assert(app.entity_pools[0].free_count == 0);
+    effects.remove(Counter, first);
+    std.debug.assert(app.entity_pools[0].removed_count == 1);
+    _ = effects.create(Counter, .{ .count = 0 });
 }
 
 const Overpost = struct {

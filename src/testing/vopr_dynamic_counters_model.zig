@@ -12,8 +12,9 @@
 //! starts fresh while the old card's state lingers until the sweep releases it.
 //!
 //! Per instance, two snapshots of ten handles and at most 256 queued actions. A drain
-//! lowers at most five events per action. Each check scans 16 entity slots and, for the
-//! fixture, 128 slab slots (at most 8 KiB of released card bytes). No runtime allocation.
+//! lowers at most five events per action. Each check scans 16 example slots or three fixture
+//! slots and 128 slab slots (at most 8 KiB of released card bytes). A full Add probes one
+//! pool claim and records its result in a single u32. No runtime allocation.
 const std = @import("std");
 const gooey = @import("gooey");
 const components = @import("gooey-components");
@@ -40,13 +41,39 @@ const counter_count_max: u32 = dynamic_counters.counter_count_max;
 
 pub const App = dynamic_counters.App;
 
-/// The retained-state fixture: the example's state and handlers, with each card holding
-/// retained `Card` state under its entity's key and a Tap button bound to that state.
-pub const RetainedApp = gooey.App(State, renderRetained, .{
+const retained_limits = blk: {
+    var budget = gooey.ResourceLimits.nano;
+    budget.entities.count_per_type_max = 3;
+    break :blk budget;
+};
+
+const RetainedState = struct {
+    counters: State = .{},
+    refusals: u32 = 0,
+
+    pub fn add(self: *RetainedState, effects: *gooey.Effects) void {
+        const pool = effects.store.?.appPool(Counter).app_pool.?;
+        assert(self.counters.counter_count + pool.removed_count <= pool.capacity());
+        if (pool.free_count == 0) {
+            // Probe the fallible boundary. The fail-fast child covers Effects.create here.
+            if (pool.claim() != null) @panic("full counter pool accepted another claim");
+            self.refusals += 1;
+            return;
+        }
+        self.counters.addCounter(effects);
+        assert(self.counters.counter_count <= pool.capacity());
+    }
+
+    pub fn remove(self: *RetainedState, effects: *gooey.Effects) void {
+        self.counters.removeCounter(effects);
+    }
+};
+
+pub const RetainedApp = gooey.App(RetainedState, renderRetained, .{
     .title = "Retained counters",
     .width = 600,
     .height = 400,
-    .limits = .nano,
+    .limits = retained_limits,
     .entities = &.{Counter},
 });
 
@@ -73,23 +100,23 @@ const cards_per_row: u32 = 5;
 const card_row_count: u32 = @divExact(counter_count_max, cards_per_row);
 
 comptime {
-    assert(slot_count == RetainedApp.limits.entities.count_per_type_max);
+    assert(RetainedApp.limits.entities.count_per_type_max < counter_count_max);
     assert(counter_count_max <= App.limits.entities.count_per_type_max);
     assert(@sizeOf(Card) <= internals.retained.size_classes[0]);
 }
 
 fn renderRetained(cx: *Cx) void {
-    const s = cx.state(State);
+    const s = cx.state(RetainedState);
     cx.render(ui.row(.{ .gap = 8 }, .{
-        Button{ .label = add_label, .size = .small, .on_click = cx.on(State.addCounter, .{}) },
+        Button{ .label = add_label, .size = .small, .on_click = cx.on(RetainedState.add, .{}) },
         Button{
             .label = remove_label,
             .size = .small,
             .variant = .secondary,
-            .on_click = cx.on(State.removeCounter, .{}),
+            .on_click = cx.on(RetainedState.remove, .{}),
         },
     }));
-    const live = s.live();
+    const live = s.counters.live();
     var row: u32 = 0;
     while (row < card_row_count) : (row += 1) {
         cx.beginBox(&.{
@@ -140,7 +167,6 @@ pub const Fixture = enum { example, retained };
 pub const DynamicCountersModel = CountersModel(.example);
 pub const RetainedCountersModel = CountersModel(.retained);
 
-const slot_count: u32 = App.limits.entities.count_per_type_max;
 const pending_count_max: u32 = App.limits.events.queue_count_max;
 const card_count_max: u32 = RetainedApp.limits.retained.slot_count_64;
 const sweep_delay_frames: u32 = RetainedApp.limits.retained.sweep_delay_frames;
@@ -152,7 +178,6 @@ const Slab = internals.retained.Slab;
 const Handle = Entity(Counter);
 
 comptime {
-    assert(slot_count > 0);
     assert(pending_count_max == RetainedApp.limits.events.queue_count_max);
     // Claim before sweep: this build, the previous build and the full grace period.
     assert(counter_count_max * (sweep_delay_frames + 2) <= card_count_max);
@@ -183,6 +208,7 @@ pub const Problem = struct {
 
     pub const Kind = enum {
         counter_count,
+        pool_refusals,
         counter_handle,
         free_count,
         removal_pending,
@@ -205,6 +231,10 @@ pub const CountersStats = struct {
     adds: u32,
     adds_reused: u32,
     adds_refused: u32,
+    pool_fills: u32,
+    pool_refusals: u32,
+    pending_refusals: u32,
+    pool_refills: u32,
     removes: u32,
     removes_refused: u32,
     reclaims: u32,
@@ -221,7 +251,7 @@ pub const CountersStats = struct {
     const zero: CountersStats = std.mem.zeroes(CountersStats);
 
     pub fn format(self: CountersStats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        try writer.print("{d} adds ({d} into a reused slot, {d} refused full), {d} removes " ++
+        try writer.print("{d} adds ({d} into a reused slot, {d} refused by UI), {d} removes " ++
             "({d} refused empty), {d} slots reclaimed; {d} writes to live counters, {d} to " ++
             "counters removed in the same drain; {d} stale presses ({d} on a reused slot)", .{
             self.adds,                 self.adds_reused,     self.adds_refused,
@@ -230,6 +260,10 @@ pub const CountersStats = struct {
             self.presses_stale_reused,
         });
         if (self.cards_created == 0) return;
+        try writer.print("; {d} pool fills ({d} refills), {d} rejected claims " ++
+            "({d} with removals pending)", .{
+            self.pool_fills, self.pool_refills, self.pool_refusals, self.pending_refusals,
+        });
         try writer.print("; {d} taps, {d} cards retained ({d} recycled), {d} released, " ++
             "up to {d} held", .{
             self.taps,           self.cards_created, self.cards_reused, self.cards_released,
@@ -239,6 +273,9 @@ pub const CountersStats = struct {
 };
 
 pub fn CountersModel(comptime fixture: Fixture) type {
+    const FixtureState = if (fixture == .retained) RetainedState else State;
+    const FixtureApp = if (fixture == .retained) RetainedApp else App;
+    const slot_count = FixtureApp.limits.entities.count_per_type_max;
     return struct {
         pool: ?*const AppPool,
         slab: ?*const Slab,
@@ -347,7 +384,7 @@ pub fn CountersModel(comptime fixture: Fixture) type {
             assert(self.removed_count == 0);
         }
 
-        pub fn check(self: *const Self, state: *const State, step: u64) void {
+        pub fn check(self: *const Self, state: *const FixtureState, step: u64) void {
             const problem = self.findProblem(state) orelse return;
             std.debug.panic("vopr {t} model: after step {d}: {t} at slot {d}: the model " ++
                 "expects {d}, found {d}", .{
@@ -357,8 +394,15 @@ pub fn CountersModel(comptime fixture: Fixture) type {
 
         /// The first disagreement, or null. Tests call this directly to show that a
         /// deliberate defect fails the intended check.
-        pub fn findProblem(self: *const Self, state: *const State) ?Problem {
-            if (self.findStateProblem(state)) |problem| return problem;
+        pub fn findProblem(self: *const Self, state: *const FixtureState) ?Problem {
+            if (fixture == .retained) {
+                const expected = self.counts.pool_refusals;
+                if (state.refusals != expected) {
+                    return problemAt(.pool_refusals, 0, expected, state.refusals);
+                }
+            }
+            const counters = if (fixture == .retained) &state.counters else state;
+            if (self.findStateProblem(counters)) |problem| return problem;
             if (self.findPoolProblem()) |problem| return problem;
             if (self.findValueProblem()) |problem| return problem;
             if (fixture == .retained) return self.findCardProblem();
@@ -403,10 +447,15 @@ pub fn CountersModel(comptime fixture: Fixture) type {
             }
             // Removals in this drain hold their slots until it ends, so live and removed
             // counters together must fit the app's entity budget.
-            if (self.free_count == 0) std.debug.panic("vopr {t} model: Add needs a slot, " ++
-                "but {d} counters are live and {d} wait for the drain to end ({d} slots)", .{
-                fixture, self.counter_count, self.removed_count, slot_count,
-            });
+            if (self.free_count == 0) {
+                if (fixture == .example) std.debug.panic("vopr {t} model: Add needs a slot, " ++
+                    "but {d} counters are live and {d} wait for the drain to end ({d} slots)", .{
+                    fixture, self.counter_count, self.removed_count, slot_count,
+                });
+                self.counts.pool_refusals += 1;
+                if (self.removed_count > 0) self.counts.pending_refusals += 1;
+                return;
+            }
             self.free_count -= 1;
             const slot = self.free[self.free_count];
             assert(self.states[slot] == .free);
@@ -420,6 +469,10 @@ pub fn CountersModel(comptime fixture: Fixture) type {
             };
             self.counter_count += 1;
             self.counts.adds += 1;
+            if (self.counter_count == slot_count) {
+                self.counts.pool_fills += 1;
+                if (self.generations[slot] > 0) self.counts.pool_refills += 1;
+            }
         }
 
         fn remove(self: *Self) void {
@@ -686,7 +739,7 @@ pub fn CountersModel(comptime fixture: Fixture) type {
 
 // Predict identity independently of the key the fixture passed to the builder.
 fn cardKey(handle: Handle) u64 {
-    assert(handle.slot < slot_count);
+    assert(handle.slot < RetainedApp.limits.entities.count_per_type_max);
     return (@as(u64, handle.generation) << 32) | handle.slot;
 }
 
@@ -886,50 +939,70 @@ fn cardCount(app: anytype) u32 {
 
 // Goal: a removed card's retained state lasts exactly the sweep delay, its storage is
 // cleared, and the counter that recycles its entity slot starts with fresh state. Method:
-// tap a card, remove it, force one build at a time, and require the slab to hold its state
-// through `sweep_delay_frames` builds past the last one that showed it and release it on
-// the next. Then add a counter into the same entity slot.
+// dirty the last slot, try one over before and during removal, then advance one build at
+// a time through the sweep. Refill both pools' released slots and inject the old tap count.
 test "retained card state is released after the sweep delay and starts fresh on reuse" {
     const V = vopr.Vopr(RetainedApp, RetainedCountersModel);
+
     const v = try testing.allocator.create(V);
     defer testing.allocator.destroy(v);
+
     var smith: std.testing.Smith = .{ .in = &swarm_bytes };
     try v.initInPlace(testing.allocator, testing.io, &smith);
     defer v.deinit();
+
     const app = &v.driver.app;
     const window = &app.window;
-    for (0..2) |_| {
+    const capacity = RetainedApp.limits.entities.count_per_type_max;
+    const last = capacity - 1;
+    for (0..capacity) |_| {
         clickButton(v, add_label, 0);
         v.quiesce();
     }
-    clickButton(v, "Tap", 1);
+    try testing.expectEqual(0, app.entity_pools[0].free_count);
+    const removed = app.state.counters.live()[last];
+    clickButton(v, add_label, 0);
+    clickButton(v, "+", last);
+    clickButton(v, "Tap", last);
     v.quiesce();
-    const removed = app.state.counters[1];
-    try testing.expectEqual(@as(u32, 2), cardCount(app));
-    try testing.expectEqual(@as(u32, 1), v.model.stats().taps);
+    try testing.expectEqual(1, app.state.refusals);
+    try testing.expectEqual(1, counterValue(app, removed).count);
+    try testing.expectEqual(1, v.model.stats().taps);
 
     const touched = window.rendered().frame_number;
     clickButton(v, remove_label, 0);
+    clickButton(v, add_label, 0);
     var offset: u32 = 1;
     while (offset <= sweep_delay_frames + 1) : (offset += 1) {
         window.render_requested = true;
         v.perform(.tick_main);
         v.perform(.present);
         try testing.expectEqual(touched + offset, window.built().frame_number);
-        const expected: u32 = if (offset > sweep_delay_frames) 1 else 2;
+        const expected: u32 = if (offset > sweep_delay_frames) capacity - 1 else capacity;
         try testing.expectEqual(expected, cardCount(app));
     }
-    try testing.expectEqual(@as(u32, 1), v.model.stats().cards_released);
+    try testing.expectEqual(2, app.state.refusals);
+    try testing.expectEqual(1, v.model.stats().pending_refusals);
+    try testing.expectEqual(1, app.entity_pools[0].free_count);
+    try testing.expectEqual(1, v.model.stats().cards_released);
 
     clickButton(v, add_label, 0);
     v.quiesce();
-    const reused = app.state.counters[1];
+    const reused = app.state.counters.live()[last];
     try testing.expectEqual(removed.slot, reused.slot);
-    try testing.expect(reused.key().index != removed.key().index);
-    try testing.expectEqual(@as(u32, 2), cardCount(app));
-    try testing.expectEqual(@as(u32, 3), v.model.stats().cards_created);
+    try testing.expectEqual(removed.generation + 1, reused.generation);
+    try testing.expectEqual(0, counterValue(app, reused).count);
+    try testing.expectEqual(1, v.model.stats().pool_refills);
+    try testing.expectEqual(capacity, cardCount(app));
     try testing.expectEqual(1, v.model.stats().cards_reused);
     try testing.expectEqual(@as(?Problem, null), v.model.findProblem(&app.state));
+
+    const slot = v.model.findCard(cardKey(reused)).?;
+    const card: *Card = @ptrCast(v.model.slab.?.slotBytes(slot).ptr);
+    card.taps = 1;
+    defer card.taps = 0;
+    const leak: ?Problem = problemAt(.card_taps, slot, 0, 1);
+    try testing.expectEqual(leak, v.model.findProblem(&app.state));
 }
 
 // Goal: keep the seeds that first pressed a removed card's button on a stale frame, by
