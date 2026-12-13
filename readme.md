@@ -1385,7 +1385,8 @@ Run `zig build vopr -Doptimize=safe -- --app dynamic_counters 12 --require-cover
 check one seed. Seed 1 passes the simulation with zero stale presses, so CI also checks
 that the same command with seed 1 fails specifically on that minimum.
 
-The nightly 30-minute soak rotates through `Workload` in claim order. For a bounded local run,
+CI runs the fixed-seed gate. To start a 30-minute random soak manually, run
+`gh workflow run vopr-soak.yml`. It rotates through `Workload` in claim order. For a local run,
 use `zig build vopr-soak -- --app all --minutes 5 --seeds 32 --jobs 2`. The seed cap is total,
 not per worker. The Actions job summary shows `zig-out/vopr-soak/summary.txt` for this run:
 completed seeds (including failures), failures, missing stats and the latest stats sample per
