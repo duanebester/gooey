@@ -26,6 +26,50 @@ const Options = struct {
 
 const Replay = struct { seed: u64, app: Workload };
 
+// One fixed slot per workload, independent of soak duration. Scan at most the 16 KiB
+// diagnostic tail per completion. Stats mix counts, maxima and prose, so keep a named
+// sample rather than summing them. The full line stays in results.txt for every seed.
+const Observation = struct {
+    completed: u64 = 0,
+    failed: u64 = 0,
+    with_stats: u64 = 0,
+    sample_seed: u64 = 0,
+    sample: [1024]u8 = undefined,
+    sample_len: u16 = 0,
+
+    fn record(self: *Observation, replay: Replay, failed: bool, stats: []const u8) void {
+        assert(self.failed <= self.completed);
+        assert(self.with_stats <= self.completed);
+        self.completed += 1;
+        if (failed) self.failed += 1;
+        if (stats.len == 0) return;
+        if (stats.len > self.sample.len) {
+            std.debug.panic("soak stats sample capacity {d}, requested {d} for {t} seed {d}", .{
+                self.sample.len, stats.len, replay.app, replay.seed,
+            });
+        }
+        self.with_stats += 1;
+        self.sample_seed = replay.seed;
+        self.sample_len = @intCast(stats.len);
+        @memcpy(self.sample[0..stats.len], stats);
+    }
+};
+
+const Observations = std.EnumArray(Workload, Observation);
+
+fn final_stats(replay: Replay, tail: []const u8) []const u8 {
+    assert(tail.len <= stderr_tail_bytes_max);
+    var buffer: [128]u8 = undefined;
+    const format = "vopr: {t} seed {d} stats: ";
+    const args = .{ replay.app, replay.seed };
+    assert(std.fmt.count(format, args) <= buffer.len);
+    const marker = std.fmt.bufPrint(&buffer, format, args) catch unreachable;
+    const index = std.mem.lastIndexOf(u8, tail, marker) orelse return "";
+    const line = tail[index + marker.len ..];
+    const end = std.mem.indexOfScalar(u8, line, '\n') orelse return "";
+    return std.mem.trimEnd(u8, line[0..end], "\r");
+}
+
 /// Exits 1 when any seed failed, after `results.txt` and stderr name every failing seed,
 /// so a CI job or script running the soak cannot mistake a failure for a pass.
 pub fn main(init: std.process.Init) !void {
@@ -65,6 +109,7 @@ fn soakAll(init: std.process.Init, options: *const Options) !u64 {
     try soak.reportUntilDeadline();
     assert(soak.finished());
     soak.reportFailedSeeds();
+    try soak.write_summary();
     return soak.failed;
 }
 
@@ -155,11 +200,13 @@ const Soak = struct {
     results_len: u64,
     progress: Io.File,
     progress_len: u64,
+    summary: Io.File,
     passed: u64,
     failed: u64,
     /// Seeds workers have started, checked against `seed_count_max`.
     claimed: u64,
     failed_seeds: [failed_seed_report_max]Replay,
+    observations: Observations,
     running: u32,
 
     fn open(self: *Soak, io: Io, options: *const Options, revision: []const u8) !void {
@@ -173,20 +220,24 @@ const Soak = struct {
         self.failed = 0;
         self.claimed = 0;
         self.failed_seeds = undefined;
+        self.observations = .initFill(.{});
         self.running = options.jobs;
         self.start = Io.Timestamp.now(io, .awake);
         const minutes: i64 = options.minutes;
         self.deadline = self.start.addDuration(.fromSeconds(minutes * 60));
-        self.results = try openAppend(io, options.out_dir, "results.txt");
+        self.results = try open_report(io, options.out_dir, "results.txt", .append);
         errdefer self.results.close(io);
         self.results_len = try self.results.length(io);
-        self.progress = try openAppend(io, options.out_dir, "progress.log");
+        self.progress = try open_report(io, options.out_dir, "progress.log", .append);
         errdefer self.progress.close(io);
         self.progress_len = try self.progress.length(io);
+        // An interrupted run must not leave a previous run's summary looking current.
+        self.summary = try open_report(io, options.out_dir, "summary.txt", .replace);
     }
 
     fn close(self: *Soak) void {
         assert(self.running == 0);
+        self.summary.close(self.io);
         self.progress.close(self.io);
         self.results.close(self.io);
     }
@@ -263,11 +314,7 @@ const Soak = struct {
     // The final stats line is the model's coverage; a crash may never produce one.
     fn record(self: *Soak, replay: Replay, failure: ?[]const u8, stderr: []const u8) void {
         const tail = stderr[stderr.len - @min(stderr.len, stderr_tail_bytes_max) ..];
-        const marker = " stats: ";
-        const coverage = if (std.mem.indexOf(u8, tail, marker)) |index|
-            tail[index + marker.len ..]
-        else
-            "unavailable\n";
+        const stats = final_stats(replay, tail);
         var header_buffer: [512]u8 = undefined;
         const header_format = "\n== revision={s} mode=safe workload={t} seed={d} result={s}\n" ++
             "replay: zig build vopr -Doptimize=safe -- --app {t} {d} --verbose\n" ++
@@ -293,8 +340,47 @@ const Soak = struct {
             self.passed += 1;
         }
         appendTo(self.io, self.results, &self.results_len, header);
+        const coverage = if (stats.len == 0) "unavailable" else stats;
         appendTo(self.io, self.results, &self.results_len, coverage);
+        appendTo(self.io, self.results, &self.results_len, "\n");
         if (failure != null) appendTo(self.io, self.results, &self.results_len, tail);
+        self.observations.getPtr(replay.app).record(replay, failure != null, stats);
+    }
+
+    // No worker can still mutate a slot. Write at most one row and one sample per
+    // workload through a 4 KiB buffer, without rereading the append-only seed log.
+    fn write_summary(self: *Soak) !void {
+        assert(self.finished());
+        assert(self.claimed == self.passed + self.failed);
+        var buffer: [4096]u8 = undefined;
+        var writer = self.summary.writerStreaming(self.io, &buffer);
+        const out = &writer.interface;
+        try out.print("Random soak revision={s} mode=safe completed={d} passed={d} failed={d}\n" ++
+            "Latest observed stats per workload, not fixed-seed minima or totals.\n", .{
+            self.revision, self.claimed, self.passed, self.failed,
+        });
+        var missed: u32 = 0;
+        for (std.enums.values(Workload)) |app| {
+            if (self.options.app) |selected| {
+                if (selected != app) continue;
+            }
+            const row = self.observations.getPtr(app);
+            if (row.completed == 0) missed += 1;
+            try out.print("{t}: completed={d} failed={d} stats_missing={d}{s}\n", .{
+                app,
+                row.completed,
+                row.failed,
+                row.completed - row.with_stats,
+                if (row.completed == 0) " MISSED" else "",
+            });
+            if (row.with_stats > 0) {
+                try out.print("  seed={d}: {s}\n", .{
+                    row.sample_seed, row.sample[0..row.sample_len],
+                });
+            }
+        }
+        try out.print("Workloads missed: {d}\n", .{missed});
+        try out.flush();
     }
 
     fn reportUntilDeadline(self: *Soak) !void {
@@ -363,10 +449,15 @@ const Soak = struct {
     }
 };
 
-fn openAppend(io: Io, dir_path: []const u8, name: []const u8) !Io.File {
+fn open_report(
+    io: Io,
+    dir_path: []const u8,
+    name: []const u8,
+    mode: enum { append, replace },
+) !Io.File {
     var path_buffer: [512]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ dir_path, name });
-    return Io.Dir.cwd().createFile(io, path, .{ .truncate = false });
+    return Io.Dir.cwd().createFile(io, path, .{ .truncate = mode == .replace });
 }
 
 fn appendTo(io: Io, file: Io.File, len: *u64, bytes: []const u8) void {
@@ -374,4 +465,19 @@ fn appendTo(io: Io, file: Io.File, len: *u64, bytes: []const u8) void {
         std.debug.panic("vopr-soak: write failed: {s}", .{@errorName(err)});
     };
     len.* += bytes.len;
+}
+
+test "a crash counts as completed without replacing the last complete stats sample" {
+    var row: Observation = .{};
+    const first: Replay = .{ .app = .todo, .seed = 0 };
+    const last: Replay = .{ .app = .todo, .seed = std.math.maxInt(u64) };
+    row.record(first, false, final_stats(first, "vopr: todo seed 0 stats: 0 toggles\r\n"));
+    const crash = "vopr: todo seed 0 stats: unrelated\n" ++
+        "vopr: todo seed 18446744073709551615 stats: partial";
+    row.record(last, true, final_stats(last, crash));
+    try std.testing.expectEqual(2, row.completed);
+    try std.testing.expectEqual(1, row.failed);
+    try std.testing.expectEqual(1, row.with_stats);
+    try std.testing.expectEqual(first.seed, row.sample_seed);
+    try std.testing.expectEqualStrings("0 toggles", row.sample[0..row.sample_len]);
 }

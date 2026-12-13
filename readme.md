@@ -1385,10 +1385,19 @@ Run `zig build vopr -Doptimize=safe -- --app dynamic_counters 12 --require-cover
 check one seed. Seed 1 passes the simulation with zero stale presses, so CI also checks
 that the same command with seed 1 fails specifically on that minimum.
 
-The nightly 30-minute soak records each random seed in `zig-out/vopr-soak/results.txt`
-and uploads the directory even on failure. Use the recorded revision and replay command.
-A crash before the final stats line leaves coverage unavailable. Random seeds need not hit
-every fixed-seed minimum.
+The nightly 30-minute soak rotates through `Workload` in claim order. For a bounded local run,
+use `zig build vopr-soak -- --app all --minutes 5 --seeds 32 --jobs 2`. The seed cap is total,
+not per worker. The Actions job summary shows `zig-out/vopr-soak/summary.txt` for this run:
+completed seeds (including failures), failures, missing stats and the latest stats sample per
+selected workload. `MISSED` means no seed completed. A crash can leave stats unavailable.
+Samples describe one seed each. Only `vopr-gate` enforces fixed-seed transition minima.
+
+Any failed seed fails the soak. Actions still attempts to upload `vopr-soak-<commit SHA>`.
+Download it into a fresh directory with `gh run download RUN_ID -p 'vopr-soak-*' -D DIR`.
+`progress.log` and `results.txt` append across local runs. Find the failing `== revision=`
+line in `results.txt`, check out that revision and run the following `replay:` command without
+the label. A `-dirty` revision also needs the original local edits. Each record includes the
+seed's transition stats when available and, on failure, up to 16 KiB of child stderr.
 
 On Linux without `glslc`, add `-Dskip-shader-compile=true`. CI (`.github/workflows/ci.yml`)
 runs tests on Linux and macOS, builds every optimize mode on both, builds the WASM targets,
