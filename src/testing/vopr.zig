@@ -46,7 +46,9 @@ const bytes_per_action_max: u32 = choice_count_action_max * @sizeOf(u64);
 const bytes_swarm: u32 = Swarm.choice_count_max * @sizeOf(u64);
 const bytes_cli: u32 = bytes_swarm * (1 + @divFloor(step_count_cli, swarm_epoch_step_count)) +
     step_count_cli * bytes_per_action_max;
-const quiescence_round_max: u32 = 32;
+const quiescence_round_max = gooey.testing.test_backend.quiescence_round_max;
+const busyReason = gooey.testing.test_backend.busy_reason;
+const ringPending = gooey.testing.test_backend.ring_pending;
 const text_unit_count_max: u32 = 8;
 const text_bytes_action_max: u32 = text_unit_count_max * 2;
 const pointer_event_count_max: u32 = 3;
@@ -1882,30 +1884,6 @@ fn keyEvent(chord: Action.Chord) input.KeyEvent {
 }
 
 const Point = struct { x: f32, y: f32 };
-
-/// The first piece of work the window could still do at `now_ns` without new input, or
-/// null when it is idle. A render deadline after `now_ns` is future work, not busy.
-fn busyReason(win: *Window, now_ns: u64) ?[]const u8 {
-    assert(win.phase == .idle);
-    assert(now_ns >= win.now_ns);
-    if (win.frame_in_flight.load(.acquire)) return "a frame is in flight";
-    if (win.awaiting_flip) return "a presented frame awaits its flip";
-    if (win.render_requested) return "a render is requested";
-    if (win.queue.count > 0) return "events are queued";
-    if (ringPending(win)) return "completions are pending";
-    if (win.renderDeadlineNs()) |deadline| {
-        if (deadline <= now_ns) return "a render deadline is due";
-    }
-    return null;
-}
-
-fn ringPending(win: *Window) bool {
-    const ring = &win.completions;
-    const head = ring.head.load(.acquire);
-    const tail = ring.tail.load(.monotonic);
-    assert(head -% tail <= ring.slots.len);
-    return head != tail;
-}
 
 fn jobTurn(phase: internals.jobs.Phase, options: struct {
     posts: bool,

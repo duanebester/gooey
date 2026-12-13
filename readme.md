@@ -55,7 +55,8 @@ zig fetch --save git+https://github.com/duanebester/gooey#v0.6.11
 ```
 
 Then import the modules in your `build.zig`. `gooey` is required; `gooey-components` and
-`gooey-charts` are optional siblings from the same dependency.
+`gooey-charts` are optional siblings from the same dependency. For the examples on this
+branch, use the same checkout for all modules, including `gooey-openui` for streamed replies.
 
 ```zig
 const std = @import("std");
@@ -117,8 +118,10 @@ WASM. The root file must declare `pub const main = App.main;`.
 
 ## Run the examples
 
-Every example in `src/examples/` is a complete app; read them next. Run one with
-`zig build <step>`.
+Start with [Counter to Fieldnotes](docs/migration.md) for a five-example path through forms,
+lists and jobs, or go straight to [migrating choices](docs/migration.md#choice-controls)
+and [OpenUI budgets](openui/README.md#stream-a-reply). Run a complete app from `src/examples/`
+with `zig build <step>`.
 
 | Step                   | Source                     | Shows                                      |
 | ---------------------- | -------------------------- | ------------------------------------------ |
@@ -144,6 +147,7 @@ Every example in `src/examples/` is a complete app; read them next. Run one with
 | `run-context-menu`     | `context_menu.zig`         | `on_context_menu`, `ContextMenu`, Shift+F10 |
 | `run-drag-drop`        | `drag_drop.zig`            | `draggable`, `.drag` layer, `startDrag`    |
 | `run-background`       | `background.zig`           | `effects.spawn`, streamed results, cancel  |
+| `run-chat`             | `chat.zig`                 | Fieldnotes: room drafts and a local replay |
 | `run-logo`             | `logo.zig`                 | Bouncing image, `.embedded` budget, boards |
 | `run-shaders`          | `shaders.zig`              | Custom fills (macOS/Metal only)            |
 
@@ -1022,8 +1026,9 @@ import-ban` fails if `components/` or `charts/` reference `gooey.internals`. Imp
 | `CodeEditor`    | Line numbers, status bar, Tab indent; needs `limits.text.editor`            |
 | `Lucide`        | SVG data for every Lucide icon, for `Painter.svg`                           |
 
-The app owns values, such as `selected`, `checked`, and bound text; a component owns its
-transient state, such as whether a `Select`'s menu or a `ContextMenu` is open and a
+The app owns `selected`, `checked` and the bound text field. The field can borrow the
+editor's bytes, so copy text you need after unmounting. A component owns transient state,
+such as whether a `Select`'s menu or a `ContextMenu` is open and a
 `Tooltip`'s hover timing. Whether a `Modal` shows is the app's decision, so the app owns
 `open`.
 
@@ -1043,7 +1048,8 @@ position in that fixed list or an enum tag in declaration order, optionally foll
 For distinct callbacks, entity targets or runtime lists, move the old labels and handlers into
 `.options = .{ .each = .{ .labels = labels, .handlers = handlers, .revision = revision } }`.
 Change `revision` whenever the mapping changes. A release cannot select a replacement row.
-Bind stable values for dynamic lists: a method must never index a changed list with an old position.
+Bind [stable values for dynamic lists](docs/migration.md#runtime-options): a method must never
+index a changed list with an old position.
 
 A `List` row has an `index: u32` field and declares either one height for every row
 (`pub const row_height`) or a height per row (`pub fn height(cx, index, width)` with
@@ -1396,8 +1402,12 @@ bridges in `src/platform/web/`.
 
 ## Testing and CI
 
+Use the [headless simulation pilot](docs/simulation.md) to test an app's input and focus
+without a native window. The Fieldnotes example checks both ways to dismiss its draft dialog.
+
 ```bash
 zig build test                  # unit tests, goldens, fail-fast checks, import ban
+zig build simulate-chat         # replay both Fieldnotes dismissal paths
 zig build test-valgrind         # Linux: tests under valgrind with valgrind.supp
 zig build typecheck-linux       # analyze the Linux backend from any host
 zig build typecheck-windows     # analyze the Windows backend from any host
