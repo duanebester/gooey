@@ -77,7 +77,7 @@ pub fn lower(action: *const Action) Events {
             if (chord.phase == .tap or chord.phase == .up) events.push(.key_up);
         },
         .cancel => |cancel| events.push(switch (cancel.kind) {
-            .pointer_cancelled, .focus_lost_with_pointer => .pointer_cancelled,
+            .pointer_cancelled, .touch_cancelled, .focus_lost_with_pointer => .pointer_cancelled,
             .focus_lost => .other,
         }),
         .text, .compose, .scroll, .resize, .image, .dialog => events.push(.other),

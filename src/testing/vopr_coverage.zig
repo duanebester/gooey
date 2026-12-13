@@ -37,9 +37,41 @@ const text_area_minimum = .{
     .capture_releases = 10,
 };
 
+const chat_minimum = .{
+    .restored = 10,
+    .blocked_returns = 10,
+    .kept = 10,
+    .discarded = 10,
+    .backdrops = 10,
+    .sent = 30,
+    .busy_refusals = 1,
+    .full_refusals = 1,
+    .partial_updates = 10,
+    .switched_streams = 5,
+    .away_completions = 5,
+    .anchored_updates = 5,
+    .anchored_completions = 1,
+    .idle = 30,
+    .loading_views = 1,
+    .partial_views = 1,
+    .completed_views = 1,
+    .other_station_views = 1,
+};
+
+const scroll_axes_minimum = .{
+    .touch_cancels = 10,
+    .recoveries = 10,
+    .horizontal = 10,
+    .vertical = 10,
+    .diagonal = 10,
+    .left_clamps = 10,
+    .right_clamps = 10,
+};
+
 // One comparison per named counter after each 12,000-step replay. No frame work or storage.
 pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !void {
     const minimum = comptime switch (workload) {
+        .scroll_axes => scroll_axes_minimum,
         .animation => .{
             .before = 100,
             .exact = 100,
@@ -48,6 +80,7 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
             .deferred = 100,
         },
         .todo => .{ .toggles = 1, .deletes = 1 },
+        .chat => chat_minimum,
         .drag_drop => .{ .drags_completed = 10, .drags_cancelled = 10, .clicks = 10 },
         .virtual_list => .{ .tops = 1, .bottoms = 1, .jumps = 1, .frames_covered = 10 },
         .splitter => .{ .drags_moved = 10, .cancels = 10, .presses_during_capture = 1 },
