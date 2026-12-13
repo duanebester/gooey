@@ -24,6 +24,8 @@ const openui_stream_model = @import("vopr_openui_stream_model.zig");
 const counters_model = @import("vopr_dynamic_counters_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
+pub const diagnostics = @import("vopr_failure.zig");
+const Failure = diagnostics.Failure;
 const trace_mod = @import("goldens/trace.zig");
 
 const assert = std.debug.assert;
@@ -184,7 +186,7 @@ pub fn runSeed(
 
     var prng = std.Random.DefaultPrng.init(seed);
     prng.random().bytes(bytes);
-    const result = try runPaired(WorkloadApp(workload), WorkloadModel(workload), gpa, io, bytes, .{
+    const result = try runPaired(workload, gpa, io, bytes, .{
         .seed = seed,
         .step_count = step_count_cli,
         .verbose = verbose,
@@ -256,56 +258,57 @@ pub const RunOptions = struct {
     verbose: bool,
 };
 
-/// Where a paired run is, for divergence reports.
-const PairedStep = struct {
-    seed: u64,
-    step_index: u32,
-};
-
 pub fn runPaired(
-    comptime App: type,
-    comptime Model: type,
+    comptime workload: Workload,
     gpa: std.mem.Allocator,
     io: std.Io,
     bytes: []const u8,
     options: RunOptions,
-) !Result(Model) {
+) !Result(WorkloadModel(workload)) {
     assert(options.step_count > 0);
-    const V = Vopr(App, Model);
+    const V = Vopr(WorkloadApp(workload), WorkloadModel(workload));
+    var context: diagnostics.Context = .{ .workload = workload, .seed = options.seed };
     var smith_first: Smith = .{ .in = bytes };
     var smith_second: Smith = .{ .in = bytes };
+
     const first = try gpa.create(V);
     defer gpa.destroy(first);
-    try first.initInPlace(gpa, io, &smith_first);
+
+    try first.init_with_context(gpa, io, &smith_first, .{ .context = &context });
     defer first.deinit();
 
     const second = try gpa.create(V);
     defer gpa.destroy(second);
-    try second.initInPlace(gpa, io, &smith_second);
+
+    try second.init_with_context(gpa, io, &smith_second, .{ .context = &context });
     defer second.deinit();
 
-    checkSame(V, first, second, .{ .seed = options.seed, .step_index = 0 });
-    var step_index: u32 = 0;
-    while (step_index < options.step_count) : (step_index += 1) {
+    if (paired_difference(V, first, second)) |failure| first.fail(&failure);
+    while (context.step < options.step_count) : (context.step += 1) {
+        const step_index = context.step;
         // Both actions exist before either app sees one, so a difference in generation
         // fails here even when both drawings would match after dispatch.
         const actions = [2]Action{ first.generate(&smith_first), second.generate(&smith_second) };
+        context.remember(&actions[0]);
         if (options.verbose) {
             if (step_index % swarm_epoch_step_count == 0) {
                 std.debug.print("swarm: {f}\n", .{first.swarm});
             }
             std.debug.print("step {d}: {f}\n", .{ step_index, actions[0] });
         }
-        try performPaired(V, .{ first, second }, &actions, .{
-            .seed = options.seed,
-            .step_index = step_index,
-        });
+        if (performPaired(V, .{ first, second }, &actions)) |failure| first.fail(&failure);
     }
     first.quiesce();
     second.quiesce();
-    checkSame(V, first, second, .{ .seed = options.seed, .step_index = step_index });
-    assert(smith_first.in.?.len == smith_second.in.?.len);
-    return .{ .summary = first.summary(step_index), .stats = first.model.stats() };
+    if (paired_difference(V, first, second)) |failure| first.fail(&failure);
+    if (smith_first.in.?.len != smith_second.in.?.len) {
+        first.fail(&Failure.init(
+            &.{ .check = .paired, .subject = "bytes_remaining" },
+            smith_first.in.?.len,
+            smith_second.in.?.len,
+        ));
+    }
+    return .{ .summary = first.summary(context.step), .stats = first.model.stats() };
 }
 
 /// Dispatches one generated action to each instance only when the two are equal by value,
@@ -314,26 +317,18 @@ fn performPaired(
     comptime V: type,
     instances: [2]*V,
     actions: *const [2]Action,
-    at: PairedStep,
-) error{ActionsDiverged}!void {
+) ?Failure {
     assert(instances[0] != instances[1]);
     assert(instances[0].action_count == instances[1].action_count);
-    if (actionDifference(&actions[0], &actions[1])) |path| {
-        std.debug.print("vopr: seed {d} step {d}: generated actions differ at {s}: " ++
-            "{f} vs {f}\n", .{ at.seed, at.step_index, path, actions[0], actions[1] });
-        return error.ActionsDiverged;
-    }
+    if (actionDifference(&actions[0], &actions[1])) |failure| return failure;
     instances[0].perform(actions[0]);
     instances[1].perform(actions[1]);
-    checkSame(V, instances[0], instances[1], at);
+    return paired_difference(V, instances[0], instances[1]);
 }
 
-/// The path of the first field where two actions differ, such as `action.pointer.x`, or
-/// null when they are equal by value.
-fn actionDifference(first: *const Action, second: *const Action) ?[]const u8 {
-    const path = valueDifference(Action, first, second, "action");
-    if (path) |difference| assert(std.mem.startsWith(u8, difference, "action"));
-    return path;
+/// Report the exact differing leaf, even when verbose action formatting rounds it away.
+fn actionDifference(first: *const Action, second: *const Action) ?Failure {
+    return valueDifference(Action, first, second, "action");
 }
 
 /// Compares two values field by field. Slices compare by contents because each instance
@@ -347,24 +342,30 @@ fn valueDifference(
     first: *const T,
     second: *const T,
     comptime path: []const u8,
-) ?[]const u8 {
+) ?Failure {
+    const id: diagnostics.Identity = .{ .check = .paired, .subject = path };
     switch (@typeInfo(T)) {
         .void => return null,
-        .bool, .int, .@"enum" => return if (first.* == second.*) null else path,
+        .bool, .int, .@"enum" => {
+            if (first.* == second.*) return null;
+            return .init(&id, first.*, second.*);
+        },
         .float => {
             const Bits = @Int(.unsigned, @bitSizeOf(T));
             const first_bits: Bits = @bitCast(first.*);
             const second_bits: Bits = @bitCast(second.*);
-            return if (first_bits == second_bits) null else path;
+            if (first_bits == second_bits) return null;
+            return .init(&id, first.*, second.*);
         },
         .pointer => |pointer| {
             comptime assert(pointer.size == .slice);
             comptime assert(pointer.child == u8);
-            return if (std.mem.eql(u8, first.*, second.*)) null else path;
+            return byte_difference(&id, first.*, second.*);
         },
         .optional => {
-            const first_value = first.* orelse return if (second.* == null) null else path;
-            const second_value = second.* orelse return path;
+            if ((first.* == null) != (second.* == null)) return .init(&id, first.*, second.*);
+            const first_value = first.* orelse return null;
+            const second_value = second.*.?;
             return valueDifference(@TypeOf(first_value), &first_value, &second_value, path);
         },
         .@"struct" => |info| {
@@ -381,7 +382,9 @@ fn valueDifference(
             return null;
         },
         .@"union" => {
-            if (std.meta.activeTag(first.*) != std.meta.activeTag(second.*)) return path;
+            const left = std.meta.activeTag(first.*);
+            const right = std.meta.activeTag(second.*);
+            if (left != right) return .init(&id, left, right);
             switch (first.*) {
                 inline else => |*payload, tag| {
                     const name = @tagName(tag);
@@ -395,19 +398,26 @@ fn valueDifference(
     }
 }
 
-fn checkSame(comptime V: type, first: *V, second: *V, at: PairedStep) void {
+fn byte_difference(id: *const diagnostics.Identity, a: []const u8, b: []const u8) ?Failure {
+    const index = std.mem.findDiff(u8, a, b) orelse return null;
+    assert(index <= a.len);
+    assert(index <= b.len);
+    var failure: Failure = .init(id, a[index..], b[index..]);
+    failure.index = @intCast(index);
+    return failure;
+}
+
+fn paired_difference(comptime V: type, first: *V, second: *V) ?Failure {
     assert(first != second);
-    const a = first.summary(at.step_index);
-    const b = second.summary(at.step_index);
-    if (a.frame_number != b.frame_number or a.draw_count != b.draw_count or
-        a.dump_hash != b.dump_hash)
-    {
-        std.debug.panic("vopr: seed {d}: instances diverged at step {d}: frame {d} vs {d}, " ++
-            "{d} vs {d} draws, dump hash {x} vs {x}", .{
-            at.seed,      at.step_index, a.frame_number, b.frame_number,
-            a.draw_count, b.draw_count,  a.dump_hash,    b.dump_hash,
-        });
+    assert(first.action_count == second.action_count);
+    const a = first.summary(first.action_count);
+    const b = second.summary(second.action_count);
+    inline for (.{ "frame_number", "draw_count", "dump_hash" }) |name| {
+        if (@field(a, name) != @field(b, name)) {
+            return .init(&.{ .check = .paired, .subject = name }, @field(a, name), @field(b, name));
+        }
     }
+    return null;
 }
 
 pub const Action = union(enum) {
@@ -675,6 +685,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
     return struct {
         driver: Driver,
         model: Model,
+        context: ?*const diagnostics.Context,
         frame_number_rendered: u64,
         quiescence_round_count: u32,
         dump_hasher: std.hash.Wyhash,
@@ -812,6 +823,17 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             io: std.Io,
             smith: *Smith,
         ) !void {
+            try self.init_with_context(gpa, io, smith, .{ .context = null });
+        }
+
+        noinline fn init_with_context(
+            self: *Self,
+            gpa: std.mem.Allocator,
+            io: std.Io,
+            smith: *Smith,
+            options: struct { context: ?*const diagnostics.Context },
+        ) !void {
+            self.context = options.context;
             internals.window.wheel_delta_inverted = false;
             const trace = trace_mod.Trace{
                 .name = "vopr",
@@ -860,6 +882,43 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         pub fn deinit(self: *Self) void {
             assert(!self.window().frame_in_flight.load(.acquire));
             self.driver.deinit();
+        }
+
+        fn failure_state(self: *Self) diagnostics.State {
+            const win = self.window();
+            assert(win.phase == .idle);
+            const frame = win.rendered();
+            assert(frame.modal_hit_start <= frame.hit_count);
+            return .{
+                .now_ns = self.driver.now_ns,
+                .frame = frame.frame_number,
+                .draws = self.driver.renderer.draw_count,
+                .focus = @backingInt(win.focus),
+                .focus_visible = win.focus_visible,
+                .modal_hit_start = frame.modal_hit_start,
+                .queued = win.queue.count,
+                .flip_pending = win.awaiting_flip,
+            };
+        }
+
+        noinline fn fail(self: *Self, failure: *const Failure) noreturn {
+            // Single-instance tests and Smith fuzz inputs have no replay seed.
+            const context = self.context orelse std.debug.panic(
+                "vopr: {any} at action {d}: expected {s}, actual {s}",
+                .{
+                    failure.id,
+                    self.action_count,
+                    failure.expected.slice(),
+                    failure.actual.slice(),
+                },
+            );
+            var buffer: [diagnostics.report_bytes_max]u8 = undefined;
+            const report = diagnostics.format(&buffer, context, &self.failure_state(), failure);
+            if (@import("builtin").is_test) std.debug.panic("{s}", .{report});
+            // The CLI owns one seed per process. Unwinding while a frame is in flight
+            // can trip teardown assertions and bury the original failure in soak logs.
+            std.debug.print("{s}", .{report});
+            std.process.exit(1);
         }
 
         pub fn step(self: *Self, smith: *Smith) void {
@@ -1253,8 +1312,11 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             assert(win.phase == .idle);
             assert(win.render_phase == .idle);
             if (self.model.pendingRoom() != self.pending_room_idle) {
-                std.debug.panic("vopr: the model holds work after quiescence: pending room " ++
-                    "{d}, {d} when idle", .{ self.model.pendingRoom(), self.pending_room_idle });
+                self.fail(&Failure.init(
+                    &.{ .check = .pending_room },
+                    self.pending_room_idle,
+                    self.model.pendingRoom(),
+                ));
             }
         }
 
@@ -1271,14 +1333,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             }
             assert(round <= quiescence_round_max);
             if (busyReason(win, self.driver.now_ns)) |reason| {
-                std.debug.panic("vopr: no quiescence after {d} rounds: {s} (frame {d}, " ++
-                    "{d} draws, {d} events queued)", .{
-                    quiescence_round_max,
-                    reason,
-                    self.frame_number_rendered,
-                    self.driver.renderer.draw_count,
-                    win.queue.count,
-                });
+                self.fail(&Failure.init(&.{ .check = .quiescence }, .idle, reason));
             }
             assert(!win.frame_in_flight.load(.acquire));
             return round;
@@ -1294,24 +1349,21 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             const before = self.driver.renderer.frameDump();
             assert(before.len <= self.rebuild_dump.len);
             @memcpy(self.rebuild_dump[0..before.len], before);
-            const frame_number = win.rendered().frame_number;
             self.rebuild_baseline.capture(win);
             win.render_requested = true;
             self.tickMain();
             assert(win.frame_in_flight.load(.acquire));
             self.present();
             // `rendered()` still holds the old frame and `built()` the rebuilt one.
-            invariants.checkStableRebuild(win, &self.rebuild_baseline);
+            if (invariants.stableRebuildDifference(win, &self.rebuild_baseline)) |diff| {
+                self.fail(&Failure.rebuild(&diff));
+            }
             self.check();
             const after = self.driver.renderer.frameDump();
             const expected = self.rebuild_dump[0..before.len];
+            const id: diagnostics.Identity = .{ .check = .rebuild, .subject = "dump" };
             if (!std.mem.eql(u8, expected, after)) {
-                invariants.reportDumpDifference(expected, after);
-                std.debug.panic("vopr: a rebuild of frame {d} with no input and no clock " ++
-                    "advance drew a different dump (action {d})", .{
-                    frame_number,
-                    self.action_count,
-                });
+                self.fail(&byte_difference(&id, expected, after).?);
             }
             self.stable_rebuild_count += 1;
         }
@@ -1428,8 +1480,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 return;
             }
             if (win.queue.count == 0) return;
-            std.debug.panic("vopr: {d} events left queued after a tickMain whose file " ++
-                "dialog returned no outcome from open", .{win.queue.count});
+            self.fail(&Failure.init(&.{ .check = .events_after_tick }, 0, win.queue.count));
         }
 
         fn present(self: *Self) void {
@@ -1449,10 +1500,11 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             assert(win.phase == .idle);
             const frame_number = win.rendered().frame_number;
             if (frame_number < self.frame_number_rendered) {
-                std.debug.panic("vopr: rendered frame number went from {d} to {d}", .{
+                self.fail(&Failure.init(
+                    &.{ .check = .frame_regression },
                     self.frame_number_rendered,
                     frame_number,
-                });
+                ));
             }
             self.frame_number_rendered = frame_number;
             if (frame_number != self.frame_number_checked) {
@@ -1465,9 +1517,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 assert(win.awaiting_flip);
             } else {
                 if (win.render_phase != .idle) {
-                    std.debug.panic("vopr: render phase {t} with no frame in flight", .{
-                        win.render_phase,
-                    });
+                    self.fail(&Failure.init(&.{ .check = .render_phase }, .idle, win.render_phase));
                 }
             }
         }
@@ -2163,8 +2213,7 @@ fn runPairedSeed(comptime workload: Workload, prng_seed: u64) !Result(WorkloadMo
     prng.random().bytes(bytes);
     const options: RunOptions = .{ .seed = prng_seed, .step_count = step_count, .verbose = false };
     const result = try runPaired(
-        WorkloadApp(workload),
-        WorkloadModel(workload),
+        workload,
         std.testing.allocator,
         std.testing.io,
         bytes,
@@ -2240,12 +2289,18 @@ test "paired actions compare by value and name the first difference" {
     try std.testing.expect(&first_text != &second_text);
     const text: Action = .{ .text = &first_text };
     try std.testing.expectEqual(null, actionDifference(&text, &.{ .text = &second_text }));
-    try std.testing.expectEqualStrings("action.text", actionDifference(&text, &.{
-        .text = &changed_text,
-    }).?);
+    const changed = actionDifference(&text, &.{ .text = &changed_text }).?;
+    try std.testing.expectEqualStrings("action.text", changed.id.subject);
+    try std.testing.expectEqual(1, changed.index.?);
+    try std.testing.expectEqualStrings("\"b\"", changed.expected.slice());
+    try std.testing.expectEqualStrings("\"c\"", changed.actual.slice());
+    const shortened = actionDifference(&text, &.{ .text = "" }).?;
+    try std.testing.expect(shortened.id.eql(&changed.id));
+    try std.testing.expectEqual(0, shortened.index.?);
+    try std.testing.expectEqualStrings("\"\"", shortened.actual.slice());
     try std.testing.expectEqualStrings("action", actionDifference(&text, &.{
         .compose = &second_text,
-    }).?);
+    }).?.id.subject);
 
     const pointer: Action.Pointer = .{
         .kind = .move,
@@ -2260,12 +2315,12 @@ test "paired actions compare by value and name the first difference" {
     try std.testing.expectEqualStrings("action.pointer.x", actionDifference(
         &.{ .pointer = pointer },
         &.{ .pointer = moved },
-    ).?);
+    ).?.id.subject);
 
     const cancel: Action = .{ .cancel = .{ .kind = .focus_lost, .key_held = null } };
     try std.testing.expectEqualStrings("action.cancel.key_held", actionDifference(&cancel, &.{
         .cancel = .{ .kind = .focus_lost, .key_held = .a },
-    }).?);
+    }).?.id.subject);
 
     var first_paths = "/a\x00/b".*;
     var second_paths = "/a\x00/b".*;
@@ -2287,7 +2342,7 @@ test "paired actions compare by value and name the first difference" {
     try std.testing.expectEqualStrings("action.dialog.paths", actionDifference(
         &.{ .dialog = answer },
         &.{ .dialog = same_answer },
-    ).?);
+    ).?.id.subject);
 }
 
 const PairedTodo = Vopr(todo.App, TodoModel);
@@ -2336,17 +2391,13 @@ fn emptyMove(x: f32) Action {
 // Goal: a paired run fails on differing actions before either app receives one, even when
 // both drawings would match. Method: on a twin pair, show that two pointer moves over empty
 // space draw identical frames, so the frame check alone passes. Then give the same pair to
-// `performPaired` on fresh instances and require an error with each app's queue, model,
+// `performPaired` on fresh instances and require a failure with each app's queue, model,
 // clock and drawing unchanged. Equal text from separate buffers is the control: it must
 // reach both apps and draw the same frames.
 test "a paired mismatch with identical paint fails before dispatch" {
     const gpa = std.testing.allocator;
     const width: f32 = @floatFromInt(todo.App.width);
     const mismatch = [2]Action{ emptyMove(width - 4), emptyMove(width - 8) };
-    try std.testing.expectEqualStrings("action.pointer.x", actionDifference(
-        &mismatch[0],
-        &mismatch[1],
-    ).?);
 
     const twin_first = try createPairedTodo(gpa);
     defer destroyPairedTodo(gpa, twin_first);
@@ -2364,26 +2415,73 @@ test "a paired mismatch with identical paint fails before dispatch" {
     defer destroyPairedTodo(gpa, second);
     const first_before: PairedSnapshot = .of(first);
     const second_before: PairedSnapshot = .of(second);
-    const at: PairedStep = .{ .seed = 0, .step_index = 0 };
-    try std.testing.expectError(error.ActionsDiverged, performPaired(
-        PairedTodo,
-        .{ first, second },
-        &mismatch,
-        at,
-    ));
+    const failure = performPaired(PairedTodo, .{ first, second }, &mismatch).?;
+    try std.testing.expect(failure.id.eql(&.{ .check = .paired, .subject = "action.pointer.x" }));
     try std.testing.expectEqual(first_before, PairedSnapshot.of(first));
     try std.testing.expectEqual(second_before, PairedSnapshot.of(second));
 
     var first_text = "ab".*;
     var second_text = "ab".*;
     const control = [2]Action{ .{ .text = &first_text }, .{ .text = &second_text } };
-    try performPaired(PairedTodo, .{ first, second }, &control, at);
+    try std.testing.expectEqual(null, performPaired(PairedTodo, .{ first, second }, &control));
     try std.testing.expectEqual(first_before.summary.events_queued + 1, first.summary(0)
         .events_queued);
     try std.testing.expectEqual(PairedSnapshot.of(first), PairedSnapshot.of(second));
     first.quiesce();
     second.quiesce();
     try std.testing.expectEqual(first.summary(1), second.summary(1));
+}
+
+// Perturb one observable at a time. The same check must keep its identity when the
+// payload changes, while two failures of the same pair must remain distinguishable.
+test "paired drawing failures identify the check independently of the evidence" {
+    const gpa = std.testing.allocator;
+
+    const first = try createPairedTodo(gpa);
+    defer destroyPairedTodo(gpa, first);
+
+    const second = try createPairedTodo(gpa);
+    defer destroyPairedTodo(gpa, second);
+
+    try std.testing.expectEqual(null, paired_difference(PairedTodo, first, second));
+    second.dump_hasher.update("different paint");
+    const paint = paired_difference(PairedTodo, first, second).?;
+    try std.testing.expect(paint.id.eql(&.{ .check = .paired, .subject = "dump_hash" }));
+    second.dump_hasher.update("more paint");
+    const changed = paired_difference(PairedTodo, first, second).?;
+    try std.testing.expect(paint.id.eql(&changed.id));
+    try std.testing.expect(!std.mem.eql(u8, paint.actual.slice(), changed.actual.slice()));
+    second.dump_hasher = first.dump_hasher;
+    second.driver.renderer.draw_count += 1;
+    const draws = paired_difference(PairedTodo, first, second).?;
+    try std.testing.expect(draws.id.eql(&.{ .check = .paired, .subject = "draw_count" }));
+    try std.testing.expect(!paint.id.eql(&draws.id));
+}
+
+// Hold the presented pixels fixed and corrupt only the live focus after the rebuild.
+test "semantic rebuild failures distinguish focus target from focus visibility" {
+    const gpa = std.testing.allocator;
+
+    const instance = try createPairedTodo(gpa);
+    defer destroyPairedTodo(gpa, instance);
+
+    const win = instance.window();
+    const baseline = &instance.rebuild_baseline;
+    baseline.capture(win);
+    win.render_requested = true;
+    instance.tickMain();
+    instance.present();
+    try std.testing.expectEqual(null, invariants.stableRebuildDifference(win, baseline));
+    win.focus_visible = !baseline.focus_visible;
+    const visibility = Failure.rebuild(&invariants.stableRebuildDifference(win, baseline).?);
+    try std.testing.expect(visibility.id.eql(&.{ .check = .rebuild, .subject = "focus_visible" }));
+    win.focus_visible = baseline.focus_visible;
+    win.focus = @fromBackingInt(@intCast(@backingInt(baseline.focus) ^ 1));
+    const focus = Failure.rebuild(&invariants.stableRebuildDifference(win, baseline).?);
+    try std.testing.expect(focus.id.eql(&.{ .check = .rebuild, .subject = "focus" }));
+    try std.testing.expect(!visibility.id.eql(&focus.id));
+    win.focus = baseline.focus;
+    try std.testing.expectEqual(null, invariants.stableRebuildDifference(win, baseline));
 }
 
 fn clickTarget(frame: *const records.Frame, rank: u32) Point {

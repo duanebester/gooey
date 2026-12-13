@@ -409,11 +409,15 @@ pub const Difference = struct {
         bytes: [difference_value_bytes_max]u8,
         len: u32,
 
-        fn of(value: anytype) Value {
+        pub fn of(value: anytype) Value {
             var result: Value = .{ .bytes = undefined, .len = 0 };
             var writer: std.Io.Writer = .fixed(&result.bytes);
             // A full buffer cuts the value short; the subject and field still locate it.
-            writer.print("{any}", .{value}) catch assert(writer.end == result.bytes.len);
+            const format = if (@TypeOf(value) == []const u8) "{q}" else "{any}";
+            writer.print(format, .{value}) catch {
+                assert(writer.end == result.bytes.len);
+                @memcpy(result.bytes[result.bytes.len - 3 ..], "...");
+            };
             assert(writer.end <= result.bytes.len);
             result.len = @intCast(writer.end);
             return result;
@@ -426,36 +430,8 @@ pub const Difference = struct {
     };
 };
 
-/// Checks a stable rebuild: call after the rebuild is presented and before the next tick
-/// flips it, while `rendered()` still holds the frame `baseline` was taken on and
-/// `built()` holds the rebuild.
-pub fn checkStableRebuild(window: *Window, baseline: *const RebuildBaseline) void {
-    const difference = stableRebuildDifference(window, baseline) orelse return;
-    if (difference.index == index_none) {
-        std.debug.panic("vopr: rebuild {d} -> {d} changed {t}{s}{s}: {s} -> {s}", .{
-            difference.frame_number_before,
-            difference.frame_number_after,
-            difference.subject,
-            if (difference.field.len > 0) "." else "",
-            difference.field,
-            difference.before.slice(),
-            difference.after.slice(),
-        });
-    }
-    std.debug.panic("vopr: a rebuild of frame {d} as frame {d} with no input and no clock " ++
-        "advance changed {t}{s}{s} at index {d} (element {x}):\n  before: {s}\n  after:  {s}", .{
-        difference.frame_number_before,
-        difference.frame_number_after,
-        difference.subject,
-        if (difference.field.len > 0) "." else "",
-        difference.field,
-        difference.index,
-        @backingInt(difference.id),
-        difference.before.slice(),
-        difference.after.slice(),
-    });
-}
-
+/// Call after presentation but before the flip, while `rendered()` still holds the
+/// baseline frame and `built()` holds the rebuild.
 /// Returns the first difference, comparing window state before frame content so that a
 /// wrong focus target is reported as focus rather than as the accessibility state it
 /// also changes. Announcements are transient and differ by design; handler payloads hold
@@ -636,30 +612,6 @@ fn a11yDifference(context: Context) ?Difference {
         if (context.fields(.a11y, location, a, b)) |diff| return diff;
     }
     return null;
-}
-
-pub fn reportDumpDifference(expected: []const u8, actual: []const u8) void {
-    var line_start: usize = 0;
-    var line_number: u32 = 1;
-    const shorter = @min(expected.len, actual.len);
-    var index: usize = 0;
-    while (index < shorter and expected[index] == actual[index]) : (index += 1) {
-        if (expected[index] == '\n') {
-            line_start = index + 1;
-            line_number += 1;
-        }
-    }
-    std.debug.print("vopr: dumps differ at line {d}:\n  rendered: {s}\n  rebuilt:  {s}\n", .{
-        line_number,
-        lineAt(expected, line_start),
-        lineAt(actual, line_start),
-    });
-}
-
-fn lineAt(bytes: []const u8, start: usize) []const u8 {
-    if (start >= bytes.len) return "(end)";
-    const end = std.mem.indexOfScalarPos(u8, bytes, start, '\n') orelse bytes.len;
-    return bytes[start..end];
 }
 
 fn within(inner: records.Rect, outer: records.Rect) bool {
@@ -898,7 +850,7 @@ test "a stable rebuild compares interaction values independently of frame storag
     name.* = frame.copyText("-");
     try testing.expect(name.offset != offset);
     frame.announcements.push("Changed", .polite, frame.frame_number);
-    checkStableRebuild(window, baseline);
+    try testing.expect(stableRebuildDifference(window, baseline) == null);
 
     frame.text_bytes[name.offset] = '+';
     const label = stableRebuildDifference(window, baseline).?;
@@ -922,5 +874,5 @@ test "a stable rebuild compares interaction values independently of frame storag
     try testing.expectEqual(driver.plus, vopr_frame.nextTabStop(frame, driver.minus, false));
     try testing.expectEqual(driver.plus, vopr_frame.nextTabStop(frame, driver.minus, true));
     frame.modal_hit_start = 0;
-    checkStableRebuild(window, baseline);
+    try testing.expect(stableRebuildDifference(window, baseline) == null);
 }
