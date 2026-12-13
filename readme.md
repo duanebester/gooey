@@ -1397,7 +1397,9 @@ Download it into a fresh directory with `gh run download RUN_ID -p 'vopr-soak-*'
 `progress.log` and `results.txt` append across local runs. Find the failing `== revision=`
 line in `results.txt`, check out that revision and run the following `replay:` command without
 the label. A `-dirty` revision also needs the original local edits. Each record includes the
-seed's transition stats when available and, on failure, up to 16 KiB of child stderr.
+seed's transition stats when available and, on failure, the last 16 KiB of child stderr.
+The soak also retains the 4 KiB `vopr-failure-v1` report if it precedes that tail. Group
+failures by workload and report `id`, not by seed, step or time.
 
 On Linux without `glslc`, add `-Dskip-shader-compile=true`. CI (`.github/workflows/ci.yml`)
 runs tests on Linux and macOS, builds every optimize mode on both, builds the WASM targets,

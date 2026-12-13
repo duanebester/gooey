@@ -11,6 +11,7 @@ const seed_timeout_seconds: i64 = 300;
 const progress_interval_seconds: u32 = 60;
 const stderr_bytes_max: usize = 4 * 1024 * 1024;
 const stderr_tail_bytes_max: usize = 16 * 1024;
+const failure_report_bytes_max: usize = 4 * 1024;
 /// Failing seeds the final report repeats on stderr; `results.txt` keeps every one.
 const failed_seed_report_max: u32 = 64;
 
@@ -310,10 +311,13 @@ const Soak = struct {
         self.record(replay, term, result.stderr);
     }
 
-    // Append one header and at most 16 KiB of child diagnostics under the same lock.
+    // Scan at most 4 MiB on failure before locking. Keep the report even when a long
+    // backtrace pushes its start outside the 16 KiB tail, without copying either slice.
     // The final stats line is the model's coverage; a crash may never produce one.
     fn record(self: *Soak, replay: Replay, failure: ?[]const u8, stderr: []const u8) void {
-        const tail = stderr[stderr.len - @min(stderr.len, stderr_tail_bytes_max) ..];
+        const tail_start = stderr.len -| stderr_tail_bytes_max;
+        const tail = stderr[tail_start..];
+        const prefix = if (failure != null) report_before_tail(stderr, tail_start) else "";
         const stats = final_stats(replay, tail);
         var header_buffer: [512]u8 = undefined;
         const header_format = "\n== revision={s} mode=safe workload={t} seed={d} result={s}\n" ++
@@ -343,7 +347,15 @@ const Soak = struct {
         const coverage = if (stats.len == 0) "unavailable" else stats;
         appendTo(self.io, self.results, &self.results_len, coverage);
         appendTo(self.io, self.results, &self.results_len, "\n");
-        if (failure != null) appendTo(self.io, self.results, &self.results_len, tail);
+        if (failure != null) {
+            if (prefix.len > 0) {
+                appendTo(self.io, self.results, &self.results_len, prefix);
+                if (prefix.ptr + prefix.len != tail.ptr) {
+                    appendTo(self.io, self.results, &self.results_len, "\n[stderr omitted]\n");
+                }
+            }
+            appendTo(self.io, self.results, &self.results_len, tail);
+        }
         self.observations.getPtr(replay.app).record(replay, failure != null, stats);
     }
 
@@ -449,6 +461,16 @@ const Soak = struct {
     }
 };
 
+fn report_before_tail(stderr: []const u8, tail_start: usize) []const u8 {
+    assert(stderr.len <= stderr_bytes_max);
+    assert(tail_start <= stderr.len);
+    if (tail_start == 0) return "";
+    // Search across the boundary: the marker itself may straddle the tail.
+    const start = std.mem.indexOf(u8, stderr, "vopr-failure-v1 id=") orelse return "";
+    if (start >= tail_start) return "";
+    return stderr[start..][0..@min(tail_start - start, failure_report_bytes_max)];
+}
+
 fn open_report(
     io: Io,
     dir_path: []const u8,
@@ -480,4 +502,16 @@ test "a crash counts as completed without replacing the last complete stats samp
     try std.testing.expectEqual(1, row.with_stats);
     try std.testing.expectEqual(first.seed, row.sample_seed);
     try std.testing.expectEqualStrings("0 toggles", row.sample[0..row.sample_len]);
+}
+
+test "failure report and stderr tail overlap without duplicating the report" {
+    const marker = "vopr-failure-v1 id=check.subject.field workload=todo seed=1 step=0 now_ns=0\n";
+    const padding: [4096 - marker.len]u8 = @splat('x');
+    const report = &(marker.* ++ padding);
+    const stderr = &("log\n".* ++ report.* ++ "trace".*);
+    try std.testing.expectEqualStrings("", report_before_tail(stderr, 4));
+    try std.testing.expectEqualStrings("v", report_before_tail(stderr, 5));
+    try std.testing.expectEqualStrings(report, report_before_tail(stderr, 4 + 4096));
+    try std.testing.expectEqualStrings(report, report_before_tail(stderr, 4 + 4096 + 1));
+    try std.testing.expectEqualStrings("", report_before_tail("panic", 2));
 }
