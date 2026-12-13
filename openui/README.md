@@ -11,7 +11,10 @@ for evaluation and rendering: Stack, Card, Text, Tag, Metric and Button.
 
 ## Stream a reply
 
-Replace `ResourceLimits.openui` and `openui.Reply(limits.openui.?)` with one budget:
+Import `gooey-openui` from the same dependency as `gooey`. Remove the `openui` field from
+your core limits and replace `openui.Reply(limits.openui.?)` with one budget. If you already
+customize the core profile, pass it in place of `.standard` as
+[Fieldnotes](../src/examples/chat.zig) does for its draft size.
 
 ```zig
 const openui = @import("gooey-openui");
@@ -44,13 +47,32 @@ The budget charges 1,032 elements and accessibility nodes (including eight surro
 boxes), 56 levels, 512 keys and handlers, and 6,144 text bytes and glyphs. Core also counts
 text-field handlers. The walk stack lives in the reply, not on the call stack.
 
-Budget each simultaneously visible reply once. For example, use
-`openui.Budget(first.limits, .chat)` for a second sibling and pass the final limits to
-`gooey.App`. Two chat replies exceed `.standard`. Counts add, while siblings share depth.
-For other known frame costs use `gooey.ResourceLimits.standard.with_demand(.{ .glyphs = 2048 })`
-as the first argument. This leaves exactly 6,144 glyphs for one reply. These checks cover
-declared work only. They neither scan app state nor grow pools. Customize `openui.Limits.chat`
-or choose a different core profile if the combined demand does not fit.
+Charge every reply that can render in the same frame. Counts add and sibling depth takes
+the maximum. Two full `.chat` replies need 12,288 glyphs and 2,064 accessibility nodes,
+more than `.standard` provides. For two smaller panels, replace the single budget above:
+
+```zig
+const gooey = @import("gooey");
+const openui = @import("gooey-openui");
+const host = gooey.ResourceLimits.standard.with_demand(.{ .glyphs = 2048 });
+const panel = blk: {
+    var limits = openui.Limits.chat;
+    limits.render.element_count_frame_max = 512;
+    limits.render.text_bytes_frame_max = 3072;
+    limits.render.text_bytes_max = 2048;
+    break :blk limits;
+};
+const Left = openui.Budget(host, panel);
+const Right = openui.Budget(Left.limits, panel);
+```
+
+Pass `.limits = Right.limits` to `gooey.App`. Initialize `Left.Reply` and `Right.Reply`
+separately in place and render under distinct keyed parents so button ordinals stay local.
+The host and both panels now declare exactly 8,192 glyphs. Raising the host to 2,049 fails
+at compile time. The checks cover declared work only. They neither scan state nor grow pools.
+Mutually exclusive views can share one frame allowance, but each retained reply still needs
+its own storage. See
+[Size and replay the frame](../docs/migration.md#size-the-busiest-frame-and-replay-it).
 
 `feed` rejects a whole chunk with `error.TextTooLarge` if it won't fit. `status()` reports
 build errors, evaluation stops (`limit`), and local failures (`degraded`). Check `stats.bound`
