@@ -1412,6 +1412,8 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "fail_fast_check.CoreApp.Stranger; the root state is fail_fast_check.CoreState" },
     .{ .mode = "core-dialog-paths", .stderr = "file dialog selected 17 paths: " ++
         "capacity 16. Raise ResourceLimits.events.dialog_path_count_max." },
+    .{ .mode = "core-entity-full", .stderr = "effects.create: entity pool " ++
+        "'fail_fast_check.Counter' exhausted: capacity 3, requested 1" },
     .{ .mode = "core-job-posts", .stderr = "job fail_fast_check.Overpost posted more than " ++
         "its posts_max 1 in one run; without threads a post cannot wait for a drain. " ++
         "Raise fail_fast_check.Overpost.posts_max (at most " ++

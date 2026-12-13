@@ -8,7 +8,7 @@ pub fn seed(workload: Workload) u64 {
         .nested_overlay => 6,
         .text_area => 26,
         .dynamic_counters => 12,
-        .retained_counters => 5,
+        .retained_counters => 7,
         else => 1,
     };
 }
@@ -112,6 +112,11 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
             .presses_stale = 1,
         },
         .retained_counters => .{
+            .pool_fills = 10,
+            .pool_refusals = 10,
+            .pending_refusals = 1,
+            .reclaims = 10,
+            .pool_refills = 10,
             .adds_reused = 10,
             .presses_stale_reused = 1,
             .taps = 10,
