@@ -18,4 +18,5 @@ pub const Workload = enum {
     dynamic_counters,
     retained_counters,
     animation,
+    scroll_axes,
 };
