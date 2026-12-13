@@ -53,8 +53,8 @@ pub const gradient_end = Color.rgba(0.85, 0.25, 0.75, 1);
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(32),
         .gap = 24,
         .background = .bg,
@@ -109,7 +109,7 @@ const ShimmerStrip = struct {
 
 const Swatches = struct {
     pub fn render(_: Swatches, cx: *Cx) void {
-        cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 12 } }, .{
+        cx.render(ui.row(.{ .gap = 12 }, .{
             Swatch{ .index = 0 }, Swatch{ .index = 1 }, Swatch{ .index = 2 },
             Swatch{ .index = 3 }, Swatch{ .index = 4 }, Swatch{ .index = 5 },
         }));
@@ -153,7 +153,7 @@ const Comparison = struct {
     pub fn render(_: Comparison, cx: *Cx) void {
         const label: ui.Text = .{ .size = 13, .color = .{ .rgba = Color.white } };
         cx.render(ui.box(.{ .style = .{ .direction = .column, .gap = 8 } }, .{
-            ui.box(.{ .style = .{ .direction = .row, .gap = 16 } }, .{
+            ui.row(.{ .gap = 16 }, .{
                 ui.box(.{ .style = .{ .width = .{ .fixed = compare_bar_width } } }, .{
                     ui.text("sRGB (default)", label),
                 }),
@@ -170,7 +170,7 @@ const ComparisonRow = struct {
 
     pub fn render(self: ComparisonRow, cx: *Cx) void {
         assert(self.pair < compare_pairs.len);
-        cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 16 } }, .{
+        cx.render(ui.row(.{ .gap = 16 }, .{
             ComparisonBar{ .pair = self.pair, .interpolation = .srgb },
             ComparisonBar{ .pair = self.pair, .interpolation = .oklab },
         }));
@@ -227,7 +227,7 @@ const FadeRow = struct {
     interpolation: gooey.shaders.GradientInterpolation,
 
     pub fn render(self: FadeRow, cx: *Cx) void {
-        cx.render(ui.box(.{ .style = .{ .direction = .row, .gap = 12 } }, .{
+        cx.render(ui.row(.{ .gap = 12 }, .{
             FadeBar{ .pair = 0, .interpolation = self.interpolation },
             FadeBar{ .pair = 1, .interpolation = self.interpolation },
             FadeBar{ .pair = 2, .interpolation = self.interpolation },

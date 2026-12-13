@@ -27,16 +27,15 @@ const ink_token: ui.ColorToken = .{ .rgba = ink };
 const muted: Color = .hex(0x64748B);
 
 pub fn render(cx: *Cx) void {
-    cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
-        .direction = .row,
+    cx.render(ui.row(.{
+        .width = .fill,
+        .height = .fill,
         .background = .{ .rgba = page },
         .padding = .all(16),
         .gap = 12,
-    } }, .{
+    }, .{
         Sidebar{},
-        ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .gap = 12 } }, .{
+        ui.box(.{ .style = .{ .width = .fill, .gap = 12 } }, .{
             FileTable{},
             Cards{},
         }),
@@ -44,7 +43,7 @@ pub fn render(cx: *Cx) void {
 }
 
 const panel: ui.Style = .{
-    .width = .{ .grow = 1 },
+    .width = .fill,
     .padding = .all(14),
     .gap = 10,
     .background = .{ .rgba = card },
@@ -69,7 +68,7 @@ const Sidebar = struct {
     pub fn render(_: Sidebar, cx: *Cx) void {
         cx.render(ui.box(.{ .style = .{
             .width = .{ .fixed = 230 },
-            .height = .{ .grow = 1 },
+            .height = .fill,
             .padding = .all(14),
             .gap = 6,
             .background = .{ .rgba = card },
@@ -91,20 +90,19 @@ const Sidebar = struct {
         channel: Channel,
 
         pub fn render(self: Row, cx: *Cx) void {
-            cx.render(ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
-                .direction = .row,
+            cx.render(ui.row(.{
+                .width = .fill,
                 .gap = 8,
                 .alignment = .center_cross,
                 .padding = .symmetric(6, 5),
-            } }, .{
+            }, .{
                 ui.box(.{ .style = .{
                     .width = .{ .fixed = 8 },
                     .height = .{ .fixed = 8 },
                     .background = .{ .rgba = teal },
                     .corner_radius = .all(4),
                 } }, .{}),
-                ui.box(.{ .style = .{ .width = .{ .grow = 1 } } }, .{
+                ui.box(.{ .style = .{ .width = .fill } }, .{
                     ui.text(self.channel.name, .{
                         .size = 13,
                         .color = ink_token,
@@ -155,7 +153,7 @@ const FileTable = struct {
         cx.render(ui.box(.{ .style = panel }, .{
             title("Files"),
             ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .grid = .{ .columns = &columns, .row_gap = 8 },
                 .gap = 16,
             } }, .{
@@ -226,7 +224,7 @@ const Cards = struct {
         cx.render(ui.box(.{ .style = panel }, .{
             title("Cards"),
             ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .grid = .{ .columns = &columns },
                 .gap = 12,
             } }, .{NoteCards{}}),
@@ -244,8 +242,8 @@ const Cards = struct {
 
         pub fn render(self: NoteCard, cx: *Cx) void {
             cx.render(ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
-                .height = .{ .grow = 1 },
+                .width = .fill,
+                .height = .fill,
                 .padding = .all(12),
                 .gap = 4,
                 .background = .{ .rgba = page },

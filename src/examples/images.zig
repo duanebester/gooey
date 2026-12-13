@@ -86,8 +86,8 @@ pub const effects = [_]Item{
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = cx.safeArea().plus(.all(if (phone_layout) 16 else 24)),
         .gap = 16,
         .background = .{ .rgba = background },
@@ -98,8 +98,8 @@ pub fn render(cx: *Cx) void {
             .color = .{ .rgba = Color.white },
         }),
         ui.box(.{ .key = .{ .name = "images-scroll" }, .style = .{
-            .width = if (phone_layout) .{ .grow = 1 } else .{ .fixed = 852 },
-            .height = .{ .grow = 1 },
+            .width = if (phone_layout) .fill else .{ .fixed = 852 },
+            .height = .fill,
             .padding = .{ .top = 4, .bottom = 4, .left = 4, .right = if (phone_layout) 12 else 4 },
             .gap = 24,
             .background = .{ .rgba = background },
@@ -120,21 +120,20 @@ const Section = struct {
     pub fn render(self: Section, cx: *Cx) void {
         assert(self.items.len > 0);
         assert(self.title.len > 0);
-        cx.render(ui.box(.{ .style = .{ .gap = 12, .width = .{ .grow = 1 } } }, .{
+        cx.render(ui.box(.{ .style = .{ .gap = 12, .width = .fill } }, .{
             ui.text(self.title, .{
                 .size = 16,
                 .weight = .medium,
                 .color = .{ .rgba = heading_color },
             }),
-            ui.box(.{ .style = .{
-                .direction = .row,
-                .width = if (phone_layout) .{ .grow = 1 } else .fit,
+            ui.row(.{
+                .width = if (phone_layout) .fill else .fit,
                 .wrap = phone_layout,
                 .gap = 16,
                 .padding = .all(16),
                 .background = .{ .rgba = panel },
                 .corner_radius = .all(8),
-            } }, .{Cells{ .items = self.items }}),
+            }, .{Cells{ .items = self.items }}),
         }));
     }
 };

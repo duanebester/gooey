@@ -30,24 +30,23 @@ const muted: Color = .hex(0x64748B);
 const white: ui.ColorToken = .{ .rgba = .white };
 
 pub fn render(cx: *Cx) void {
-    cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+    cx.render(ui.row(.{
+        .width = .fill,
+        .height = .fill,
         .background = .{ .rgba = page },
         .padding = .all(16),
         .gap = 12,
-        .direction = .row,
-    } }, .{
+    }, .{
         ui.box(.{ .style = column }, .{ RowsPanel{}, DistributionPanel{}, WrapPanel{} }),
         ui.box(.{ .style = column }, .{ AspectPanel{}, PercentPanel{}, ScrollPanel{} }),
         ui.box(.{ .style = column }, .{ TextPanel{}, OverflowPanel{} }),
     }));
 }
 
-const column: ui.Style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 }, .gap = 12 };
+const column: ui.Style = .{ .width = .fill, .height = .fill, .gap = 12 };
 
 const panel: ui.Style = .{
-    .width = .{ .grow = 1 },
+    .width = .fill,
     .padding = .all(14),
     .gap = 10,
     .background = .{ .rgba = card },
@@ -83,19 +82,19 @@ const Block = struct {
 
 const RowsPanel = struct {
     pub fn render(_: RowsPanel, cx: *Cx) void {
-        const row: ui.Style = .{ .width = .{ .grow = 1 }, .direction = .row, .gap = 8 };
+        const row: ui.Style = .{ .width = .fill, .gap = 8 };
         cx.render(ui.box(.{ .style = panel }, .{
             title("Rows, columns and grow weights"),
             caption("grow 1 : 2 : 1 share the free width"),
-            ui.box(.{ .style = row }, .{
-                Block{ .label = "grow 1", .color = blue, .width = .{ .grow = 1 } },
+            ui.row(row, .{
+                Block{ .label = "grow 1", .color = blue, .width = .fill },
                 Block{ .label = "grow 2", .color = violet, .width = .{ .grow = 2 } },
-                Block{ .label = "grow 1", .color = blue, .width = .{ .grow = 1 } },
+                Block{ .label = "grow 1", .color = blue, .width = .fill },
             }),
             caption("fixed sidebar, grow content, fixed rail"),
-            ui.box(.{ .style = row }, .{
+            ui.row(row, .{
                 Block{ .label = "fixed 90", .color = slate, .width = .{ .fixed = 90 } },
-                Block{ .label = "grow", .color = teal, .width = .{ .grow = 1 } },
+                Block{ .label = "grow", .color = teal, .width = .fill },
                 Block{ .label = "60", .color = slate, .width = .{ .fixed = 60 } },
             }),
         }));
@@ -119,15 +118,14 @@ const Distributed = struct {
     label: []const u8,
 
     pub fn render(self: Distributed, cx: *Cx) void {
-        cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
-            .direction = .row,
+        cx.render(ui.row(.{
+            .width = .fill,
             .gap = 6,
             .padding = .all(4),
             .background = .{ .rgba = page },
             .corner_radius = .all(6),
             .alignment = .{ .main = self.main, .cross = .center },
-        } }, .{
+        }, .{
             Block{ .label = self.label, .color = amber, .height = 26 },
             Block{ .label = "B", .color = amber, .height = 26 },
             Block{ .label = "C", .color = amber, .height = 26 },
@@ -151,12 +149,11 @@ const WrapPanel = struct {
         cx.render(ui.box(.{ .style = panel }, .{
             title("Wrapping rows (Style.wrap)"),
             caption("chips keep their widths and break onto lines"),
-            ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
-                .direction = .row,
+            ui.row(.{
+                .width = .fill,
                 .wrap = true,
                 .gap = 6,
-            } }, chips),
+            }, chips),
         }));
     }
 };
@@ -166,7 +163,7 @@ const AspectPanel = struct {
         cx.render(ui.box(.{ .style = panel }, .{
             title("Aspect ratio"),
             caption("height follows width: 16:9, 4:3 and 1:1"),
-            ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .direction = .row, .gap = 10 } }, .{
+            ui.row(.{ .width = .fill, .gap = 10 }, .{
                 Media{ .ratio = 16.0 / 9.0, .label = "16:9", .color = teal, .weight = 2 },
                 Media{ .ratio = 4.0 / 3.0, .label = "4:3", .color = violet, .weight = 1.5 },
                 Media{ .ratio = 1, .label = "1:1", .color = rose, .weight = 1 },
@@ -195,8 +192,7 @@ const Media = struct {
 const PercentPanel = struct {
     pub fn render(_: PercentPanel, cx: *Cx) void {
         const row: ui.Style = .{
-            .width = .{ .grow = 1 },
-            .direction = .row,
+            .width = .fill,
             .gap = 10,
             .padding = .all(4),
             .background = .{ .rgba = page },
@@ -205,17 +201,17 @@ const PercentPanel = struct {
         cx.render(ui.box(.{ .style = panel }, .{
             title("Percent sizing"),
             caption("4 x 25% with 10 px gaps"),
-            ui.box(.{ .style = row }, .{
+            ui.row(row, .{
                 Block{ .label = "25%", .color = blue, .width = .{ .percent = 0.25 } },
                 Block{ .label = "25%", .color = blue, .width = .{ .percent = 0.25 } },
                 Block{ .label = "25%", .color = blue, .width = .{ .percent = 0.25 } },
                 Block{ .label = "25%", .color = blue, .width = .{ .percent = 0.25 } },
             }),
             caption("50% and 25% beside a grow box"),
-            ui.box(.{ .style = row }, .{
+            ui.row(row, .{
                 Block{ .label = "50%", .color = violet, .width = .{ .percent = 0.5 } },
                 Block{ .label = "25%", .color = blue, .width = .{ .percent = 0.25 } },
-                Block{ .label = "grow", .color = teal, .width = .{ .grow = 1 } },
+                Block{ .label = "grow", .color = teal, .width = .fill },
             }),
         }));
     }
@@ -229,7 +225,7 @@ const ScrollPanel = struct {
             title("Scrolling"),
             caption("a fixed-height box scrolls its column"),
             ui.box(.{ .key = .{ .name = "scroll" }, .style = .{
-                .width = .{ .grow = 1 },
+                .width = .fill,
                 .height = .{ .fixed = 130 },
                 .gap = 4,
                 .scroll = .{},
@@ -246,14 +242,13 @@ const ScrollRow = struct {
         const names = [_][]const u8{
             "Inbox", "Drafts", "Sent", "Archive", "Spam", "Trash", "Notes",
         };
-        cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
-            .direction = .row,
+        cx.render(ui.row(.{
+            .width = .fill,
             .padding = .symmetric(10, 6),
             .background = .{ .rgba = page },
             .corner_radius = .all(4),
             .alignment = .{ .main = .space_between, .cross = .center },
-        } }, .{
+        }, .{
             ui.text(names[self.index % names.len], .{ .size = 13, .color = .{ .rgba = ink } }),
             caption(if (self.index % 2 == 0) "12 new" else "read"),
         }));
@@ -271,27 +266,26 @@ const TextPanel = struct {
     pub fn render(_: TextPanel, cx: *Cx) void {
         cx.render(ui.box(.{ .style = panel }, .{
             title("Wrapped text and cross alignment"),
-            ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .direction = .row, .gap = 10 } }, .{
+            ui.row(.{ .width = .fill, .gap = 10 }, .{
                 ui.box(.{ .style = .{
                     .width = .{ .fixed = 40 },
                     .height = .{ .fixed = 40 },
                     .background = .{ .rgba = violet },
                     .corner_radius = .all(20),
                 } }, .{}),
-                ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .gap = 4 } }, .{
+                ui.box(.{ .style = .{ .width = .fill, .gap = 4 } }, .{
                     ui.text("Paragraph in a column", .{ .size = 13, .weight = .bold }),
                     ui.text(lorem, .{ .size = 13, .wrap = .words, .color = .{ .rgba = muted } }),
                 }),
             }),
-            ui.box(.{ .style = .{
-                .width = .{ .grow = 1 },
-                .direction = .row,
+            ui.row(.{
+                .width = .fill,
                 .gap = 8,
                 .padding = .all(6),
                 .background = .{ .rgba = page },
                 .corner_radius = .all(6),
                 .alignment = .{ .main = .start, .cross = .center },
-            } }, .{
+            }, .{
                 Block{ .label = "tall", .color = teal, .height = 56 },
                 Block{ .label = "cross: center", .color = amber, .height = 26 },
                 Block{ .label = "mid", .color = blue, .height = 40 },
@@ -304,7 +298,6 @@ const OverflowPanel = struct {
     pub fn render(_: OverflowPanel, cx: *Cx) void {
         const outline: ui.Style = .{
             .width = .{ .fixed = 300 },
-            .direction = .row,
             .gap = 6,
             .padding = .all(4),
             .border = .{ .width = 1, .color = .{ .rgba = rose } },
@@ -313,20 +306,20 @@ const OverflowPanel = struct {
         cx.render(ui.box(.{ .style = panel }, .{
             title("Overflow"),
             caption("300 px row: fixed 150 + two labels that need 200"),
-            ui.box(.{ .style = outline }, .{
+            ui.row(outline, .{
                 Block{ .label = "fixed 150", .color = slate, .width = .{ .fixed = 150 } },
                 Label{ .text = "Save changes" },
                 Label{ .text = "Discard draft" },
             }),
             caption("300 px row: fixed 90 + grow column with a paragraph"),
-            ui.box(.{ .style = outline }, .{
+            ui.row(outline, .{
                 Block{ .label = "fixed 90", .color = slate, .width = .{ .fixed = 90 } },
-                ui.box(.{ .style = .{ .width = .{ .grow = 1 } } }, .{
+                ui.box(.{ .style = .{ .width = .fill } }, .{
                     ui.text(beside_fixed, .{ .size = 13, .wrap = .words }),
                 }),
             }),
             caption("300 px row: grow-height notes stretch to the row"),
-            ui.box(.{ .style = outline }, .{
+            ui.row(outline, .{
                 Note{ .text = "Long note: the wider child gives way first and wraps" },
                 Note{ .text = "Short note" },
             }),
@@ -352,7 +345,7 @@ const Note = struct {
 
     pub fn render(self: Note, cx: *Cx) void {
         cx.render(ui.box(.{ .style = .{
-            .height = .{ .grow = 1 },
+            .height = .fill,
             .padding = .symmetric(8, 6),
             .background = .{ .rgba = .hex(0xFEF3C7) },
             .corner_radius = .all(4),

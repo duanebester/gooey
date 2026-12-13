@@ -278,14 +278,13 @@ pub const App = gooey.App(State, render, .{
 pub const main = App.main;
 
 pub fn render(cx: *Cx) void {
-    cx.render(ui.box(.{ .style = .{
-        .direction = .row,
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+    cx.render(ui.row(.{
+        .width = .fill,
+        .height = .fill,
         .padding = .all(outer_padding),
         .gap = panel_gap,
         .background = .{ .rgba = Color.rgb(0.08, 0.08, 0.12) },
-    } }, .{
+    }, .{
         Sidebar{},
         EditorPanel{},
     }));
@@ -299,7 +298,7 @@ const Sidebar = struct {
             unreachable;
         cx.render(ui.box(.{ .style = .{
             .width = .{ .fixed = sidebar_width },
-            .height = .{ .grow = 1 },
+            .height = .fill,
             .background = .{ .rgba = Color.rgba(0, 0, 0, 0.3) },
             .corner_radius = .all(8),
             .padding = .all(8),
@@ -346,8 +345,8 @@ const FileRow = struct {
             .a11y = .{ .role = .button, .label = name },
             .style = .{
                 .direction = .row,
-                .width = .{ .grow = 1 },
-                .height = .{ .grow = 1 },
+                .width = .fill,
+                .height = .fill,
                 .padding = .{ .left = 20, .right = 8 },
                 .gap = 4,
                 .alignment = .center_cross,
@@ -386,18 +385,18 @@ const EditorPanel = struct {
         const s = cx.state(State);
         const language = if (s.status == .displaying_code) "Zig" else s.extension();
         cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .padding = .all(panel_padding),
             .gap = 8,
         } }, .{
-            ui.box(.{ .style = .{ .direction = .row, .width = .{ .grow = 1 }, .gap = 8 } }, .{
+            ui.row(.{ .width = .fill, .gap = 8 }, .{
                 ui.text(s.selectedName(), .{
                     .size = 14,
                     .weight = .bold,
                     .color = .{ .rgba = text_color },
                 }),
-                ui.box(.{ .style = .{ .width = .{ .grow = 1 } } }, .{}),
+                ui.box(.{ .style = .{ .width = .fill } }, .{}),
                 ui.text(language, .{ .size = 12, .color = .{ .rgba = text_muted } }),
             }),
             ui.when(s.status == .displaying_code, editorView),
@@ -432,8 +431,8 @@ const EditorPanel = struct {
             .file_too_large, .line_too_long => &status_icons[2],
         };
         cx.render(ui.box(.{ .style = .{
-            .width = .{ .grow = 1 },
-            .height = .{ .grow = 1 },
+            .width = .fill,
+            .height = .fill,
             .background = .{ .rgba = Color.rgba(0, 0, 0, 0.2) },
             .corner_radius = .all(8),
             .gap = 16,

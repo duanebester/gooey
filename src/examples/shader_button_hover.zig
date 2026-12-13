@@ -47,8 +47,8 @@ fn render(cx: *Cx) void {
     const state = cx.state(State);
     const silent = Color.rgb(0.61, 0.69, 0.77);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .padding = .all(32),
         .gap = 20,
         .background = .{ .rgba = Color.rgb(0.045, 0.06, 0.09) },
@@ -62,14 +62,13 @@ fn render(cx: *Cx) void {
             .size = 15,
             .color = .{ .rgba = silent },
         }),
-        ui.box(.{ .style = .{
-            .direction = .row,
+        ui.row(.{
             .alignment = .center_cross,
             .gap = 18,
             .padding = .all(24),
             .background = .{ .rgba = Color.rgb(0.075, 0.10, 0.15) },
             .corner_radius = .all(18),
-        } }, .{
+        }, .{
             Button{ .label = "Reset", .variant = .secondary, .on_click = cx.on(State.reset, .{}) },
             GlossButton{},
         }),

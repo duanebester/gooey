@@ -38,11 +38,11 @@ pub fn render(cx: *Cx) void {
     s.frame_ns = cx.now();
     cx.requestRenderAfter(0);
     cx.render(ui.box(.{ .style = .{
-        .width = .{ .grow = 1 },
-        .height = .{ .grow = 1 },
+        .width = .fill,
+        .height = .fill,
         .background = .bg,
     } }, .{
-        ui.paint(State, s, paintLogo, .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } }),
+        ui.paint(State, s, paintLogo, .{ .width = .fill, .height = .fill }),
     }));
 }
 
