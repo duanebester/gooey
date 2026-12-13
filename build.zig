@@ -2181,6 +2181,9 @@ fn addVoprSoakChecks(
     soak: *std.Build.Step.Compile,
     test_step: *std.Build.Step,
 ) void {
+    const report_tests = b.addTest(.{ .root_module = soak.root_module });
+    test_step.dependOn(&b.addRunArtifact(report_tests).step);
+
     const seed_count = "3";
     for ([_]bool{ false, true }) |fails| {
         const child_options = b.addOptions();
