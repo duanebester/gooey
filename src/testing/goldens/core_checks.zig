@@ -1912,7 +1912,10 @@ test "a stalled tick's 300 held-button moves fold into one on a 64-event queue" 
 const SelectState = struct {
     selected: ?usize = null,
     below_clicks: u32 = 0,
+    list: List = .original,
+    disabled: bool = false,
 
+    const List = enum { original, reordered, shortened, empty, distinct, swapped };
     const options = [_][]const u8{ "One", "Two", "Three" };
 
     pub fn choose(self: *SelectState, index: u32) void {
@@ -1933,16 +1936,34 @@ const SelectApp = gooey.App(SelectState, selectRender, .{
 
 fn selectRender(cx: *Cx) void {
     const state = cx.state(SelectState);
-    var on_select: [SelectState.options.len]gooey.Handler = undefined;
-    for (&on_select, 0..) |*handler, index| {
-        handler.* = cx.on(SelectState.choose, .{ .arg = @as(u32, @intCast(index)) });
-    }
+    const handlers = [_]gooey.Handler{
+        cx.on(SelectState.below, .{}),
+        cx.on(SelectState.choose, .{ .arg = 1 }),
+    };
+    const swapped = [_]gooey.Handler{ handlers[1], handlers[0] };
+    const choose = SelectState.choose;
+    const options: components.Options = switch (state.list) {
+        .original => components.choices(&SelectState.options, choose),
+        .reordered => components.choices(&.{ "Two", "One", "Three" }, choose),
+        .shortened => components.choices(&.{ "Two", "Three" }, choose),
+        .empty => components.choices(&.{}, choose),
+        .distinct => .{ .each = .{
+            .labels = &.{ "Below", "Two" },
+            .handlers = &handlers,
+            .revision = 1,
+        } },
+        .swapped => .{ .each = .{
+            .labels = &.{ "Two", "Below" },
+            .handlers = &swapped,
+            .revision = 2,
+        } },
+    };
     cx.render(ui.box(.{ .style = .{ .padding = .all(10), .gap = 8 } }, .{
         ui.box(.{ .style = .{ .height = .{ .fixed = 50 }, .clip = .clip } }, .{
             components.Select{
                 .key = "level",
-                .options = &SelectState.options,
-                .on_select = &on_select,
+                .options = options,
+                .disabled = state.disabled,
                 .selected = state.selected,
                 .accessible_name = "Level",
                 .accessible_description = "How far along you are",
@@ -1969,6 +1990,160 @@ fn comboboxState(app: *SelectApp) gooey.accessibility.State {
         return node.state;
     }
     unreachable;
+}
+
+const RadioTrial = struct {
+    visible: bool = true,
+    selected: ?Choice = null,
+
+    const Choice = enum(u16) { first = 91, last = 7 };
+
+    fn choose(self: *RadioTrial, choice: Choice, effects: *gooey.Effects) void {
+        self.selected = choice;
+        effects.requestRender();
+    }
+
+    fn render(cx: *Cx) void {
+        if (!cx.state(RadioTrial).visible) {
+            cx.render(ui.box(.{}, .{}));
+            return;
+        }
+        cx.render(components.RadioGroup{
+            .key = "radio",
+            .accessible_name = "Radio",
+            .options = components.choices(&.{ "First", "Last" }, choose),
+        });
+    }
+};
+
+test "RadioGroup drops releases across remount before and after retained slot reuse" {
+    const App = gooey.App(RadioTrial, RadioTrial.render, .{
+        .title = "Radio",
+        .width = 300,
+        .height = 200,
+        .limits = .small,
+    });
+
+    const app = try testing.allocator.create(App);
+    defer testing.allocator.destroy(app);
+
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+
+    var now: u64 = 0;
+    app.tick(now);
+    const slab = &app.window.retained.slabs[0];
+    const delay = app.window.limits.retained.sweep_delay_frames;
+    for ([_]u32{ 1, delay + 1 }) |absent| {
+        try testing.expectEqual(1, slab.liveCount());
+        const frame = app.window.rendered();
+        const point = for (frame.a11y[0..frame.a11y_count]) |*node| {
+            if (node.role != .radio) continue;
+            break centre(node);
+        } else return error.MissingRadio;
+        const press = mouse(point[0], point[1]);
+        app.window.queue.push(.{ .input = .{ .mouse_down = press } });
+        now += 1;
+        app.tick(now);
+        app.state.visible = false;
+        for (0..absent) |_| {
+            app.window.render_requested = true;
+            now += 1;
+            app.tick(now);
+        }
+        if (absent > delay) {
+            try testing.expectEqual(0, slab.liveCount());
+            const slot = slab.free[slab.free_count - 1];
+            try testing.expect(std.mem.allEqual(u8, slab.slotBytes(slot), 0));
+        }
+        app.state.visible = true;
+        app.window.render_requested = true;
+        now += 1;
+        app.tick(now);
+        app.window.queue.push(.{ .input = .{ .mouse_up = press } });
+        now += 1;
+        app.tick(now);
+        try testing.expectEqual(null, app.state.selected);
+        clickAt(app, &now, point[0], point[1]);
+        try testing.expectEqual(RadioTrial.Choice.first, app.state.selected.?);
+        pressKey(app, &now, .right, .{});
+        try testing.expectEqual(RadioTrial.Choice.last, app.state.selected.?);
+        app.state.selected = null;
+    }
+}
+
+test "Select releases cannot cross a reorder, removal or reuse of the same position" {
+    // Release at the original screen position after publishing one or two intervening lists.
+    const app = try testing.allocator.create(SelectApp);
+    defer testing.allocator.destroy(app);
+
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+
+    var now: u64 = 0;
+    app.tick(now);
+    const lists = [_]SelectState.List{ .reordered, .shortened, .empty, .swapped, .original };
+    for (lists) |next| {
+        app.state.list = if (next == .swapped) .distinct else .original;
+        clickAt(app, &now, 20, 20);
+        try testing.expect(comboboxState(app).expanded);
+        const frame = app.window.rendered();
+        const point = for (frame.hits[0..frame.hit_count]) |hit| {
+            if (hit.fragment != 1) continue;
+            if (hit.on_click == internals.records.index_none) continue;
+            break mouse(hit.bounds.x + 5, hit.bounds.y + 5);
+        } else return error.MissingOption;
+        app.window.queue.push(.{ .input = .{ .mouse_down = point } });
+        now += 1;
+        app.tick(now);
+        app.state.list = next;
+        app.window.render_requested = true;
+        now += 1;
+        app.tick(now);
+        if (next == .empty) {
+            app.state.list = .original;
+            app.window.render_requested = true;
+            now += 1;
+            app.tick(now);
+        }
+        app.window.queue.push(.{ .input = .{ .mouse_up = point } });
+        now += 1;
+        app.tick(now);
+        try testing.expectEqual(next == .original, app.state.selected != null);
+        try testing.expectEqual(0, app.state.below_clicks);
+        try testing.expect(!comboboxState(app).expanded);
+    }
+    try testing.expectEqual(@as(?usize, 0), app.state.selected);
+}
+
+test "disabled Select ignores clicks and distinct option actions survive keyboard dispatch" {
+    const app = try testing.allocator.create(SelectApp);
+    defer testing.allocator.destroy(app);
+
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+
+    app.state.disabled = true;
+    app.state.list = .distinct;
+    var now: u64 = 0;
+    app.tick(now);
+    clickAt(app, &now, 20, 20);
+    try testing.expect(comboboxState(app).disabled);
+    try testing.expect(!comboboxState(app).expanded);
+    app.state.disabled = false;
+    app.window.render_requested = true;
+    now += 1;
+    app.tick(now);
+    pressKey(app, &now, .tab, .{});
+    pressKey(app, &now, .down, .{});
+    pressKey(app, &now, .@"return", .{});
+    try testing.expectEqual(@as(u32, 1), app.state.below_clicks);
+    try testing.expectEqual(null, app.state.selected);
+    pressKey(app, &now, .down, .{});
+    pressKey(app, &now, .end, .{});
+    pressKey(app, &now, .space, .{});
+    try testing.expectEqual(@as(u32, 1), app.state.below_clicks);
+    try testing.expectEqual(@as(?usize, 1), app.state.selected);
 }
 
 test "a Select's menu opens on a popover above content and outside its clip" {

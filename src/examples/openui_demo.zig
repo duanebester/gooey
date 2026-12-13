@@ -10,13 +10,9 @@ const Cx = gooey.Cx;
 
 const assert = std.debug.assert;
 
-const app_limits = blk: {
-    var value = gooey.ResourceLimits.standard;
-    value.openui = .chat;
-    break :blk value;
-};
-const genui_limits = app_limits.openui.?;
-const Reply = openui.Reply(genui_limits);
+const Budget = openui.Budget(.standard, .chat);
+const genui_limits = Budget.openui;
+const Reply = Budget.Reply;
 const render_limits = genui_limits.render;
 
 const response =
@@ -112,7 +108,7 @@ pub const App = gooey.App(State, render, .{
     .title = "OpenUI stream",
     .width = 760,
     .height = 700,
-    .limits = app_limits,
+    .limits = Budget.limits,
     .on_init = onInit,
 });
 

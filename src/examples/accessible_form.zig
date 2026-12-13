@@ -5,7 +5,6 @@ const components = @import("gooey-components");
 const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Effects = gooey.Effects;
-const Handler = gooey.Handler;
 const Button = components.Button;
 const Checkbox = components.Checkbox;
 const TextInput = components.TextInput;
@@ -278,18 +277,11 @@ const ContactPreferencesSection = struct {
     const labels = [_][]const u8{ "Email", "Phone", "Postal Mail" };
 
     pub fn render(self: ContactPreferencesSection, cx: *Cx) void {
-        const methods = comptime std.enums.values(State.ContactMethod);
-        comptime assert(methods.len == labels.len);
-        var on_select: [methods.len]Handler = undefined;
-        for (&on_select, methods) |*handler, method| {
-            handler.* = cx.on(State.setContact, .{ .arg = method });
-        }
         cx.render(ui.box(card(null, false), .{
             sectionHeading("Contact Preferences"),
             RadioGroup{
                 .key = "contact-method",
-                .options = &labels,
-                .on_select = &on_select,
+                .options = components.choices(&labels, State.setContact),
                 .selected = @backingInt(self.contact_method),
                 .label = "Preferred Contact Method",
             },
@@ -310,17 +302,12 @@ const ExperienceSection = struct {
     experience_level: ?usize,
 
     pub fn render(self: ExperienceSection, cx: *Cx) void {
-        var on_select: [State.experience_options.len]Handler = undefined;
-        for (&on_select, 0..) |*handler, index| {
-            handler.* = cx.on(State.selectExperience, .{ .arg = @as(u32, @intCast(index)) });
-        }
         cx.render(ui.box(card(null, false), .{
             sectionHeading("Experience Level"),
             FormField{ .label = "Your experience with our products", .error_message = null },
             Select{
                 .key = "experience",
-                .options = &State.experience_options,
-                .on_select = &on_select,
+                .options = components.choices(&State.experience_options, State.selectExperience),
                 .selected = self.experience_level,
                 .placeholder = "Select your experience level",
                 .width = 260,

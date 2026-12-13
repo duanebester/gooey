@@ -37,43 +37,39 @@ const ElementId = records.ElementId;
 const Action = vopr.Action;
 
 /// `small` with a small generated-UI budget; every openui capacity comes from it.
-const app_limits = blk: {
-    var value = gooey.ResourceLimits.small;
-    value.openui = .{
-        .program = .{
-            .source_bytes_max = 16 * 1024,
-            .token_count_max = 4096,
-            .statement_count_max = 256,
-            .node_count_max = 4096,
-            .extra_count_max = 4096,
-            .unresolved_count_max = 64,
-        },
-        .evaluate = .{
-            .value_count_max = 4096,
-            .string_bytes_max = 16 * 1024,
-            .work_count_max = 1024,
-            .stack_count_max = 1024,
-            .step_count_max = 16 * 1024,
-            .state_count_max = 64,
-            .sort_count_max = 256,
-            .override_text_bytes_max = 256,
-            .loop_depth_max = 8,
-        },
-        .render = .{
-            .box_depth_max = 32,
-            .visit_count_max = 512,
-            .stack_count_max = 1024,
-            .push_count_max = 4096,
-            .text_bytes_max = 256,
-            .text_bytes_frame_max = 3072,
-            .element_count_frame_max = 384,
-        },
-    };
-    break :blk value;
-};
-const genui_limits = app_limits.openui.?;
+const Budget = openui.Budget(.small, .{
+    .program = .{
+        .source_bytes_max = 16 * 1024,
+        .token_count_max = 4096,
+        .statement_count_max = 256,
+        .node_count_max = 4096,
+        .extra_count_max = 4096,
+        .unresolved_count_max = 64,
+    },
+    .evaluate = .{
+        .value_count_max = 4096,
+        .string_bytes_max = 16 * 1024,
+        .work_count_max = 1024,
+        .stack_count_max = 1024,
+        .step_count_max = 16 * 1024,
+        .state_count_max = 64,
+        .sort_count_max = 256,
+        .override_text_bytes_max = 256,
+        .loop_depth_max = 8,
+    },
+    .render = .{
+        .box_depth_max = 32,
+        .visit_count_max = 512,
+        .stack_count_max = 1024,
+        .push_count_max = 4096,
+        .text_bytes_max = 256,
+        .text_bytes_frame_max = 3072,
+        .element_count_frame_max = 384,
+    },
+});
+const genui_limits = Budget.openui;
 const Program = reference.program.Program(genui_limits.program);
-const Reply = openui.Reply(genui_limits);
+const Reply = Budget.Reply;
 const Evaluator = reference.evaluate.Evaluator(genui_limits.evaluate, Program);
 const evaluate_options: reference.evaluate.Options = .{
     .specs = reference.render.specs,
@@ -103,7 +99,7 @@ const response =
 ;
 
 const replay_chunk_bytes = 47;
-const Replay = openui.Reply(blk: {
+const Replay = reference.Reply(blk: {
     var limits = genui_limits;
     limits.program.source_bytes_max = response.len;
     limits.program.token_count_max = 1024;
@@ -112,7 +108,7 @@ const Replay = openui.Reply(blk: {
     limits.evaluate.value_count_max = 1024;
     limits.evaluate.string_bytes_max = 4096;
     limits.evaluate.state_count_max = 1;
-    assert(limits.check() == null);
+    _ = limits.demand();
     break :blk limits;
 });
 
@@ -227,7 +223,7 @@ pub const App = gooey.App(State, render, .{
     .title = "OpenUI stream",
     .width = 800,
     .height = 600,
-    .limits = app_limits,
+    .limits = Budget.limits,
     .on_init = onInit,
 });
 

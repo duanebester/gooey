@@ -35,8 +35,8 @@ pub const write_stack_max = json.write_stack_max;
 const assert = std.debug.assert;
 const Node = expression.Node;
 
-/// The evaluator's capacities, from the app's `ResourceLimits.openui.evaluate`.
-pub const Limits = @import("gooey").ResourceLimits.OpenUI.Evaluate;
+/// The evaluator's capacities, from the app's `Budget.openui.evaluate`.
+pub const Limits = @import("limits.zig").GenUILimits.Evaluate;
 
 pub fn validate(comptime self: Limits) void {
     // Container lengths double for pairs; doubling must not overflow `u32`.

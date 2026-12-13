@@ -20,8 +20,8 @@ const assert = std.debug.assert;
 const Token = lexer.Token;
 const Node = expression.Node;
 
-/// One program's capacities, from the app's `ResourceLimits.openui.program`.
-pub const Limits = @import("gooey").ResourceLimits.OpenUI.Program;
+/// One program's capacities, from the app's `Budget.openui.program`.
+pub const Limits = @import("limits.zig").GenUILimits.Program;
 
 /// Relationships among a program's limits, checked where the program type is built.
 pub fn validate(comptime self: Limits) void {

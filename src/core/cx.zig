@@ -135,6 +135,15 @@ pub const Cx = opaque {
         return window.now_ns;
     }
 
+    /// Consecutive builds can have the same clock time. Use this to detect a missed
+    /// build while a frame-lifetime slot is still within its sweep delay.
+    pub fn frame_number(self: *const Cx) u64 {
+        const window = windowOf(self);
+        window.assertPhase(.build);
+        assert(window.frame_number > 0);
+        return window.frame_number;
+    }
+
     pub fn limits(self: *const Cx) *const ResourceLimits {
         const window = windowOf(self);
         assert(window.limits.build.element_count_frame_max > 0);

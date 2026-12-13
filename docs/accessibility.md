@@ -115,8 +115,7 @@ TextInput{
 ```zig
 Select{
     .key = "experience",
-    .options = &State.experience_options,
-    .on_select = &on_select,
+    .options = components.choices(&State.experience_options, State.selectExperience),
     .selected = self.experience_level,
     .placeholder = "Select your experience level",
     // The default 200 is narrower than this placeholder (~202 pt

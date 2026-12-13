@@ -7,12 +7,8 @@ const openui = @import("root.zig");
 const bench = @import("bench");
 const assert = std.debug.assert;
 
-const app_limits = blk: {
-    var limits = gooey.ResourceLimits.standard;
-    limits.openui = .chat;
-    break :blk limits;
-};
-const Reply = openui.Reply(app_limits.openui.?);
+const Budget = openui.Budget(.standard, .chat);
+const Reply = Budget.Reply;
 const State = struct {
     reply: Reply = undefined,
     now_ns: u64 = 0,
@@ -21,7 +17,7 @@ const App = gooey.App(State, render, .{
     .title = "openui-bench",
     .width = 800,
     .height = 600,
-    .limits = app_limits,
+    .limits = Budget.limits,
 });
 const Case = enum { initial, streamed, unchanged, click };
 const stream_frames = 4;
@@ -54,7 +50,7 @@ pub fn main(init: std.process.Init) !void {
 // data so clicks are available in the first chunk. Toggle one digit to keep caches warm.
 fn fixture(buffer: []u8) !void {
     assert(buffer.len >= 1024);
-    assert(buffer.len <= app_limits.openui.?.program.source_bytes_max);
+    assert(buffer.len <= Budget.openui.program.source_bytes_max);
     var writer = std.Io.Writer.fixed(buffer);
     try writer.writeAll(
         \\$n = 0

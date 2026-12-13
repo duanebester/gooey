@@ -4,7 +4,6 @@ const components = @import("gooey-components");
 
 const ui = gooey.ui;
 const Cx = gooey.Cx;
-const Handler = gooey.Handler;
 const Modal = components.Modal;
 const Button = components.Button;
 const Select = components.Select;
@@ -63,10 +62,6 @@ const ModalContent = struct {
     pub fn render(_: ModalContent, cx: *Cx) void {
         const state = cx.state(State);
         if (state.selected) |index| assert(index < options.len);
-        var on_select: [options.len]Handler = undefined;
-        for (&on_select, 0..) |*handler, index| {
-            handler.* = cx.on(State.selectOption, .{ .arg = @as(u32, @intCast(index)) });
-        }
         cx.render(ui.box(.{ .style = .{ .width = .{ .fixed = 312 }, .gap = 16 } }, .{
             ui.text("Modal with nested Select", .{ .size = 22, .wrap = .words }),
             ui.text("Open the dropdown: its options should show above this modal.", .{
@@ -76,8 +71,7 @@ const ModalContent = struct {
             }),
             Select{
                 .key = "nested-select",
-                .options = &options,
-                .on_select = &on_select,
+                .options = components.choices(&options, State.selectOption),
                 .selected = state.selected,
                 .width = 280,
             },

@@ -149,10 +149,109 @@ pub const Checkbox = struct {
     const checkmark = Checkmark{ .path = "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" };
 };
 
+/// Fixed lists bind a u32 position or an enum in declaration order. Only visible rows
+/// construct handlers. The descriptor is static; the frame owns each bound value.
+pub fn choices(comptime labels: []const []const u8, comptime method: anytype) Options {
+    if (labels.len > select_option_count_max) {
+        @compileError("fixed list exceeds select_option_count_max");
+    }
+    const parameters = @typeInfo(@TypeOf(method)).@"fn".param_types;
+    if (parameters.len < 2) @compileError("selection requires a u32 or enum argument");
+    const Value = parameters[1] orelse @compileError("selection requires a concrete argument");
+    if (Value != u32) {
+        if (@typeInfo(Value) != .@"enum") {
+            @compileError("selection requires a u32 or enum argument");
+        }
+        if (comptime std.enums.values(Value).len != labels.len) {
+            @compileError("selection requires one label per enum tag");
+        }
+    }
+    const Descriptor = struct {
+        const fixed = Options.Fixed{ .labels = labels, .bind = bind };
+
+        fn bind(cx: *Cx, index: u16) Handler {
+            assert(index < labels.len);
+            assert(index < select_option_count_max);
+            if (Value == u32) return cx.on(method, .{ .arg = index });
+            const values = comptime std.enums.values(Value);
+            const value = values[index];
+            return cx.on(method, .{ .arg = value });
+        }
+    };
+    return .{ .fixed = &Descriptor.fixed };
+}
+
+pub const Options = union(enum) {
+    fixed: *const Fixed,
+    /// For distinct callbacks or entity targets, change revision whenever the mapping changes.
+    each: struct { labels: []const []const u8, handlers: []const Handler, revision: u64 },
+
+    const Fixed = struct {
+        labels: []const []const u8,
+        bind: *const fn (*Cx, u16) Handler,
+    };
+
+    fn labels(self: *const Options) []const []const u8 {
+        return switch (self.*) {
+            .fixed => |list| list.labels,
+            .each => |list| blk: {
+                if (list.labels.len != list.handlers.len) {
+                    std.debug.panic("selection: {d} labels but {d} handlers", .{
+                        list.labels.len, list.handlers.len,
+                    });
+                }
+                break :blk list.labels;
+            },
+        };
+    }
+
+    fn handler(self: *const Options, cx: *Cx, index: u16) Handler {
+        assert(index < self.labels().len);
+        return switch (self.*) {
+            .fixed => |list| list.bind(cx, index),
+            .each => |list| list.handlers[index],
+        };
+    }
+};
+
+// A press can span several frames, including A -> B -> A. Never put an address into
+// an element ID. The first build of each uninterrupted list supplies its namespace.
+// Compare one descriptor per control and bind at most one 32-byte handler per visible
+// option (1024 Select, 256 RadioGroup), with no scan or extra retained slot.
+const OptionKeys = struct {
+    fixed: ?*const Options.Fixed = null,
+    revision: u64 = 0,
+    first_frame: u64 = 0,
+    last_frame: u64 = 0,
+    parent: ElementId = .root,
+
+    fn update(self: *OptionKeys, options: *const Options, frame: u64, root: ElementId) Key {
+        assert(root.isKeyed());
+        assert(frame > self.last_frame);
+        const fixed = if (options.* == .fixed) options.fixed else null;
+        const revision = if (options.* == .each) options.each.revision else 0;
+        if (frame - self.last_frame != 1) self.first_frame = 0;
+        if (self.first_frame == 0 or self.fixed != fixed or self.revision != revision) {
+            self.first_frame = frame;
+            self.fixed = fixed;
+            self.revision = revision;
+            self.parent = root.child(.{ .index = frame });
+        }
+        self.last_frame = frame;
+        assert(self.parent.isKeyed());
+        return .{ .index = self.first_frame };
+    }
+};
+
+comptime {
+    assert(radio_option_count_max <= select_option_count_max);
+    assert(@sizeOf(SelectState) <= 64);
+    assert(@sizeOf(RadioKeys) <= 64);
+}
+
 pub const Select = struct {
     key: []const u8,
-    options: []const []const u8,
-    on_select: []const Handler,
+    options: Options,
     selected: ?usize = null,
     placeholder: []const u8 = "Select...",
     disabled: bool = false,
@@ -163,11 +262,11 @@ pub const Select = struct {
 
     pub fn render(self: Select, cx: *Cx) void {
         assert(self.key.len > 0);
-        assert(self.on_select.len == self.options.len);
-        if (self.selected) |index| assert(index < self.options.len);
-        if (self.options.len > select_option_count_max) std.debug.panic(
+        const count = self.options.labels().len;
+        if (self.selected) |index| assert(index < count);
+        if (count > select_option_count_max) std.debug.panic(
             "Select \"{s}\" of {d} options: capacity {d}",
-            .{ self.key, self.options.len, select_option_count_max },
+            .{ self.key, count, select_option_count_max },
         );
         const theme = cx.theme();
         const key = Key{ .name = self.key };
@@ -175,7 +274,13 @@ pub const Select = struct {
         const handle = cx.retain(SelectState, id, .frame, SelectState.init);
         const state = cx.get(SelectState, handle);
         state.root = id;
-        const open = state.open and !self.disabled;
+        const frame = cx.frame_number();
+        if (frame - state.options.last_frame != 1) state.open = false;
+        if (self.disabled) state.open = false;
+        const open = state.open;
+        // Down from the closed trigger focuses the next menu before it is rendered.
+        if (!open) state.options.first_frame = 0;
+        const menu_key = state.options.update(&self.options, frame, id);
         const trigger_height = @as(f32, @floatFromInt(theme.font_size_base)) +
             self.padding * 2 + 4;
         cx.render(ui.box(.{
@@ -209,6 +314,7 @@ pub const Select = struct {
             },
             if (open) SelectMenu{
                 .select = &self,
+                .key = menu_key,
                 .offset_y = trigger_height,
                 .keys = handle,
             } else null,
@@ -217,15 +323,16 @@ pub const Select = struct {
 
     fn displayText(self: *const Select) []const u8 {
         const index = self.selected orelse return self.placeholder;
-        return self.options[index];
+        return self.options.labels()[index];
     }
 
     fn keyArg(self: *const Select, focused: u16, open: bool) SelectState.Arg {
-        assert(self.options.len <= select_option_count_max);
+        const count = self.options.labels().len;
+        assert(count <= select_option_count_max);
         const start = self.selected orelse 0;
         return .{
             .focused = focused,
-            .count = @intCast(self.options.len),
+            .count = @intCast(count),
             .start = @intCast(start),
             .open = open,
         };
@@ -237,6 +344,7 @@ pub const select_option_count_max: u32 = 1024;
 const SelectState = struct {
     root: ElementId,
     open: bool,
+    options: OptionKeys = .{},
 
     const on_combobox: u16 = std.math.maxInt(u16);
 
@@ -275,7 +383,7 @@ const SelectState = struct {
     fn option(self: *const SelectState, index: u16) ElementId {
         assert(self.root.isKeyed());
         assert(index < select_option_count_max);
-        return self.root.child(.{ .name = "menu" }).child(.{ .index = index });
+        return self.options.parent.child(.{ .index = index });
     }
 
     fn onKey(self: *SelectState, arg: Arg, effects: *Effects) void {
@@ -397,6 +505,7 @@ const SelectTrigger = struct {
 
 const SelectMenu = struct {
     select: *const Select,
+    key: Key,
     offset_y: f32,
     keys: gooey.Handle(SelectState),
 
@@ -405,7 +514,7 @@ const SelectMenu = struct {
         assert(!select.disabled);
         const theme = cx.theme();
         cx.render(ui.box(.{
-            .key = .{ .name = "menu" },
+            .key = self.key,
             .layer = .{
                 .kind = .popover,
                 .anchor = .{ .parent = .{ .y = self.offset_y } },
@@ -435,10 +544,10 @@ const SelectOptions = struct {
     pub fn render(self: SelectOptions, cx: *Cx) void {
         const select = self.select;
         const theme = cx.theme();
-        assert(select.options.len == select.on_select.len);
-        assert(select.options.len <= select_option_count_max);
-        const set_size: u16 = @intCast(select.options.len);
-        for (select.options, select.on_select, 0..) |label, handler, index| {
+        const labels = select.options.labels();
+        assert(labels.len <= select_option_count_max);
+        const set_size: u16 = @intCast(labels.len);
+        for (labels, 0..) |label, index| {
             const key = Key{ .index = index };
             const position: u16 = @intCast(index);
             const chosen = select.selected == index;
@@ -460,7 +569,7 @@ const SelectOptions = struct {
                 },
                 .focusable = true,
                 .tab_stop = false,
-                .on_click = handler,
+                .on_click = select.options.handler(cx, position),
                 .on_key = cx.on(SelectState.onKey, .{
                     .entity = self.keys,
                     .arg = select.keyArg(position, true),
@@ -522,8 +631,7 @@ const select_check = SelectIcon{ .path = Checkbox.checkmark.path, .color = .prim
 
 pub const RadioGroup = struct {
     key: []const u8,
-    options: []const []const u8,
-    on_select: []const Handler,
+    options: Options,
     selected: ?usize = null,
     label: ?[]const u8 = null,
     accessible_name: ?[]const u8 = null,
@@ -531,19 +639,20 @@ pub const RadioGroup = struct {
 
     pub fn render(self: RadioGroup, cx: *Cx) void {
         assert(self.key.len > 0);
-        assert(self.options.len > 0);
-        assert(self.on_select.len == self.options.len);
+        const count = self.options.labels().len;
+        assert(count > 0);
         assert(self.accessible_name != null or self.label != null);
-        if (self.selected) |index| assert(index < self.options.len);
-        if (self.options.len > radio_option_count_max) std.debug.panic(
+        if (self.selected) |index| assert(index < count);
+        if (count > radio_option_count_max) std.debug.panic(
             "RadioGroup \"{s}\" of {d} options: capacity {d}",
-            .{ self.key, self.options.len, radio_option_count_max },
+            .{ self.key, count, radio_option_count_max },
         );
         const theme = cx.theme();
         const key = Key{ .name = self.key };
         const id = cx.id(key);
         const handle = cx.retain(RadioKeys, id, .frame, RadioKeys.init);
-        cx.get(RadioKeys, handle).root = id;
+        const keys = cx.get(RadioKeys, handle);
+        const options_key = keys.options.update(&self.options, cx.frame_number(), id);
         cx.render(ui.box(.{
             .key = key,
             .style = .{ .gap = 8 },
@@ -559,7 +668,7 @@ pub const RadioGroup = struct {
                 .color = .text,
             }) else null,
             ui.box(.{
-                .key = .{ .name = "options" },
+                .key = options_key,
                 .style = .{ .gap = 8 },
             }, .{RadioOptions{ .group = &self, .keys = handle }}),
         }));
@@ -569,7 +678,7 @@ pub const RadioGroup = struct {
 pub const radio_option_count_max: u32 = 256;
 
 const RadioKeys = struct {
-    root: ElementId,
+    options: OptionKeys,
 
     const Arg = packed struct(u32) {
         index: u16,
@@ -581,13 +690,13 @@ const RadioKeys = struct {
     }
 
     fn init(self: *RadioKeys) void {
-        self.root = .root;
+        self.options = .{};
     }
 
     fn option(self: *const RadioKeys, index: u16) ElementId {
-        assert(self.root.isKeyed());
+        assert(self.options.parent.isKeyed());
         assert(index < radio_option_count_max);
-        return self.root.child(.{ .name = "options" }).child(.{ .index = index });
+        return self.options.parent.child(.{ .index = index });
     }
 
     fn onKey(self: *RadioKeys, arg: Arg, effects: *Effects) void {
@@ -615,11 +724,11 @@ const RadioOptions = struct {
 
     pub fn render(self: RadioOptions, cx: *Cx) void {
         const group = self.group;
-        assert(group.options.len == group.on_select.len);
-        assert(group.options.len <= radio_option_count_max);
-        const count: u16 = @intCast(group.options.len);
+        const labels = group.options.labels();
+        assert(labels.len <= radio_option_count_max);
+        const count: u16 = @intCast(labels.len);
         const tab_stop = group.selected orelse 0;
-        for (group.options, group.on_select, 0..) |label, handler, index| {
+        for (labels, 0..) |label, index| {
             const position: u16 = @intCast(index);
             cx.render(RadioOption{
                 .label = label,
@@ -627,7 +736,7 @@ const RadioOptions = struct {
                 .count = count,
                 .selected = group.selected == index,
                 .tab_stop = tab_stop == index,
-                .on_select = handler,
+                .on_select = group.options.handler(cx, position),
                 .on_key = cx.on(RadioKeys.onKey, .{
                     .entity = self.keys,
                     .arg = RadioKeys.Arg{ .index = position, .count = count },
