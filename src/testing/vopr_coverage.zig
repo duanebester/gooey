@@ -37,9 +37,20 @@ const text_area_minimum = .{
     .capture_releases = 10,
 };
 
+const scroll_axes_minimum = .{
+    .touch_cancels = 10,
+    .recoveries = 10,
+    .horizontal = 10,
+    .vertical = 10,
+    .diagonal = 10,
+    .left_clamps = 10,
+    .right_clamps = 10,
+};
+
 // One comparison per named counter after each 12,000-step replay. No frame work or storage.
 pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !void {
     const minimum = comptime switch (workload) {
+        .scroll_axes => scroll_axes_minimum,
         .animation => .{
             .before = 100,
             .exact = 100,

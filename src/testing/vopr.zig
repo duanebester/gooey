@@ -20,6 +20,7 @@ const images_model = @import("vopr_images_model.zig");
 const file_dialog_model = @import("vopr_file_dialog_model.zig");
 const jobs_model = @import("vopr_jobs_model.zig");
 const runtime_tree_model = @import("vopr_runtime_tree_model.zig");
+const scroll_axes = @import("vopr_scroll_axes_model.zig");
 const openui_stream_model = @import("vopr_openui_stream_model.zig");
 const counters_model = @import("vopr_dynamic_counters_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
@@ -98,6 +99,7 @@ fn WorkloadApp(comptime workload: Workload) type {
         .dynamic_counters => counters_model.App,
         .retained_counters => counters_model.RetainedApp,
         .animation => animation_model.App,
+        .scroll_axes => scroll_axes.App,
     };
 }
 
@@ -119,6 +121,7 @@ fn WorkloadModel(comptime workload: Workload) type {
         .dynamic_counters => counters_model.DynamicCountersModel,
         .retained_counters => counters_model.RetainedCountersModel,
         .animation => animation_model.AnimationModel,
+        .scroll_axes => scroll_axes.Model,
     };
 }
 
@@ -126,8 +129,8 @@ pub fn main(init: std.process.Init) !void {
     const options = parseArgs(init.minimal.args.vector) orelse {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
-            "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation] " ++
-            "[seed] [--verbose] [--require-coverage]\n", .{});
+            "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation|" ++
+            "scroll_axes] [seed] [--verbose] [--require-coverage]\n", .{});
         return error.InvalidArguments;
     };
     const seed = options.seed orelse seed: {
@@ -457,7 +460,7 @@ pub const Action = union(enum) {
     pub const ImageFailure = enum { file_not_found, access_denied, end_of_stream, invalid_data };
 
     pub const Cancel = struct {
-        kind: enum { pointer_cancelled, focus_lost, focus_lost_with_pointer },
+        kind: enum { pointer_cancelled, focus_lost, focus_lost_with_pointer, touch_cancelled },
         key_held: ?input.KeyCode,
     };
 
@@ -493,6 +496,7 @@ pub const Action = union(enum) {
     pub const Scroll = struct {
         x: f32,
         y: f32,
+        delta_x: f32 = 0,
         delta_y: f32,
     };
 
@@ -516,9 +520,10 @@ pub const Action = union(enum) {
             }),
             .text => |text| try writer.print("text \"{s}\"", .{text}),
             .compose => |text| try writer.print("compose \"{s}\"", .{text}),
-            .scroll => |scroll| try writer.print("scroll ({d:.2}, {d:.2}) by {d}", .{
+            .scroll => |scroll| try writer.print("scroll ({d:.2}, {d:.2}) by ({d}, {d})", .{
                 scroll.x,
                 scroll.y,
+                scroll.delta_x,
                 scroll.delta_y,
             }),
             .wait_ns => |gap_ns| try writer.print("wait {d} ns", .{gap_ns}),
@@ -944,7 +949,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 .compose => |text| self.deliver(.{ .composition = .{ .text = text } }),
                 .scroll => |scroll| self.deliver(.{ .scroll = .{
                     .position = .{ .x = scroll.x, .y = scroll.y },
-                    .delta = .{ .x = 0, .y = scroll.delta_y },
+                    .delta = .{ .x = scroll.delta_x, .y = scroll.delta_y },
                     .modifiers = .{},
                 } }),
                 .resize => |size| {
@@ -956,9 +961,14 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                     } } });
                 },
                 .cancel => |cancel| {
-                    if (cancel.kind != .pointer_cancelled) self.held_key = null;
-                    // A focus loss that cancels the pointer cancels the touches too.
-                    if (cancel.kind == .focus_lost_with_pointer) self.finger = null;
+                    switch (cancel.kind) {
+                        .touch_cancelled => self.finger = null,
+                        .pointer_cancelled => {},
+                        .focus_lost, .focus_lost_with_pointer => {
+                            self.held_key = null;
+                            if (cancel.kind == .focus_lost_with_pointer) self.finger = null;
+                        },
+                    }
                     self.deliver(cancelEvent(cancel));
                 },
                 .image => |decode| self.performImage(&decode),
@@ -1257,10 +1267,13 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         }
 
         fn generateCancel(self: *Self, smith: *Smith) Action.Cancel {
+            if (Model == scroll_axes.Model) {
+                return .{ .kind = .touch_cancelled, .key_held = null };
+            }
+            // Keep the original choice order and range for mouse and keyboard workloads.
             const Kind = @FieldType(Action.Cancel, "kind");
-            const kind_count_cancel = std.enums.values(Kind).len;
-            const kind_index = choose(smith, kind_count_cancel, "cancel kind");
-            const kind: Kind = @fromBackingInt(@intCast(kind_index));
+            const kinds = [_]Kind{ .pointer_cancelled, .focus_lost, .focus_lost_with_pointer };
+            const kind = kinds[choose(smith, kinds.len, "cancel kind")];
             if (holds_keys) {
                 const held = if (kind == .pointer_cancelled) null else self.held_key;
                 return .{ .kind = kind, .key_held = if (held) |chord| chord.key else null };
@@ -1394,6 +1407,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
 
         fn chooseLeftTouch(smith: *Smith) bool {
             if (!touch_as_pointer) return false;
+            if (Model == scroll_axes.Model) return true;
             return choose(smith, 2, "left touch") == 0;
         }
 
@@ -1424,10 +1438,6 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                         self.finger = null;
                         return .{ .touch_up = fingerAt(id, mouse.position, time_ns) };
                     }
-                },
-                .pointer_cancelled => if (self.finger != null) {
-                    self.finger = null;
-                    return .touch_cancelled;
                 },
                 else => {},
             }
@@ -1556,6 +1566,7 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         }
 
         fn generatePointer(self: *Self, smith: *Smith) Action.Pointer {
+            if (Model == scroll_axes.Model) return scroll_axes.contact(self.finger != null);
             const Kind = @FieldType(Action.Pointer, "kind");
             const point = self.generatePoint(smith);
             const click = choose(smith, 100, "pointer kind") < self.swarm.click_percent;
@@ -1742,6 +1753,11 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         }
 
         fn generateScroll(self: *Self, smith: *Smith) Action.Scroll {
+            if (Model == scroll_axes.Model) {
+                const deltas = scroll_axes.deltas;
+                const delta = deltas[choose(smith, deltas.len, "wheel axes")];
+                return .{ .x = 80, .y = 120, .delta_x = delta.x, .delta_y = delta.y };
+            }
             const delta_choices = [_]f32{ -400, -40, -1, 1, 40, 400 };
             const point = self.generatePoint(smith);
             return .{
@@ -1825,6 +1841,7 @@ fn resizeExtent(smith: *Smith, options: struct {
 }
 
 fn cancelEvent(cancel: Action.Cancel) input.InputEvent {
+    if (cancel.kind == .touch_cancelled) return .touch_cancelled;
     if (cancel.kind == .pointer_cancelled) return .pointer_cancelled;
     var keys_held: input.HeldKeys = .empty;
     if (cancel.key_held) |key| {
@@ -2064,6 +2081,10 @@ test "fuzz: todo vopr" {
 
 test "fuzz: drag_drop vopr" {
     try fuzzCorpus(.drag_drop);
+}
+
+test "fuzz: scroll_axes vopr" {
+    try fuzzCorpus(.scroll_axes);
 }
 
 test "fuzz: virtual_list vopr" {
