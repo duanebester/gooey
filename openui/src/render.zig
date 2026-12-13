@@ -158,6 +158,7 @@ pub fn render(
     const window = gooey.internals.cx.windowOf(cx);
     const frame = window.built();
     const host = cx.limits();
+    const used = usedButtonRecords(window);
     var walker: Walker(limits) = .{
         .cx = cx,
         .store = store,
@@ -168,6 +169,8 @@ pub fn render(
         .buttons_max = @min(
             host.build.key_count_frame_max -| window.keys.count,
             frame.handlers.len - frame.handler_count,
+            host.records.hit_record_count_frame_max -| used.hits,
+            host.a11y.element_count_max -| used.a11y,
         ),
     };
     const start_nodes = window.node_count;
@@ -187,6 +190,23 @@ pub fn render(
     assert(walker.stats.pushes <= limits.push_count_max);
     if (walker.stats.truncated > 0) assert(walker.stats.bound != null);
     return walker.stats;
+}
+
+const UsedRecords = struct { hits: u32, a11y: u32 };
+
+// `frame.hit_count` and `frame.a11y_count` stay zero until emit, so count what the host
+// already built before this reply to bound generated buttons against remaining capacity.
+fn usedButtonRecords(window: *const gooey.internals.window.Window) UsedRecords {
+    assert(window.node_count <= window.nodes.len);
+    var hits: u32 = 0;
+    var a11y: u32 = 0;
+    for (window.nodes[0..window.node_count]) |*node| {
+        if (node.hit) hits += 1;
+        if (node.a11y != null) a11y += 1;
+    }
+    assert(hits <= window.node_count);
+    assert(a11y <= window.node_count);
+    return .{ .hits = hits, .a11y = a11y };
 }
 
 fn Walker(comptime limits: Limits) type {
@@ -714,4 +734,91 @@ test "evaluated props render and a null required prop drops its component" {
     const stats = try harness.frame("root = Stack([Text(\"a\" + 1), Text($unset)])\n");
     try std.testing.expectEqual(@as(u32, 2), stats.visits);
     try std.testing.expectEqual(@as(u32, 0), stats.truncated);
+}
+
+fn TightButtonApp(comptime hit_max: u32, comptime a11y_max: u32) type {
+    const State = struct {
+        stack: [test_limits.render.stack_count_max]Item = undefined,
+        evaluator: *TestEvaluator = undefined,
+        root: Value = evaluate.null_value,
+        host_hits: u32 = 0,
+        host_a11y: u32 = 0,
+        stats: Stats = .{},
+    };
+    const renderFn = struct {
+        fn run(cx: *Cx) void {
+            const state = cx.state(State);
+            for (0..state.host_hits) |index| {
+                cx.render(ui.box(.{ .key = .{ .index = index } }, .{}));
+            }
+            for (0..state.host_a11y) |_| {
+                cx.render(ui.box(.{ .a11y = .{ .role = .group, .label = "host" } }, .{}));
+            }
+            state.stats = render(cx, test_limits.render, &state.evaluator.store, state.root, &.{
+                .on_button = null,
+                .stack = &state.stack,
+            });
+        }
+    }.run;
+    const app_limits: gooey.ResourceLimits = blk: {
+        var limits = test_app_limits;
+        limits.records.hit_record_count_frame_max = hit_max;
+        limits.a11y.element_count_max = a11y_max;
+        break :blk limits;
+    };
+    return gooey.App(State, renderFn, .{
+        .title = "openui tight button test",
+        .width = 400,
+        .height = 400,
+        .limits = app_limits,
+    });
+}
+
+// Goal: buttons truncate against remaining hit-record and accessibility capacity, even
+// when keys and handlers have ample room and the host already emitted records before the
+// reply. Method: run a full tick including emit under tight hit and a11y caps.
+test "button cap honors remaining hit-record and accessibility headroom" {
+    const source = "root = Stack([Button(\"a\"), Button(\"b\"), Button(\"c\"), Button(\"d\")])";
+    const program = try std.testing.allocator.create(TestProgram);
+    defer std.testing.allocator.destroy(program);
+    program.initInPlace();
+    try program.build(source, root_component);
+
+    const evaluator = try std.testing.allocator.create(TestEvaluator);
+    defer std.testing.allocator.destroy(evaluator);
+    evaluator.initInPlace();
+    const eval = evaluator.run(program, &test_options);
+    try std.testing.expectEqual(@as(?evaluate.Limit, null), eval.limit);
+
+    // Hit-record bound: 3 total, 1 used by host -> 2 reply buttons fit, 2 truncate.
+    const HitApp = TightButtonApp(3, 16);
+    const hit_app = try std.testing.allocator.create(HitApp);
+    defer std.testing.allocator.destroy(hit_app);
+    try hit_app.initHeadless(std.testing.allocator, std.testing.io, .{ .scale_factor = 1 });
+    defer hit_app.deinitHeadless();
+    hit_app.state.evaluator = evaluator;
+    hit_app.state.root = eval.root;
+    hit_app.state.host_hits = 1;
+    hit_app.window.render_requested = true;
+    hit_app.tick(0);
+    try std.testing.expectEqual(@as(u32, 2), hit_app.state.stats.buttons);
+    try std.testing.expectEqual(@as(u32, 2), hit_app.state.stats.truncated);
+    try std.testing.expectEqual(Bound.button_count, hit_app.state.stats.bound.?);
+    try std.testing.expectEqual(@as(u32, 3), hit_app.window.rendered().hit_count);
+
+    // Accessibility bound: 3 total, 2 used by host -> 1 reply button fits, 3 truncate.
+    const A11yApp = TightButtonApp(16, 3);
+    const a11y_app = try std.testing.allocator.create(A11yApp);
+    defer std.testing.allocator.destroy(a11y_app);
+    try a11y_app.initHeadless(std.testing.allocator, std.testing.io, .{ .scale_factor = 1 });
+    defer a11y_app.deinitHeadless();
+    a11y_app.state.evaluator = evaluator;
+    a11y_app.state.root = eval.root;
+    a11y_app.state.host_a11y = 2;
+    a11y_app.window.render_requested = true;
+    a11y_app.tick(0);
+    try std.testing.expectEqual(@as(u32, 1), a11y_app.state.stats.buttons);
+    try std.testing.expectEqual(@as(u32, 3), a11y_app.state.stats.truncated);
+    try std.testing.expectEqual(Bound.button_count, a11y_app.state.stats.bound.?);
+    try std.testing.expectEqual(@as(u32, 3), a11y_app.window.rendered().a11y_count);
 }

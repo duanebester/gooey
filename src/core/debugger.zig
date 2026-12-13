@@ -431,7 +431,9 @@ fn paintOverlay(window: *Window, state: *Debugger) void {
         .window = window,
         .clip_depth = 0,
         .culled = false,
-        .painter = .{ .bounds = .{ .x = 0, .y = 0, .width = window.width, .height = window.height } },
+        .painter = .{
+            .bounds = .{ .x = 0, .y = 0, .width = window.width, .height = window.height },
+        },
     };
     const painter = &paint_target.painter;
     const text = Text{ .painter = painter, .size = text_size };

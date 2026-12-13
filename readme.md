@@ -51,7 +51,7 @@ and Dark themes.
 Fetch the release and commit `build.zig.zon` so everyone builds against the same revision.
 
 ```bash
-zig fetch --save git+https://github.com/duanebester/gooey#v0.7.0
+zig fetch --save git+https://github.com/duanebester/gooey#v0.7.1
 ```
 
 Use examples from the same tag as your dependency. If you are upgrading from v0.6.11,
@@ -1222,9 +1222,10 @@ field. Peaks accumulate even with the panel closed. The bars show peak use again
   completion ring rounds its capacity up to a power of two.
 
 `Try` suggests a single override with 25% above the observed peak, cutting the current limit
-by at most half. Gooey checks the proposed budget with and without debugger headroom. It never
-resizes pools. Exercise your busiest screens and replay the workload after changing a limit:
-the session peak is a starting point, not a bound on future use.
+by at most half or raising a pool above 80% peak. Gooey checks the proposed budget with and
+without debugger headroom. It never resizes pools. Exercise your busiest screens and replay
+the workload after changing a limit: the session peak is a starting point, not a bound on
+future use.
 
 `gooey.log` works on native and WASM without configuration:
 

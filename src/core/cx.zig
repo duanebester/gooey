@@ -455,7 +455,8 @@ pub const Cx = opaque {
         node.cursor = box.style.cursor;
         node.hit = box.key != null or scroll_handle != null or box.focusable or
             box.on_click != null or box.on_click_outside != null or box.on_key != null or
-            box.on_context_menu != null or box.key_context != null or box.actions.len > 0 or box.style.cursor != null;
+            box.on_context_menu != null or box.key_context != null or box.actions.len > 0 or
+            box.style.cursor != null;
         if (box.a11y) |*a11y| {
             node.a11y = copyA11y(frame, a11y, window.limits.a11y.value_bytes_max);
         }

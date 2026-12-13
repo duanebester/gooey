@@ -10,7 +10,7 @@ const jobs_max: u32 = 64;
 const minutes_max: u32 = 7 * 24 * 60;
 const seed_timeout_seconds = process.seed_timeout_seconds;
 const progress_interval_seconds: u32 = 60;
-const stderr_bytes_max: usize = 4 * 1024 * 1024;
+const stderr_bytes_max = process.stderr_bytes_max;
 const stderr_tail_bytes_max: usize = 16 * 1024;
 const failure_report_bytes_max: usize = 4 * 1024;
 /// Failing seeds the final report repeats on stderr; `results.txt` keeps every one.
