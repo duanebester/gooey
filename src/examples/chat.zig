@@ -188,10 +188,6 @@ pub fn render(cx: *Cx) void {
     const log = cx.id(.{ .name = "log" });
     const list = log.child(.{ .name = rooms[state.selected] });
     const input = log.child(.{ .name = "composer" }).child(.{ .name = rooms[state.selected] });
-    var handlers: [rooms.len]gooey.Handler = undefined;
-    for (&handlers, 0..) |*handler, index| {
-        handler.* = cx.on(State.select, .{ .arg = @as(u32, @intCast(index)) });
-    }
     cx.render(ui.box(.{ .key = .{ .name = "log" }, .style = .{
         .width = .fill,
         .height = .fill,
@@ -205,9 +201,8 @@ pub fn render(cx: *Cx) void {
             components.Select{
                 .key = "station",
                 .accessible_name = "Conversation",
-                .options = &rooms,
+                .options = components.choices(&rooms, State.select),
                 .selected = state.selected,
-                .on_select = &handlers,
             },
         }),
         components.List(Row){

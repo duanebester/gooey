@@ -259,6 +259,7 @@ fn pinCx() void {
         _ = @TypeOf(Cx.focusVisibleWithin);
         _ = @TypeOf(Cx.requestRenderAfter);
         _ = @TypeOf(Cx.now);
+        _ = @as(fn (*const Cx) u64, Cx.frame_number);
         _ = @TypeOf(Cx.limits);
         _ = @TypeOf(Cx.bounds);
         _ = @TypeOf(Cx.scroll);
@@ -330,12 +331,12 @@ fn pinExact() void {
             "richLabel",    "Link",          "row",
         });
         expectDecls(gooey.Cx, "gooey.Cx", &.{
-            "ScrollPosition", "state",           "titleBarInset",      "fontMetrics", "theme",
-            "hovered",        "focused",         "requestRenderAfter", "now",         "limits",
-            "bounds",         "scroll",          "drag",               "on",          "retain",
-            "get",            "release",         "render",             "measureText", "TextSize",
-            "measureRich",    "pointerPosition", "focusVisibleWithin", "safeArea",    "id",
-            "beginBox",       "endBox",          "fmt",
+            "ScrollPosition", "state",           "titleBarInset",      "fontMetrics",  "theme",
+            "hovered",        "focused",         "requestRenderAfter", "now",          "limits",
+            "bounds",         "scroll",          "drag",               "on",           "retain",
+            "get",            "release",         "render",             "measureText",  "TextSize",
+            "measureRich",    "pointerPosition", "focusVisibleWithin", "safeArea",     "id",
+            "beginBox",       "endBox",          "fmt",                "frame_number",
         });
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",

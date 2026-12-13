@@ -383,6 +383,7 @@ The `Cx` methods:
 | `cx.theme()`, `cx.fontMetrics()`     | The active theme and base font metrics.                  |
 | `cx.requestRenderAfter(delay_ms)`    | Render again by then; renew it every frame you need it.  |
 | `cx.now()`                           | The tick's clock in nanoseconds; use differences.        |
+| `cx.frame_number()`                  | The window's build number, starting at one.              |
 | `cx.bounds(id)`                      | A keyed element's bounds in the last laid-out frame.     |
 | `cx.scroll(id)`                      | A keyed scroll box's offset and last viewport.           |
 | `cx.measureText(text, style, width)` | The size `ui.text` takes at that width, to size rows.    |
@@ -994,24 +995,23 @@ transient state, such as whether a `Select`'s menu or a `ContextMenu` is open an
 `Tooltip`'s hover timing. Whether a `Modal` shows is the app's decision, so the app owns
 `open`.
 
-`Select` takes one handler per option. From `nested_overlay.zig`:
-
-```zig
-        var on_select: [options.len]Handler = undefined;
-        for (&on_select, 0..) |*handler, index| {
-            handler.* = cx.on(State.selectOption, .{ .arg = @as(u32, @intCast(index)) });
-        }
-```
+`Select` and `RadioGroup` take a fixed list and a root method. The method receives a `u32`
+position in that fixed list or an enum tag in declaration order, optionally followed by
+`*gooey.Effects`. `selected` is still a position. From `nested_overlay.zig`:
 
 ```zig
             Select{
                 .key = "nested-select",
-                .options = &options,
-                .on_select = &on_select,
+                .options = components.choices(&options, State.selectOption),
                 .selected = state.selected,
                 .width = 280,
             },
 ```
+
+For distinct callbacks, entity targets or runtime lists, move the old labels and handlers into
+`.options = .{ .each = .{ .labels = labels, .handlers = handlers, .revision = revision } }`.
+Change `revision` whenever the mapping changes. A release cannot select a replacement row.
+Bind stable values for dynamic lists: a method must never index a changed list with an old position.
 
 A `List` row has an `index: u32` field and declares either one height for every row
 (`pub const row_height`) or a height per row (`pub fn height(cx, index, width)` with
