@@ -6,6 +6,32 @@ const packed_frame = @import("../core/packed_frame.zig");
 const record_dump = @import("record_dump.zig");
 
 const assert = std.debug.assert;
+const Window = @import("../core/window.zig").Window;
+
+pub const quiescence_round_max: u32 = 32;
+
+/// Future deadlines need a clock advance. Only work due now blocks observation.
+pub fn busy_reason(win: *const Window, now_ns: u64) ?[]const u8 {
+    assert(win.phase == .idle);
+    assert(now_ns >= win.now_ns);
+    if (win.frame_in_flight.load(.acquire)) return "a frame is in flight";
+    if (win.awaiting_flip) return "a presented frame awaits its flip";
+    if (win.render_requested) return "a render is requested";
+    if (win.queue.count > 0) return "events are queued";
+    if (ring_pending(win)) return "completions are pending";
+    if (win.renderDeadlineNs()) |deadline| {
+        if (deadline <= now_ns) return "a render deadline is due";
+    }
+    return null;
+}
+
+pub fn ring_pending(win: *const Window) bool {
+    const ring = &win.completions;
+    const head = ring.head.load(.acquire);
+    const tail = ring.tail.load(.monotonic);
+    assert(head -% tail <= ring.slots.len);
+    return head != tail;
+}
 
 const Lifecycle = enum(u8) {
     running,

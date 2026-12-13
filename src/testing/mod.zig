@@ -12,6 +12,9 @@ pub const NullRenderer = test_backend.NullRenderer;
 
 pub const allocator = std.testing.allocator;
 
+pub const SimulationStep = @import("simulation.zig").Step;
+pub const simulate = @import("simulation.zig").simulate;
+
 const geometry = @import("../geometry/mod.zig");
 
 pub fn expectColorEqual(expected: geometry.Color, actual: geometry.Color) !void {
