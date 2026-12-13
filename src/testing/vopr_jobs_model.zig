@@ -110,8 +110,24 @@ pub const Row = struct {
 
 pub const Status = enum { idle, spawned, refused, cancel_sent, result, ended };
 
+// Final rows lose callback order, especially when a chained job reuses a row. One drain
+// delivers at most four results and three ends. Keep that many callbacks in each state
+// (at most 140 bytes), compared after each action before another drain can overwrite them.
+const Callback = struct {
+    id: gooey.JobId,
+    data: union(enum) { result: Work.Result, done: EndOutcome },
+};
+
+comptime {
+    assert(@sizeOf(Callback) <= 20);
+}
+
 pub const State = struct {
     rows: [row_count]Row = @splat(.empty),
+    callbacks: [entry_count_max]Callback = @splat(.{
+        .id = Row.empty.id,
+        .data = .{ .done = .finished },
+    }),
     spawned: u32 = 0,
     refused: u32 = 0,
     results: u32 = 0,
@@ -138,6 +154,10 @@ pub const State = struct {
     pub fn onResult(self: *State, effects: *Effects) void {
         const result = effects.jobResult(Work).?;
         assert(effects.jobDone() == null);
+        self.callbacks[(self.results + self.ended) % entry_count_max] = .{
+            .id = effects.jobId().?,
+            .data = .{ .result = result.* },
+        };
         self.results += 1;
         self.status = .result;
         const row = runningRow(self, effects.jobId().?) orelse {
@@ -152,6 +172,15 @@ pub const State = struct {
     pub fn onDone(self: *State, effects: *Effects) void {
         const done = effects.jobDone().?;
         assert(std.meta.eql(done.id, effects.jobId().?));
+        const outcome: EndOutcome = switch (done.outcome) {
+            .finished => .finished,
+            .cancelled => .cancelled,
+            .failed => .failed,
+        };
+        self.callbacks[(self.results + self.ended) % entry_count_max] = .{
+            .id = done.id,
+            .data = .{ .done = outcome },
+        };
         self.ended += 1;
         self.status = .ended;
         const row = runningRow(self, done.id) orelse {
@@ -347,6 +376,12 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             runs_deferred: u32,
             runs_batched: u32,
             results_held_max: u32,
+            results_ascending: u32,
+            results_descending: u32,
+            ends_ascending: u32,
+            ends_descending: u32,
+            input_before_result: u32,
+            input_after_result: u32,
 
             const zero: Stats = std.mem.zeroes(Stats);
 
@@ -356,14 +391,18 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
                     "{d} results delivered, {d} dropped, {d} posts refused, at most {d} " ++
                     "held; ends: {d} finished, {d} cancelled, {d} failed; cancels: {d} " ++
                     "skipped, {d} interrupting, {d} late, {d} stale (free), {d} stale " ++
-                    "(reused), {d} in delivery; {d} runs deferred, {d} batched", .{
+                    "(reused), {d} in delivery; {d} runs deferred, {d} batched; " ++
+                    "slot pairs ascending/descending: results {d}/{d}, ends {d}/{d}; " ++
+                    "input cancels before/after result delivery {d}/{d}", .{
                     self.spawned,              self.chained,             self.chained_full,
                     self.refused,              self.results_delivered,   self.results_dropped,
                     self.posts_refused,        self.results_held_max,    self.finished,
                     self.cancelled,            self.failed,              self.cancels_skipped,
                     self.cancels_interrupting, self.cancels_late,        self.cancels_stale_free,
                     self.cancels_stale_reused, self.cancels_in_delivery, self.runs_deferred,
-                    self.runs_batched,
+                    self.runs_batched,         self.results_ascending,   self.results_descending,
+                    self.ends_ascending,       self.ends_descending,     self.input_before_result,
+                    self.input_after_result,
                 });
             }
         };
@@ -419,16 +458,16 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             _ = published;
             assert(window.queue.count == 0);
             const frame = window.rendered();
-            var inbox: [entry_count_max]Entry = undefined;
-            const inbox_count = self.entry_count;
-            @memcpy(inbox[0..inbox_count], self.entries[0..inbox_count]);
-            self.entry_count = 0;
             for (self.pending[0..self.pending_count]) |*action| {
                 const events = vopr_events.lower(action);
                 for (events.slice()) |*event| self.route(frame, event);
             }
             self.pending_count = 0;
-            for (inbox[0..inbox_count]) |*entry| self.deliver(entry);
+            // Neither input nor a chained spawn can post until runQueued or a worker turn.
+            const first = self.expected.results + self.expected.ended;
+            for (self.entries[0..self.entry_count]) |*entry| self.deliver(entry);
+            self.entry_count = 0;
+            self.count_orders(first);
             if (runs == .main_thread) self.runQueued();
             checkRing(self, window);
             checkPool(self, &window.jobs);
@@ -436,6 +475,11 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
 
         pub fn check(self: *const Self, state: *const State, step_index: u64) void {
             if (std.meta.eql(self.expected, state.*)) return;
+            for (&self.expected.callbacks, &state.callbacks, 0..) |*expected, *actual, index| {
+                if (std.meta.eql(expected.*, actual.*)) continue;
+                std.debug.panic("vopr jobs step {d}: callback ring[{d}] expected {any}, " ++
+                    "got {any}", .{ step_index, index, expected.*, actual.* });
+            }
             const expected = &self.expected;
             std.debug.panic("vopr jobs model: after step {d} the app shows {d} spawned, " ++
                 "{d} refused, {d} results, {d} ended, {d} stray, status {t}; the model " ++
@@ -525,6 +569,36 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             self.entry_count += 1;
         }
 
+        // At most 21 pairs in the current drain. Exclude suppressed callbacks and never
+        // count two results from the same worker as a competing order.
+        fn count_orders(self: *Self, first: u32) void {
+            const end_index = self.expected.results + self.expected.ended;
+            assert(first <= end_index);
+            assert(end_index - first <= entry_count_max);
+            for (first..end_index) |index| {
+                const a = &self.expected.callbacks[index % entry_count_max];
+                for (index + 1..end_index) |other| {
+                    const b = &self.expected.callbacks[other % entry_count_max];
+                    if (a.id.slot == b.id.slot) continue;
+                    const ascending = a.id.slot < b.id.slot;
+                    if (a.data == .result and b.data == .result) {
+                        if (ascending) {
+                            self.counts.results_ascending += 1;
+                        } else {
+                            self.counts.results_descending += 1;
+                        }
+                    }
+                    if (a.data == .done and b.data == .done) {
+                        if (ascending) {
+                            self.counts.ends_ascending += 1;
+                        } else {
+                            self.counts.ends_descending += 1;
+                        }
+                    }
+                }
+            }
+        }
+
         fn deliver(self: *Self, entry: *const Entry) void {
             const slot = &self.slots[entry.slot];
             assert(slot.busy);
@@ -539,6 +613,11 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
                         return;
                     }
                     self.counts.results_delivered += 1;
+                    const index = self.expected.results + self.expected.ended;
+                    self.expected.callbacks[index % entry_count_max] = .{
+                        .id = id,
+                        .data = .{ .result = entry.result },
+                    };
                     self.appResult(id, &entry.result);
                 },
                 .done => {
@@ -552,6 +631,11 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
                     }
                     slot.busy = false;
                     slot.generation +%= 1;
+                    const index = self.expected.results + self.expected.ended;
+                    self.expected.callbacks[index % entry_count_max] = .{
+                        .id = id,
+                        .data = .{ .done = outcome },
+                    };
                     self.appDone(id, outcome);
                 },
             }
@@ -720,6 +804,26 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
             }
         }
 
+        fn count_input_cancel(self: *Self, row: *const Row) void {
+            if (row.status != .running) return;
+            assert(row.id.slot < slot_count);
+            if (self.slots[row.id.slot].cancel) return;
+            // Classify relative to the first result so one cancel cannot satisfy both gates.
+            if (row.result_count > 0) {
+                self.counts.input_after_result += 1;
+                return;
+            }
+            assert(self.entry_count <= entry_count_max);
+            for (self.entries[0..self.entry_count]) |*entry| {
+                if (entry.slot != row.id.slot) continue;
+                assert(entry.generation == row.id.generation);
+                if (entry.kind == .result) {
+                    self.counts.input_before_result += 1;
+                    return;
+                }
+            }
+        }
+
         fn activate(self: *Self, button: ButtonKind) void {
             if (button == .cancel) assert(button.cancel < row_count);
             assert(self.expected.stray == 0);
@@ -727,6 +831,7 @@ pub fn JobsModel(comptime runs: jobs.Mode) type {
                 .spawn => self.appSpawn(false),
                 .spawn_chain => self.appSpawn(true),
                 .cancel => |row| {
+                    self.count_input_cancel(&self.expected.rows[row]);
                     self.appCancel(row);
                     self.expected.status = .cancel_sent;
                 },
@@ -922,4 +1027,82 @@ fn unite(a: Rect, b: Rect) Rect {
         .width = @max(a.x + a.width, b.x + b.width) - x,
         .height = @max(a.y + a.height, b.y + b.height) - y,
     };
+}
+
+const CancelTiming = enum { input_before, first_result, input_after };
+
+// Exhaust the six shuffles of two workers, preserving post before end for each. Cancel
+// worker 1 by input on either side of the drain, or from worker 0's result in the drain.
+// These 18 short schedules use ordinary actions without consuming any seed replay bytes.
+test "jobs: competing posts and ends across a cancellation boundary" {
+    for ([_][4]u1{
+        .{ 0, 0, 1, 1 },
+        .{ 0, 1, 0, 1 },
+        .{ 0, 1, 1, 0 },
+        .{ 1, 0, 0, 1 },
+        .{ 1, 0, 1, 0 },
+        .{ 1, 1, 0, 0 },
+    }) |order| {
+        for (std.enums.values(CancelTiming)) |timing| try check_order(order, timing);
+    }
+}
+
+fn check_order(order: [4]u1, timing: CancelTiming) !void {
+    const Simulation = vopr.Vopr(App, JobsModel(.stepped));
+    const bytes: [64]u8 = @splat(0);
+    var smith: std.testing.Smith = .{ .in = &bytes };
+
+    const simulation = try std.testing.allocator.create(Simulation);
+    defer std.testing.allocator.destroy(simulation);
+
+    try simulation.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    defer simulation.deinit();
+
+    const tab: Action = .{ .key = .{ .key = .tab, .modifiers = .{} } };
+    const press: Action = .{ .key = .{ .key = .space, .modifiers = .{} } };
+    // Activate Spawn twice, then move focus past Spawn chain and Cancel 0 to Cancel 1.
+    for ([_]Action{ tab, press, press, tab, tab, tab, .tick_main }) |action| {
+        simulation.perform(action);
+    }
+    const app = &simulation.driver.app.state;
+    try std.testing.expectEqual(2, app.spawned);
+    var turn: Action.JobStep = .{
+        .slot = 0,
+        .kind = .start,
+        .value = 0,
+        .cancel_row = 0,
+        .outcome = .finished,
+    };
+    simulation.perform(.{ .job = turn });
+    turn.slot = 1;
+    simulation.perform(.{ .job = turn });
+    var posted = [2]bool{ false, false };
+    for (order) |slot| {
+        turn.slot = slot;
+        turn.kind = if (posted[slot]) .end else .post;
+        turn.value = 10 + turn.slot;
+        turn.cancel_row = if (slot == 0 and timing == .first_result) 2 else 0;
+        simulation.perform(.{ .job = turn });
+        posted[slot] = true;
+    }
+    if (timing == .input_before) simulation.perform(press);
+    simulation.perform(.tick_main);
+    if (timing == .input_after) simulation.perform(press);
+    simulation.quiesce();
+
+    // Worker 1 keeps its result if it posts first, but escapes cancellation only if
+    // it also ends before worker 0 posts. Input already queued beats the whole inbox.
+    const delivered = switch (timing) {
+        .input_before => false,
+        .first_result => order[0] == 1,
+        .input_after => true,
+    };
+    const finished = delivered and (timing == .input_after or order[1] == 1);
+    try std.testing.expectEqual(2, app.ended);
+    try std.testing.expectEqual(RowStatus.finished, app.rows[0].status);
+    try std.testing.expectEqual(10, app.rows[0].value_last);
+    try std.testing.expectEqual(if (delivered) @as(u32, 11) else 0, app.rows[1].value_last);
+    const status: RowStatus = if (finished) .finished else .cancelled;
+    try std.testing.expectEqual(status, app.rows[1].status);
+    if (timing == .input_after) try std.testing.expectEqual(Status.cancel_sent, app.status);
 }
