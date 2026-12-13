@@ -29,6 +29,8 @@ and Dark themes.
 - **Static memory.** Each app declares a resource budget at compile time. Gooey reserves
   everything before the first frame, never grows it, and fails fast naming the pool that ran
   out.
+- **[Deterministic simulation with VOPR](#deterministic-simulation-with-vopr).** Replay
+  thousands of UI interactions from a single seed, without a window or GPU.
 - **Flexbox-style layout** with keyed identity, scrolling, popovers, and modals.
 - **Text input with IME**, undo, selection, and clipboard through the text engines.
 - **Components** (buttons, checkboxes, selects, modals, virtual lists, text inputs, a code
@@ -150,6 +152,36 @@ build on every desktop platform. On an EVE panel (`-Dlinux-backend=eve`), `count
 are the board demos and the only examples it builds: an EVE app needs `.embedded` (or limits
 as small), whose fullest frame fits the chip's 1536-command display list. Other profiles are
 refused at compile time.
+
+## Deterministic simulation with VOPR
+
+Can a keystroke reach a button behind a dialog while the dialog is still visible?
+**VOPR caught exactly that.** In the nested overlay example, seed 6 restored focus to the
+button before Gooey presented the frame that removed the dialog. Gooey now blocks keyboard
+input to the button until that frame appears.
+
+Replay the sequence against the fix from a Gooey checkout:
+
+```bash
+zig build vopr -- --app nested_overlay 6 --require-coverage
+```
+
+VOPR drives two copies of the app through 12,000 steps with the same generated inputs and
+virtual clock. It compares the copies for determinism. A separate model checks what *should*
+happen, so even a bug that repeats perfectly can fail the run.
+
+Try switching conversations while a reply streams in [Fieldnotes](src/testing/vopr_chat_model.zig):
+
+```bash
+zig build vopr -- --app chat 1 --require-coverage
+```
+
+This seed switches conversations 46 times during streaming. In 21 cases a reply finishes
+while another conversation is open. The model checks that the reply stays with its sender's
+conversation. `--require-coverage` fails if the run stops exercising required behavior.
+
+CI runs fixed seeds across 18 workloads. Longer random runs are manual. See
+[Testing and CI](#testing-and-ci) for running a soak and replaying a failure.
 
 ## Building blocks
 
