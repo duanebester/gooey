@@ -47,6 +47,21 @@ const scroll_axes_minimum = .{
     .right_clamps = 10,
 };
 
+const jobs_minimum = .{
+    .results_delivered = 10,
+    .results_dropped = 1,
+    .cancels_interrupting = 1,
+    .cancels_stale_reused = 1,
+    .posts_refused = 1,
+    .results_ascending = 1,
+    .results_descending = 1,
+    .ends_ascending = 1,
+    .ends_descending = 1,
+    .input_before_result = 1,
+    .input_after_result = 1,
+    .cancels_in_delivery = 1,
+};
+
 // One comparison per named counter after each 12,000-step replay. No frame work or storage.
 pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !void {
     const minimum = comptime switch (workload) {
@@ -83,13 +98,7 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
         .text_area => text_area_minimum,
         .images => .{ .landed = 1, .failed = 1, .landed_offscreen = 1, .scale_clears = 1 },
         .file_dialog => .{ .selected_many = 1, .cancelled = 1, .failed = 1, .refused_full = 1 },
-        .jobs => .{
-            .results_delivered = 10,
-            .results_dropped = 1,
-            .cancels_interrupting = 1,
-            .cancels_stale_reused = 1,
-            .posts_refused = 1,
-        },
+        .jobs => jobs_minimum,
         .jobs_main_thread => .{
             .results_delivered = 10,
             .cancelled = 1,
