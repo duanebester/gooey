@@ -1,8 +1,7 @@
 //! The budget this package's own tests, conformance run, and simulation build against.
 //! Not exported: apps choose their own values (see the "Resource limits" section of the
 //! package README). Small on purpose, so boundary tests reach every limit quickly.
-const ResourceLimits = @import("gooey").ResourceLimits;
-const GenUILimits = ResourceLimits.OpenUI;
+const GenUILimits = @import("limits.zig").GenUILimits;
 
 pub const limits: GenUILimits = .{
     .program = .{

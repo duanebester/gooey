@@ -167,6 +167,11 @@ test "suggestions respect observed peaks, input burst minimum and ring rounding"
     var limits = ResourceLimits.small;
     try testing.expectEqual(null, suggestion(&limits, 0, .{}));
     try testing.expectEqual(1024, suggestion(&limits, 0, .{ .peak = 21 }).?);
+    const exact = comptime ResourceLimits.small.with_demand(.{ .elements = 1024 });
+    const combined = exact.with_demand(.{ .elements = 1 });
+    try testing.expectEqual(1024, suggestion(&exact, 0, .{ .peak = 21 }).?);
+    try testing.expectEqual(null, suggestion(&combined, 0, .{ .peak = 21 }));
+    try testing.expectEqual(capacity(&limits, 0), capacity(&combined, 0));
     try testing.expectEqual(80, suggestion(&limits, 10, .{ .peak = 64 }).?);
     limits.entities.count_per_type_max = 65;
     try testing.expectEqual(33, suggestion(&limits, 10, .{ .peak = 1 }).?);

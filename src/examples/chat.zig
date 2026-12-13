@@ -11,12 +11,12 @@ const Button = components.Button;
 const rooms = [_][]const u8{ "Summit station", "North ridge", "Lake basin" };
 const history_count = 1000;
 const sends_max = 16;
-const limits = blk: {
+const Budget = openui.Budget(blk: {
     var value = gooey.ResourceLimits.standard;
-    value.openui = .chat;
     value.text.input.bytes_max = 256;
     break :blk value;
-};
+}, .chat);
+const limits = Budget.limits;
 
 pub const App = gooey.App(State, render, .{
     .title = "Fieldnotes",
@@ -58,7 +58,7 @@ const Replay = struct {
 
 comptime {
     assert(Replay.posts_max <= limits.events.job_result_count_max);
-    assert(response.len <= limits.openui.?.program.source_bytes_max);
+    assert(response.len <= Budget.openui.program.source_bytes_max);
     assert(history_count + 2 * sends_max <= components.list_count_max);
 }
 
@@ -93,7 +93,7 @@ pub const State = struct {
     busy: bool = false,
     owner: ?u32 = null,
     job: ?gooey.JobId = null,
-    reply: openui.Reply(limits.openui.?) = undefined,
+    reply: Budget.Reply = undefined,
 
     pub fn select(self: *State, index: u32) void {
         assert(index < rooms.len);
@@ -387,7 +387,7 @@ test "drafts survive editor storage reuse and dismissal; discard stays local" {
 test "replay parses at each chunk boundary and finishes without a limit" {
     const testing = std.testing;
 
-    const reply = try testing.allocator.create(openui.Reply(limits.openui.?));
+    const reply = try testing.allocator.create(Budget.Reply);
     defer testing.allocator.destroy(reply);
 
     reply.init_in_place();

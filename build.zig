@@ -282,6 +282,7 @@ pub fn build(b: *std.Build) void {
         addGoldens(b, target, optimize, .{ .objc = objc_mod }, test_step);
         test_step.dependOn(&run_charts_tests.step);
         test_step.dependOn(&run_openui_tests.step);
+        add_budget_check(b, mod, openui_mod, test_step);
         test_step.dependOn(&run_objc_tests.step);
         test_step.dependOn(&run_compare_tests.step);
         test_step.dependOn(&run_bench_tests.step);
@@ -765,6 +766,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_components_tests.step);
         test_step.dependOn(&run_charts_tests.step);
         test_step.dependOn(&run_openui_tests.step);
+        add_budget_check(b, mod, openui_mod, test_step);
         test_step.dependOn(&run_watcher_tests.step);
         addGoldens(b, target, optimize, .{
             .linux_backend = linux_backend,
@@ -1226,6 +1228,30 @@ pub fn linkSystemDeps(step: *std.Build.Step.Compile) void {
     if (os == .linux) {
         linkLinuxLibraries(step, .wayland_vulkan);
     }
+}
+
+fn add_budget_check(
+    b: *std.Build,
+    gooey: *std.Build.Module,
+    openui: *std.Build.Module,
+    tests: *std.Build.Step,
+) void {
+    const invalid = b.addObject(.{
+        .name = "over_budget",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("openui/fixtures/over_budget.zig"),
+            .target = gooey.resolved_target.?,
+            .imports = &.{
+                .{ .name = "gooey", .module = gooey },
+                .{ .name = "gooey-openui", .module = openui },
+            },
+        }),
+    });
+    invalid.expect_errors = .{
+        .contains = "ResourceLimits.paint.glyph_count_frame_max = 8192 is below " ++
+            "the required minimum 8193",
+    };
+    tests.dependOn(&invalid.step);
 }
 
 // Keep the reference build isolated so timing it doesn't build the other examples.

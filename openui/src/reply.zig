@@ -26,7 +26,7 @@ const evaluate = @import("evaluate.zig");
 const render_mod = @import("render.zig");
 
 const assert = std.debug.assert;
-const GenUILimits = gooey.ResourceLimits.OpenUI;
+const GenUILimits = @import("limits.zig").GenUILimits;
 const Value = evaluate.Value;
 
 const standard_options: evaluate.Options = .{
@@ -186,6 +186,11 @@ pub fn Reply(comptime limits: GenUILimits) type {
             on_button: ?gooey.Handler = null,
         }) render_mod.Stats {
             assert(self.text_bytes <= text_bytes_max);
+            // A reply must draw against the composed limits, not the bare host profile.
+            const needed = comptime limits.demand();
+            inline for (@typeInfo(@TypeOf(needed)).@"struct".field_names) |name| {
+                assert(@field(cx.limits().demand, name) >= @field(needed, name));
+            }
             self.update();
             assert(self.dirty == .clean);
             const store = &self.evaluator.store;
@@ -249,6 +254,7 @@ pub fn Reply(comptime limits: GenUILimits) type {
 }
 
 const test_limits = @import("test_limits.zig").limits;
+const host = gooey.ResourceLimits.small.with_demand(test_limits.demand());
 const TestReply = Reply(test_limits);
 
 fn createTestReply() !*TestReply {
@@ -322,7 +328,7 @@ test "press reports external steps with their arguments in click order" {
         fn render(cx: *gooey.Cx) void {
             _ = cx.state(State).reply.render(cx, .{});
         }
-    }.render, .{ .title = "press", .width = 800, .height = 600, .limits = .small });
+    }.render, .{ .title = "press", .width = 800, .height = 600, .limits = host });
     const app = try std.testing.allocator.create(App);
     defer std.testing.allocator.destroy(app);
     const reply = try createTestReply();
@@ -375,7 +381,7 @@ test "press after reset or a rebuild does nothing" {
         fn render(cx: *gooey.Cx) void {
             _ = cx.state(State).reply.render(cx, .{});
         }
-    }.render, .{ .title = "press", .width = 800, .height = 600, .limits = .small });
+    }.render, .{ .title = "press", .width = 800, .height = 600, .limits = host });
     const app = try std.testing.allocator.create(App);
     defer std.testing.allocator.destroy(app);
     const reply = try createTestReply();
