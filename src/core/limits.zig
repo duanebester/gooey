@@ -121,6 +121,7 @@ pub const ResourceLimits = struct {
         elements: u32 = 0,
         accessible_elements: u32 = 0,
         keys: u32 = 0,
+        hit_records: u32 = 0,
         handlers: u32 = 0,
         text_bytes: u32 = 0,
         glyphs: u32 = 0,
@@ -136,6 +137,7 @@ pub const ResourceLimits = struct {
                 .elements = prior.elements + add.elements,
                 .accessible_elements = prior.accessible_elements + add.accessible_elements,
                 .keys = prior.keys + add.keys,
+                .hit_records = prior.hit_records + add.hit_records,
                 .handlers = prior.handlers + add.handlers,
                 .text_bytes = prior.text_bytes + add.text_bytes,
                 .glyphs = prior.glyphs + add.glyphs,
@@ -286,6 +288,7 @@ pub const ResourceLimits = struct {
             .{ .build, "element_count_frame_max", demand.elements },
             .{ .a11y, "element_count_max", demand.accessible_elements },
             .{ .build, "key_count_frame_max", demand.keys },
+            .{ .records, "hit_record_count_frame_max", demand.hit_records },
             // Even a saturated sum fails: the handler ceiling is strictly below maxInt(u32).
             .{ .records, "handler_count_frame_max", demand.handlers +| handlers },
             .{ .build, "text_bytes_frame_max", demand.text_bytes },

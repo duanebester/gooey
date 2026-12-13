@@ -110,9 +110,10 @@ for name in nested_overlay text_area virtual_list_example accessible_form; do
 done
 ```
 
-The local `zig build vopr-gate` also passed all 16 workloads at 12,000 steps each. To repeat
-one, run `zig build vopr -- --app nested_overlay 6 --require-coverage` with a name and seed
-below. These are [observations, not the gate thresholds](../src/testing/vopr_coverage.zig).
+At `3ef41444`, `zig build vopr-gate` passed all 16 workloads at 12,000 steps each. The table
+records that revision's observations. For the current jobs gate, run
+`zig build vopr -- --app jobs 2 --require-coverage`. Seed 1 does not exercise the
+[required cross-job cancellation](../src/testing/vopr_coverage.zig).
 
 | Replay | What the local simulation exercised |
 | --- | --- |

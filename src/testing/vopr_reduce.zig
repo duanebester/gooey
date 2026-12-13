@@ -5,6 +5,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const vopr = @import("vopr.zig");
+const process = @import("vopr_process.zig");
 const diagnostics = @import("vopr_failure.zig");
 const Buffer = [diagnostics.report_bytes_max]u8;
 const Replay = struct { workload: vopr.Workload, seed: u64 };
@@ -67,17 +68,11 @@ fn probe(
         try std.fmt.bufPrint(&steps_text, "{d}", .{steps}),
     };
 
-    // Each pipe read shares the same deadline, even when the child keeps logging.
-    const deadline = std.Io.Clock.Timestamp.fromNow(init.io, .{
-        .raw = .fromSeconds(300),
-        .clock = .awake,
-    });
-
-    const result = try std.process.run(init.gpa, init.io, .{
+    const result = try process.run(init.gpa, init.io, &.{
         .argv = &argv,
-        .stdout_limit = .limited(16 * 1024),
-        .stderr_limit = .limited(16 * 1024),
-        .timeout = .{ .deadline = deadline },
+        .stdout_bytes_max = 16 * 1024,
+        .stderr_bytes_max = 16 * 1024,
+        .timeout = .fromSeconds(process.seed_timeout_seconds),
     });
     defer init.gpa.free(result.stdout);
     defer init.gpa.free(result.stderr);

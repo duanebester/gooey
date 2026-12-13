@@ -44,7 +44,7 @@ writer and discard partial JSON on error. Call `reset()` before feeding the next
 `.chat` accepts 64 KiB of source. A frame visits at most 2,048 components and emits at most
 1,024 elements and 6,144 text bytes, including repeated references and accessibility labels.
 The budget charges 1,032 elements and accessibility nodes (including eight surrounding
-boxes), 56 levels, 512 keys and handlers, and 6,144 text bytes and glyphs. Core also counts
+boxes), 56 levels, 512 keys, hit records and handlers, and 6,144 text bytes and glyphs. Core counts
 text-field handlers. The walk stack lives in the reply, not on the call stack.
 
 Charge every reply that can render in the same frame. Counts add and sibling depth takes

@@ -1,5 +1,6 @@
 const std = @import("std");
 const Workload = @import("vopr_workload.zig").Workload;
+const process = @import("vopr_process.zig");
 
 const assert = std.debug.assert;
 
@@ -7,7 +8,7 @@ const Io = std.Io;
 
 const jobs_max: u32 = 64;
 const minutes_max: u32 = 7 * 24 * 60;
-const seed_timeout_seconds: i64 = 300;
+const seed_timeout_seconds = process.seed_timeout_seconds;
 const progress_interval_seconds: u32 = 60;
 const stderr_bytes_max: usize = 4 * 1024 * 1024;
 const stderr_tail_bytes_max: usize = 16 * 1024;
@@ -88,11 +89,10 @@ pub fn main(init: std.process.Init) !void {
 fn soakAll(init: std.process.Init, options: *const Options) !u64 {
     const io = init.io;
     var revision_buffer: [64]u8 = undefined;
-    const revision = try read_revision(init, &revision_buffer);
 
     try Io.Dir.cwd().createDirPath(io, options.out_dir);
     var soak: Soak = undefined;
-    try soak.open(io, options, revision);
+    try soak.open(&init, options, &revision_buffer);
     defer soak.close();
 
     soak.log("soak: {d} min, {d} jobs, app {s}, vopr {s}\n", .{
@@ -104,6 +104,15 @@ fn soakAll(init: std.process.Init, options: *const Options) !u64 {
     var threads: [jobs_max]std.Thread = undefined;
     var started: u32 = 0;
     defer for (threads[0..started]) |thread| thread.join();
+    // On partial startup, stop further claims before joining the workers that did start.
+    errdefer {
+        soak.mutex.lockUncancelable(io);
+        const missing = options.jobs - started;
+        assert(soak.running >= missing);
+        soak.running -= missing;
+        soak.deadline = soak.start;
+        soak.mutex.unlock(io);
+    }
     while (started < options.jobs) : (started += 1) {
         threads[started] = try std.Thread.spawn(.{}, Soak.work, .{ &soak, init.gpa });
     }
@@ -114,11 +123,12 @@ fn soakAll(init: std.process.Init, options: *const Options) !u64 {
     return soak.failed;
 }
 
-fn read_revision(init: std.process.Init, buffer: *[64]u8) ![]const u8 {
-    const revision = std.process.run(init.gpa, init.io, .{
+fn read_revision(init: *const std.process.Init, buffer: *[64]u8) ![]const u8 {
+    const revision = process.run(init.gpa, init.io, &.{
         .argv = &.{ "git", "describe", "--match", "", "--always", "--abbrev=40", "--dirty" },
-        .stdout_limit = .limited(256),
-        .stderr_limit = .limited(4096),
+        .stdout_bytes_max = 256,
+        .stderr_bytes_max = 4096,
+        .timeout = .fromSeconds(10),
     }) catch |err| switch (err) {
         error.FileNotFound => return "unknown",
         else => return err,
@@ -210,10 +220,20 @@ const Soak = struct {
     observations: Observations,
     running: u32,
 
-    fn open(self: *Soak, io: Io, options: *const Options, revision: []const u8) !void {
+    fn open(
+        self: *Soak,
+        init: *const std.process.Init,
+        options: *const Options,
+        revision_buffer: *[64]u8,
+    ) !void {
         assert(options.minutes > 0);
-        assert(revision.len > 0);
-        self.revision = revision;
+        const io = init.io;
+        // Invalidate the last summary even if Git stalls or another report cannot open.
+        self.summary = try open_report(io, options.out_dir, "summary.txt", .replace);
+        errdefer self.summary.close(io);
+
+        self.revision = try read_revision(init, revision_buffer);
+        assert(self.revision.len > 0);
         self.io = io;
         self.options = options;
         self.mutex = .init;
@@ -232,8 +252,6 @@ const Soak = struct {
         self.progress = try open_report(io, options.out_dir, "progress.log", .append);
         errdefer self.progress.close(io);
         self.progress_len = try self.progress.length(io);
-        // An interrupted run must not leave a previous run's summary looking current.
-        self.summary = try open_report(io, options.out_dir, "summary.txt", .replace);
     }
 
     fn close(self: *Soak) void {
@@ -258,9 +276,9 @@ const Soak = struct {
 
     /// Rotate by global claim order so fast workers cannot skip slow workloads.
     fn claimSeed(self: *Soak) ?Workload {
-        if (!self.beforeDeadline()) return null;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        if (!self.beforeDeadline()) return null;
         if (self.options.seed_count_max) |count_max| {
             assert(self.claimed <= count_max);
             if (self.claimed == count_max) return null;
@@ -283,15 +301,11 @@ const Soak = struct {
         const seed_text = std.fmt.bufPrint(&seed_buffer, "{d}", .{replay.seed}) catch unreachable;
         const vopr = self.options.vopr_path;
         const argv = [_][]const u8{ vopr, "--app", @tagName(replay.app), seed_text };
-        const timeout: Io.Clock.Duration = .{
-            .raw = .fromSeconds(seed_timeout_seconds),
-            .clock = .awake,
-        };
-        const result = std.process.run(gpa, self.io, .{
+        const result = process.run(gpa, self.io, &.{
             .argv = &argv,
-            .stdout_limit = .limited(stderr_bytes_max),
-            .stderr_limit = .limited(stderr_bytes_max),
-            .timeout = .{ .duration = timeout },
+            .stdout_bytes_max = stderr_bytes_max,
+            .stderr_bytes_max = stderr_bytes_max,
+            .timeout = .fromSeconds(seed_timeout_seconds),
         }) catch |err| {
             self.record(replay, @errorName(err), "");
             return;
@@ -487,6 +501,10 @@ fn appendTo(io: Io, file: Io.File, len: *u64, bytes: []const u8) void {
         std.debug.panic("vopr-soak: write failed: {s}", .{@errorName(err)});
     };
     len.* += bytes.len;
+}
+
+test {
+    _ = process;
 }
 
 test "a crash counts as completed without replacing the last complete stats sample" {

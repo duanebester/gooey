@@ -48,7 +48,7 @@ test "the package ceilings fit core and satisfy every stage's relationships" {
     try std.testing.expect(Program.statement_count_max == ceiling.program.statement_count_max);
 }
 
-// Fill all seven pools with a host and one reply. Their depth overlaps, their counts add,
+// Fill all eight pools with a host and one reply. Their depth overlaps, their counts add,
 // and core's text fields already consume nine handlers each. Probe each floor independently.
 test "combined demand fits exactly and detects one extra unit in each pool" {
     const core = @import("gooey").ResourceLimits.standard;
@@ -57,6 +57,7 @@ test "combined demand fits exactly and detects one extra unit in each pool" {
         .elements = core.build.element_count_frame_max - 1032,
         .accessible_elements = core.a11y.element_count_max - 1032,
         .keys = core.build.key_count_frame_max - 512,
+        .hit_records = core.records.hit_record_count_frame_max - 512,
         .handlers = core.records.handler_count_frame_max - core.textFieldHandlerCount() - 512,
         .text_bytes = core.build.text_bytes_frame_max - 6144,
         .glyphs = 2048,
@@ -68,6 +69,7 @@ test "combined demand fits exactly and detects one extra unit in each pool" {
         .{ "elements", "element_count_frame_max" },
         .{ "accessible_elements", "element_count_max" },
         .{ "keys", "key_count_frame_max" },
+        .{ "hit_records", "hit_record_count_frame_max" },
         .{ "handlers", "handler_count_frame_max" },
         .{ "text_bytes", "text_bytes_frame_max" },
         .{ "glyphs", "glyph_count_frame_max" },

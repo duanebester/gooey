@@ -64,6 +64,7 @@ pub const App = gooey.App(State, render, .{
     .limits = .standard,
     .on_init = initSales,
 });
+pub const main = App.main;
 ```
 
 ## Design Principles

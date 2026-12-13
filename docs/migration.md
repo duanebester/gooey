@@ -128,15 +128,16 @@ the longest list, open overlays and drain results. Compare frame, live pool and 
 with capacity. `Try` checks one proposed cut against declared demand. Apply it in source,
 rebuild and repeat the same interactions. [Inspector details](../readme.md#debugging-and-logging).
 
-Run `zig build simulate-chat` for the [headless draft checks](simulation.md). The
+On all three desktop platforms, `zig build test-chat` checks state and parsing. The
 [native comparison](chat-comparison.md) covers the full six-step Fieldnotes session.
-For broader checks, run the overlay and stream workloads separately:
+On macOS or Linux, run the [headless draft checks](simulation.md) and VOPR workloads:
 
 ```sh
+zig build simulate-chat
 zig build vopr -- --app nested_overlay 6 --require-coverage
 zig build vopr -- --app openui_stream 1 --require-coverage
 ```
 
-These check model transitions, not the Fieldnotes session. To reproduce a soak failure,
+The two VOPR commands check individual models. To reproduce a soak failure,
 use its recorded revision, workload and seed without imposing the fixed coverage minima.
 See [Testing and CI](../readme.md#testing-and-ci).

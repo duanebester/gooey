@@ -48,15 +48,17 @@ and Dark themes.
 
 ## Add Gooey to an application
 
-Fetch the release into your `build.zig.zon`:
+Fetch the release and commit `build.zig.zon` so everyone builds against the same revision.
 
 ```bash
-zig fetch --save git+https://github.com/duanebester/gooey#v0.6.11
+zig fetch --save git+https://github.com/duanebester/gooey#v0.7.0
 ```
 
-Then import the modules in your `build.zig`. `gooey` is required; `gooey-components` and
-`gooey-charts` are optional siblings from the same dependency. For the examples on this
-branch, use the same checkout for all modules, including `gooey-openui` for streamed replies.
+Use examples from the same tag as your dependency. If you are upgrading from v0.6.11,
+see the [choice control migration guide](docs/migration.md#choice-controls).
+
+Import `gooey` in `build.zig`. Get optional modules (`gooey-components`, `gooey-charts`
+and `gooey-openui`) from the same dependency.
 
 ```zig
 const std = @import("std");
@@ -151,13 +153,16 @@ with `zig build <step>`.
 | `run-logo`             | `logo.zig`                 | Bouncing image, `.embedded` budget, boards |
 | `run-shaders`          | `shaders.zig`              | Custom fills (macOS/Metal only)            |
 
-`lucide-demo` does not build on Windows, and `shaders` requires macOS/Metal. Other examples
-build on every desktop platform. On an EVE panel (`-Dlinux-backend=eve`), `counter` and `logo`
+On Windows, use `zig build run-todo` instead of `zig build run`. `lucide-demo` and `logo`
+require macOS or Linux, and `shaders` requires macOS/Metal.
+On an EVE panel (`-Dlinux-backend=eve`), `counter` and `logo`
 are the board demos and the only examples it builds: an EVE app needs `.embedded` (or limits
 as small), whose fullest frame fits the chip's 1536-command display list. Other profiles are
 refused at compile time.
 
 ## Deterministic simulation with VOPR
+
+The `vopr` and `simulate-chat` build steps run on macOS and Linux.
 
 Can a keystroke reach a button behind a dialog while the dialog is still visible?
 **VOPR caught exactly that.** In the nested overlay example, seed 6 restored focus to the
@@ -1015,6 +1020,8 @@ import-ban` fails if `components/` or `charts/` reference `gooey.internals`. Imp
 | --------------- | --------------------------------------------------------------------------- |
 | `Button`        | `label`, `on_click`, `variant`, `size` (`.small`, `.medium`, `.large`)      |
 | `Checkbox`      | `checked`, `on_click`, optional `label`                                     |
+| `Switch`        | On/off toggle with an optional label and a disabled state                   |
+| `Slider`        | Bind an `f32` with `min`, `max` and an optional `step`                      |
 | `Select`        | Dropdown on a popover layer; the app owns `selected`, the Select its menu   |
 | `RadioGroup`    | One tab stop, arrow keys select and wrap; the app owns `selected`           |
 | `Tooltip(Child)`| Text on a tooltip layer after a hover delay or on keyboard focus            |
