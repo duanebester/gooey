@@ -2078,7 +2078,7 @@ fn addGoldens(
     const run_vopr = b.addRunArtifact(vopr);
     run_vopr.addPassthruArgs();
     const vopr_description = "Simulate an example app for one seed: vopr -- " ++
-        "[--app NAME] [seed] [--verbose]";
+        "[--app NAME] [seed] [--steps N] [--verbose]";
     b.step("vopr", vopr_description).dependOn(&run_vopr.step);
 
     addVoprSoak(b, target, wiring, test_step);
@@ -2182,6 +2182,12 @@ fn addVoprSoak(
     });
     if (wiring.compile_dependency) |dependency| vopr.step.dependOn(dependency);
     addVoprGate(b, vopr);
+    const reduce = b.addRunArtifact(vopr);
+    reduce.addArg("--reduce");
+    reduce.addPassthruArgs();
+    reduce.has_side_effects = true;
+    b.step("vopr-reduce", "Shrink a failing seed: vopr-reduce -- --app NAME SEED [--steps N]")
+        .dependOn(&reduce.step);
     const soak = b.addExecutable(.{
         .name = "vopr-soak",
         .root_module = b.createModule(.{

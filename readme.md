@@ -1444,6 +1444,17 @@ seed's transition stats when available and, on failure, the last 16 KiB of child
 The soak also retains the 4 KiB `vopr-failure-v1` report if it precedes that tail. Group
 failures by workload and report `id`, not by seed, step or time.
 
+To shorten a failing replay locally, run `zig build vopr-reduce -- --app todo 42` with the
+failing workload and seed on the same revision. The reducer gets the target ID from that run,
+bisects the step count, then confirms the result in a fresh process before printing a replay
+command. It accepts only the same workload, seed and full structured ID. Passing runs, crashes
+and unstructured errors cannot establish a target. Each of at most 16 runs has a 300 s timeout.
+
+Both `vopr` and `vopr-reduce` accept `--steps N` (0 to 12,000, default 12,000). A prefix keeps
+the original generator input and ends with normal quiescence, even at zero steps. Failures at
+quiescence can disappear and reappear across prefixes, so the confirmed replay may be unchanged
+or longer than the shortest reproducer. Add `--verbose` to the printed replay to inspect actions.
+
 On Linux without `glslc`, add `-Dskip-shader-compile=true`. CI (`.github/workflows/ci.yml`)
 runs tests on Linux and macOS, builds every optimize mode on both, builds the WASM targets,
 runs valgrind and `zig fmt`, and gates benchmarks on macOS.
