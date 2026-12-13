@@ -19,4 +19,5 @@ pub const Workload = enum {
     retained_counters,
     animation,
     scroll_axes,
+    chat,
 };

@@ -100,6 +100,7 @@ fn WorkloadApp(comptime workload: Workload) type {
         .retained_counters => counters_model.RetainedApp,
         .animation => animation_model.App,
         .scroll_axes => scroll_axes.App,
+        .chat => @import("chat_example").App,
     };
 }
 
@@ -122,6 +123,7 @@ fn WorkloadModel(comptime workload: Workload) type {
         .retained_counters => counters_model.RetainedCountersModel,
         .animation => animation_model.AnimationModel,
         .scroll_axes => scroll_axes.Model,
+        .chat => @import("vopr_chat_model.zig").ChatModel,
     };
 }
 
@@ -130,7 +132,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
             "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation|" ++
-            "scroll_axes] [seed] [--verbose] [--require-coverage]\n", .{});
+            "scroll_axes|chat] [seed] [--verbose] [--require-coverage]\n", .{});
         return error.InvalidArguments;
     };
     const seed = options.seed orelse seed: {
@@ -974,7 +976,12 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 .image => |decode| self.performImage(&decode),
                 .dialog => |answer| self.performDialog(&answer),
                 .job => |turn| if (!lists_job) unreachable else self.performJob(&turn),
-                .wait_ns => |gap_ns| self.driver.now_ns += gap_ns,
+                .wait_ns => |gap_ns| {
+                    self.driver.now_ns += gap_ns;
+                    if (@hasDecl(Model, "advanceWorker")) {
+                        self.model.advanceWorker(self.window(), self.driver.now_ns);
+                    }
+                },
                 .tick_main => self.tickMain(),
                 .present => self.present(),
             }
@@ -989,6 +996,12 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 self.left_touch = chooseLeftTouch(smith);
             }
             self.action_count += 1;
+            if (@hasDecl(Model, "generateSettled")) {
+                const win = self.window();
+                if (win.frame_in_flight.load(.acquire)) return .present;
+                if (busyReason(win, self.driver.now_ns) != null) return .tick_main;
+                return self.model.generateSettled(smith, win);
+            }
             const kind = self.swarm.chooseKind(smith);
             const in_flight = self.window().frame_in_flight.load(.acquire);
             return switch (kind) {
@@ -2033,7 +2046,7 @@ fn fraction(smith: *Smith) f32 {
     return @as(f32, @floatFromInt(thousandths)) / 1000;
 }
 
-fn choose(smith: *Smith, count: u64, comptime site: []const u8) u32 {
+pub fn choose(smith: *Smith, count: u64, comptime site: []const u8) u32 {
     assert(count > 0);
     assert(count <= std.math.maxInt(u32));
     const hash = comptime std.hash.Fnv1a_32.hash(site);
@@ -2129,6 +2142,10 @@ test "fuzz: runtime_tree vopr" {
 
 test "fuzz: openui_stream vopr" {
     try fuzzCorpus(.openui_stream);
+}
+
+test "fuzz: chat vopr" {
+    try fuzzCorpus(.chat);
 }
 
 test "fuzz: dynamic_counters vopr" {
