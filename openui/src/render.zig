@@ -33,18 +33,23 @@ const Cx = gooey.Cx;
 const Color = ui.Color;
 const Value = evaluate.Value;
 
-/// The renderer's capacities, from the app's `ResourceLimits.openui.render`.
-pub const Limits = @import("gooey").ResourceLimits.OpenUI.Render;
+/// The renderer's capacities, from the app's `Budget.openui.render`.
+pub const Limits = @import("limits.zig").GenUILimits.Render;
 
 /// Relationships among these limits. The one with core's box depth is checked by
-/// `ResourceLimits.check`, and again by `render` against `cx.limits()`.
+/// `Budget`, and again by `render` against `cx.limits()`.
 pub fn validate(comptime self: Limits) void {
     assert(self.box_depth_max > 0);
     // A visit pushes its own close plus its children; one stack slot per box is the floor.
     assert(self.stack_count_max >= self.box_depth_max * 2);
     assert(self.push_count_max >= self.stack_count_max);
     assert(self.text_bytes_max > 0);
-    assert(self.text_bytes_max <= self.text_bytes_frame_max);
+    if (self.text_bytes_max > self.text_bytes_frame_max) {
+        @compileError(std.fmt.comptimePrint(
+            "OpenUI.render.text_bytes_max = {d} exceeds text_bytes_frame_max = {d}",
+            .{ self.text_bytes_max, self.text_bytes_frame_max },
+        ));
+    }
 }
 
 pub const Bound = enum(u8) {
