@@ -27,13 +27,13 @@ Text is committed UTF-8. `expect` requires exactly one accessible node of the gi
 Omitted fields are unchecked; an empty value matches missing or empty text. `absent` rejects
 any node of that role. Checks observe the displayed frame without advancing the clock.
 
-## Seed 43 caught the wrong focus expectation twice
+## Seed 43 checks that wrong expectations fail
 
 After Clear and Return, the dialog must still exist. Both dismissals must keep `Wind tonight?`
-and close the dialog. Requiring `.focused = true` after both failed twice with `FocusMismatch`
-at `simulate seed 43 step 9 at 61000000 ns`. Changing just the focus expectation to match the
-dismissal path let seed 43 pass. Seed 42 still required focus. This preserves the baseline's
-backdrop behavior without claiming that it is desirable.
+and close the dialog. Seed 42 expects focus to return. Seed 43 expects the textbox to lose focus.
+The default test repeats seed 43 with only the final focus expectation reversed. It requires
+`FocusMismatch` at that check, so skipping all expectations fails the test. An explicit seed
+runs only the matching positive replay.
 
 Temporary probes accepted 64 steps and 16,384 text bytes. The compiler rejected 65 steps,
 16,385 bytes, zero steps, a missing final check, an unknown key and a non-boolean focus check.
