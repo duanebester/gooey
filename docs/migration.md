@@ -125,8 +125,9 @@ If a target can disappear, check its stable ID is still live in the handler.
 Use [OpenUI's budget examples](../openui/README.md#stream-a-reply) for one reply or two
 visible together. In Debug or ReleaseSafe, cycle Cmd/Ctrl+Shift+I to **Resources**. Exercise
 the longest list, open overlays and drain results. Compare frame, live pool and drain peaks
-with capacity. `Try` checks one proposed cut against declared demand. Apply it in source,
-rebuild and repeat the same interactions. [Inspector details](../readme.md#debugging-and-logging).
+with capacity. `Try` checks one proposed override (25% above peak, cutting by at most half)
+against declared demand. Apply it in source, rebuild and repeat the same interactions.
+[Inspector details](../readme.md#debugging-and-logging).
 
 On all three desktop platforms, `zig build test-chat` checks state and parsing. The
 [native comparison](chat-comparison.md) covers the full six-step Fieldnotes session.

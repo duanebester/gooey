@@ -6,6 +6,7 @@ const Io = std.Io;
 const posix = std.posix;
 
 pub const seed_timeout_seconds: i64 = 300;
+pub const stderr_bytes_max: usize = 4 * 1024 * 1024;
 
 pub fn run(gpa: std.mem.Allocator, io: Io, options: *const struct {
     argv: []const []const u8,

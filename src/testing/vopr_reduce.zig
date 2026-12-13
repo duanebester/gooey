@@ -1,6 +1,6 @@
 //! Offline only: one safe child at a time, at most 14 bisections plus baseline and
 //! confirmation. Each runs at most 12,000 paired steps with the normal seed budget,
-//! a 300 s timeout and 16 KiB per output stream. Only two report buffers survive
+//! a 300 s timeout, 16 KiB stdout and 4 MiB stderr. Only two report buffers survive
 //! between probes. No action storage, file I/O or extra work in the simulation loop.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -71,7 +71,7 @@ fn probe(
     const result = try process.run(init.gpa, init.io, &.{
         .argv = &argv,
         .stdout_bytes_max = 16 * 1024,
-        .stderr_bytes_max = 16 * 1024,
+        .stderr_bytes_max = process.stderr_bytes_max,
         .timeout = .fromSeconds(process.seed_timeout_seconds),
     });
     defer init.gpa.free(result.stdout);
@@ -151,4 +151,12 @@ test "reduction requires a normal failure exit and the full invariant path" {
     try expect(failure_id(failed, prefix ++ "paired." ++ suffix, replay, 3) == null);
     try expect(failure_id(failed, prefix ++ "panic" ++ suffix, replay, 3) == null);
     try expect(failure_id(failed, header[0 .. header.len - 1], replay, 3) == null);
+    // Noisy workloads can log more than 16 KiB before the bounded failure report.
+    const noise: [17 * 1024]u8 = @splat('\n');
+    const warnings = noise ++ header.*;
+    try expect(warnings.len > 16 * 1024);
+    try expect(matches(target, failure_id(failed, &warnings, replay, 3)));
+    const padding: [diagnostics.report_bytes_max]u8 = @splat('x');
+    const oversized_report = header.* ++ padding;
+    try expect(failure_id(failed, &oversized_report, replay, 3) == null);
 }

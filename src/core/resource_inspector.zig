@@ -180,4 +180,10 @@ test "suggestions respect observed peaks, input burst minimum and ring rounding"
     try testing.expectEqual(64, capacity(&limits, 13));
     try testing.expectEqual(32, suggestion(&limits, 13, .{ .peak = 1 }).?);
     try testing.expectEqual(33, limits.events.completion_count_max);
+    // Above 80% peak, Try suggests raising by 25% unless that breaks a ceiling or relationship.
+    limits = ResourceLimits.small;
+    limits.entities.count_per_type_max = 100;
+    try testing.expectEqual(113, suggestion(&limits, 10, .{ .peak = 90 }).?);
+    const ceiling = ResourceLimits.ceiling;
+    try testing.expectEqual(null, suggestion(&ceiling, 0, .{ .peak = capacity(&ceiling, 0) }));
 }
