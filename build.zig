@@ -2010,6 +2010,19 @@ fn add_chat_simulation(
     const replay = b.addRunArtifact(simulation);
     b.step("simulate-chat", "Replay Fieldnotes headlessly").dependOn(&replay.step);
     test_step.dependOn(&replay.step);
+
+    const invalid = b.addTest(.{
+        .name = "invalid-simulation-key",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/testing/invalid_simulation_key.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = goldens_imports,
+        }),
+    });
+    if (wiring.compile_dependency) |dependency| invalid.step.dependOn(dependency);
+    invalid.expect_errors = .{ .contains = "unknown simulation key" };
+    test_step.dependOn(&invalid.step);
 }
 
 fn addGoldens(

@@ -1,12 +1,12 @@
 # Phase 5E: Fieldnotes resource sketch
 
 Compose at comptime. OpenUI owns the 22 positive fields and their ceilings. Core keeps only
-seven u32 frame minima (28 bytes instead of an optional 88-byte payload plus tag). Sum sibling
+eight u32 frame minima (32 bytes instead of an optional 88-byte payload plus tag). Sum sibling
 work, take maximum simultaneous depth, and charge text-field handlers separately. Check each
 sum before narrowing. No registry, callbacks or runtime traversal. Inspector trials compare
-at most seven more counters per validation, twice per suggestion, from the local limits copy.
+at most eight more counters per validation, twice per suggestion, from the local limits copy.
 No new frame scratch, queue, initialization step, failure cleanup or pool. No added network,
-disk, GPU or upload work. Debug checks seven minima per reply draw. Fast builds omit them.
+disk, GPU or upload work. Debug checks eight minima per reply draw. Fast builds omit them.
 
 Keep [the frozen replay](chat-baseline.md) and its standard profile. One stable in-place
 1,792,088-byte Reply in 1,805,408 bytes of state on arm64. One job, 19 four-byte results
@@ -14,8 +14,8 @@ at 160 ms intervals plus completion (32 slots, 256 events), at most 152 contiguo
 fed per drain. One dirty rebuild per visible frame: up to 64 KiB source, 16,384 tokens,
 65,536 evaluator steps, 16,384 pushes, 2,048 visits. The walk uses 2,048 resident slots.
 At most 48 generated levels plus eight host levels, 1,024 generated elements plus eight
-host boxes, 512 keys and handlers, 6,144 text bytes and as many glyphs. These are floors
-inside existing pools, not extra storage. The whole frame still has 4,096 elements, 2,048
+host boxes, 512 keys, hit records and handlers, 6,144 text bytes and as many glyphs. These
+are floors inside existing pools. The whole frame still has 4,096 elements, 2,048
 accessibility nodes, 4,096 handlers, 8,192 glyphs and 28,672 paint records. No new meshes.
 
 ## One budget supplies the reply type and the app limits

@@ -11,6 +11,15 @@ test "Return leaves Clear open and dismissal preserves the Summit draft" {
     try std.testing.expectError(error.FocusMismatch, replay(43, true));
 }
 
+// A late enum tag exercises the longest valid key script against the comptime branch quota.
+test "a full simulation script accepts 63 named keys and one expectation" {
+    if (@import("simulation_options").seed != null) return;
+    const Step = gooey.testing.SimulationStep;
+    const keys: [63]Step = @splat(.{ .key = .page_down });
+    const script = keys ++ [_]Step{.{ .absent = .dialog }};
+    try gooey.testing.simulate(chat.App, 42, &script);
+}
+
 fn replay(comptime seed: u64, comptime expected_focus: bool) !void {
     const keep_editing = seed % 2 == 0;
     try gooey.testing.simulate(chat.App, seed, &.{

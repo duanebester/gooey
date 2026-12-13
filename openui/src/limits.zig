@@ -153,6 +153,8 @@ pub const GenUILimits = struct {
                 .elements = elements + reserve,
                 .accessible_elements = elements + reserve,
                 .keys = buttons,
+                // Every keyed button emits a hit record, even without a click handler.
+                .hit_records = buttons,
                 .handlers = buttons,
                 .text_bytes = self.render.text_bytes_frame_max,
                 .glyphs = self.render.text_bytes_frame_max,

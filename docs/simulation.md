@@ -4,6 +4,9 @@ Use `gooey.testing.simulate` in Zig tests for small, single-window input regress
 [Fieldnotes test](../src/examples/chat_simulation.zig) runs the real `chat.App` with the same
 synthetic text backend as the goldens. It needs no state pointer, handler, frame or native window.
 
+Run these commands on macOS or Linux. On Windows, `zig build test-chat` checks state and
+parsing without replaying input.
+
 ```sh
 zig build simulate-chat
 zig build simulate-chat -Dsimulation-seed=43

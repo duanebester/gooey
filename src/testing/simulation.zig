@@ -26,13 +26,19 @@ pub fn simulate(comptime App: type, seed: u64, comptime steps: []const Step) !vo
             .expect, .absent => {},
             else => @compileError("end simulation with an expectation"),
         }
+        // KeyCode.from can visit every named tag for each of the 63 input steps.
+        @setEvalBranchQuota(64 * (@typeInfo(input.KeyCode).@"enum".field_names.len + 16));
         for (steps) |step| switch (step) {
             .text => |text| {
                 if (text.len > App.limits.events.text_bytes_max) {
                     @compileError("simulation text exceeds events.text_bytes_max");
                 }
             },
-            .key => |key| if (key == .unknown) @compileError("unknown simulation key"),
+            .key => |key| {
+                if (input.KeyCode.from(@backingInt(key)) == .unknown) {
+                    @compileError("unknown simulation key");
+                }
+            },
             else => {},
         };
     }
