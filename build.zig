@@ -1984,6 +1984,32 @@ const GoldensWiring = struct {
     compile_dependency: ?*std.Build.Step = null,
 };
 
+fn add_chat_simulation(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    wiring: GoldensWiring,
+    goldens_imports: []const std.Build.Module.Import,
+    test_step: *std.Build.Step,
+) void {
+    const simulation = b.addTest(.{
+        .name = "chat-simulation",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/examples/chat_simulation.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = goldens_imports,
+        }),
+    });
+    const options = b.addOptions();
+    options.addOption(?u64, "seed", b.option(u64, "simulation-seed", "Replay chat inputs"));
+    simulation.root_module.addOptions("simulation_options", options);
+    if (wiring.compile_dependency) |dependency| simulation.step.dependOn(dependency);
+    const replay = b.addRunArtifact(simulation);
+    b.step("simulate-chat", "Replay Fieldnotes headlessly").dependOn(&replay.step);
+    test_step.dependOn(&replay.step);
+}
+
 fn addGoldens(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -1992,6 +2018,7 @@ fn addGoldens(
     test_step: *std.Build.Step,
 ) void {
     const goldens_imports = goldensImports(b, target, optimize, wiring);
+    add_chat_simulation(b, target, optimize, wiring, goldens_imports, test_step);
 
     const tests = b.addTest(.{
         .name = "goldens-test",

@@ -1,4 +1,34 @@
-# Phase 5G: reference chat compatibility
+# Fieldnotes compatibility
+
+## Phase 5H repeated the combined workflow on macOS only
+
+On 2026-12-13, [the comparison](chat-comparison.md) ran Wave 1 (`f11260ad`) and merged
+5B + 5E (`50b6eaa1`) with Zig 0.17.1 on an M2 Max. These checks cover the chat app itself.
+
+| Host or target | Evidence for both revisions |
+| --- | --- |
+| macOS 26.6.2 arm64, Metal | Native worker and window, queued input, 16 matching capture pairs |
+| macOS headless | Startup guard counts and initial redraw ticks, no presentation |
+| Windows x86-64 | Debug cross-builds only, Vulkan and DX11 |
+| Linux x86-64 | Wayland CPU cross-build blocked by missing libraries. Chat excludes EVE. |
+| Web and iOS | No dedicated chat target or run |
+
+Keep editing and Discard returned focus to the input. Backdrop dismissal kept the draft
+and left nothing focused. North's draft and history survived Summit's completion. Scrolling
+up held the same rows and pixels while the third reply arrived. Queued events bypass OS
+input delivery. These checks say nothing about hardware input, IME, speech or cancellation.
+
+Repeat the Windows compile check from each checkout, substituting `dx11` for `vulkan`:
+
+```sh
+zig build chat -Dtarget=x86_64-windows -Dwindows-renderer=vulkan --prefix vulkan
+```
+
+On this Mac, `zig build chat -Dtarget=x86_64-linux-gnu -Dlinux-backend=wayland_cpu
+-Dskip-shader-compile=true` could not find the target Wayland client and cursor, FreeType,
+HarfBuzz, Fontconfig, PNG or D-Bus libraries. Neither revision reached a Linux run.
+
+## Phase 5G recorded the original workflow
 
 **The [chat replay](chat-baseline.md) ran on macOS 26.6.2 at `4ad6da15`.** It used Metal and
 a real worker with simulated Gooey events. Both dismissal paths kept the draft. Keep editing
