@@ -665,7 +665,8 @@ pub const TextAreaModel = struct {
             self.field.text_known = false;
             self.field.caret_known = false;
             self.history.complete = false;
-            return true;
+            // With an unknown selection, the router may not have claimed the cut.
+            return command != .cut;
         }
         switch (command) {
             .move => |move| self.moveBy(move.motion, move.extend),
@@ -882,6 +883,8 @@ pub const TextAreaModel = struct {
 
     fn commitOnBlur(self: *TextAreaModel, area_id: ElementId) void {
         if (self.focus == area_id) return;
+        // The engine stops the drag on blur, but the router still owns capture.
+        self.dragging = false;
         if (!self.field.preedit_known) {
             self.field.text_known = false;
             self.field.caret_known = false;
@@ -1447,7 +1450,18 @@ test "dragging past the edge keeps the composition caret visible" {
 }
 
 test "text_area seeds with composition and selection changes" {
-    for ([_]u64{ 1, 3, 10, 11, 17, 26 }) |seed| {
+    for ([_]u64{
+        1,
+        3,
+        10,
+        11,
+        17,
+        26,
+        // An unclaimed cut after redo leaves a pending double-click intact.
+        15256072347676429139,
+        // Blur stops the drag even though left capture survives refocus.
+        4341542619446725645,
+    }) |seed| {
         const result = try vopr.runSeed(
             .text_area,
             std.testing.allocator,

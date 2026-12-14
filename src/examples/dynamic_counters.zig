@@ -60,11 +60,20 @@ pub const State = struct {
     }
 };
 
+const limits: gooey.ResourceLimits = blk: {
+    var budget = gooey.ResourceLimits.nano;
+    // Removed entities keep their slots until drain() finishes. A single queued burst of
+    // interleaved removes and adds can occupy live counters plus half the drained batch.
+    budget.entities.count_per_type_max =
+        counter_count_max + @divFloor(budget.events.queue_count_max, 2) + 2;
+    break :blk budget;
+};
+
 pub const App = gooey.App(State, render, .{
     .title = "Dynamic Counters",
     .width = 600,
     .height = 400,
-    .limits = .nano,
+    .limits = limits,
     .entities = &.{Counter},
 });
 
