@@ -5304,7 +5304,10 @@ test "dynamic_counters creates, removes within a drain, and reuses entity slots"
 
     for (0..8) |_| countersClick(app, &now, "+ Add Counter", 0);
     try testing.expectEqual(@as(u32, dynamic_counters.counter_count_max), app.state.counter_count);
-    try testing.expectEqual(@as(u32, 16 - 10), pool.free_count);
+    try testing.expectEqual(
+        App.limits.entities.count_per_type_max - dynamic_counters.counter_count_max,
+        pool.free_count,
+    );
     try testing.expect(countersButton(app, "+", 9).bounds.width > 0);
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }

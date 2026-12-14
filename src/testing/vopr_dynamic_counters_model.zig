@@ -12,7 +12,7 @@
 //! starts fresh while the old card's state lingers until the sweep releases it.
 //!
 //! Per instance, two snapshots of ten handles and at most 256 queued actions. A drain
-//! lowers at most five events per action. Each check scans 16 example slots or three fixture
+//! lowers at most five events per action. Each check scans 140 example slots or three fixture
 //! slots and 128 slab slots (at most 8 KiB of released card bytes). A full Add probes one
 //! pool claim and records its result in a single u32. No runtime allocation.
 const std = @import("std");
@@ -99,9 +99,13 @@ const remove_label = "- Remove Counter";
 const cards_per_row: u32 = 5;
 const card_row_count: u32 = @divExact(counter_count_max, cards_per_row);
 
+const drain_activations_max: u32 =
+    App.limits.events.queue_count_max + internals.events.a11y_action_pending_max;
+
 comptime {
     assert(RetainedApp.limits.entities.count_per_type_max < counter_count_max);
-    assert(counter_count_max <= App.limits.entities.count_per_type_max);
+    assert(counter_count_max + @divFloor(drain_activations_max, 2) <=
+        App.limits.entities.count_per_type_max);
     assert(@sizeOf(Card) <= internals.retained.size_classes[0]);
 }
 
@@ -914,15 +918,20 @@ test "pending removals keep their slots until the drain ends" {
         model.add();
     }
     try testing.expectEqual(1, model.stats().adds_refused);
-    const old = app.state.counters[counter_count_max - 1];
-    app.state.removeCounter(&effects);
-    model.remove();
-    try testing.expectEqual(1, model.removed_count);
-    try testing.expectEqual(null, model.findPoolProblem());
-    app.state.addCounter(&effects);
-    model.add();
-    try testing.expect(old.slot != app.state.counters[counter_count_max - 1].slot);
-    try testing.expectEqual(null, model.findPoolProblem());
+    const pairs_max = @divFloor(drain_activations_max, 2);
+    var pair: u32 = 0;
+    while (pair < pairs_max) : (pair += 1) {
+        const old = app.state.counters[counter_count_max - 1];
+        app.state.removeCounter(&effects);
+        model.remove();
+        try testing.expectEqual(pair + 1, model.removed_count);
+        try testing.expectEqual(null, model.findPoolProblem());
+        app.state.addCounter(&effects);
+        model.add();
+        try testing.expect(old.slot != app.state.counters[counter_count_max - 1].slot);
+        try testing.expectEqual(null, model.findPoolProblem());
+    }
+    try testing.expectEqual(pairs_max, app.entity_pools[0].removed_count);
     app.store.freeRemoved();
     model.reclaim();
     try testing.expectEqual(null, model.findProblem(&app.state));
@@ -1006,14 +1015,23 @@ test "retained card state is released after the sweep delay and starts fresh on 
 }
 
 // Goal: keep the seeds that first pressed a removed card's button on a stale frame, by
-// pointer and keyboard, which crashed the app before handlers skipped expired targets.
+// pointer and keyboard, which crashed the app before handlers skipped expired targets,
+// plus the soak seed whose queued remove+add burst exhausted a 16-slot pool in one drain.
 // Method: replay each as the CLI does and require the critical transitions: stale presses,
 // adds into a reused slot, reclaimed slots and, for the fixture, released cards.
 test "seeds that pressed a removed card on a stale frame replay with every transition" {
-    const counters = try vopr.runSeed(.dynamic_counters, testing.allocator, testing.io, 12, false);
-    try testing.expect(counters.stats.presses_stale > 0);
-    try testing.expect(counters.stats.adds_reused > 0);
-    try testing.expect(counters.stats.reclaims > 0);
+    for ([_]u64{ 12, 14248939516777183585 }) |seed| {
+        const counters = try vopr.runSeed(
+            .dynamic_counters,
+            testing.allocator,
+            testing.io,
+            seed,
+            false,
+        );
+        try testing.expect(counters.stats.presses_stale > 0);
+        try testing.expect(counters.stats.adds_reused > 0);
+        try testing.expect(counters.stats.reclaims > 0);
+    }
     var stale_reused: u32 = 0;
     for ([_]u64{ 5, 7 }) |seed| {
         const result = try vopr.runSeed(

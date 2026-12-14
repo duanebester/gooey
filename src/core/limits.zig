@@ -1708,6 +1708,9 @@ comptime {
     assert(2 * TextLimits.ceiling.glyph_cache_count_max < std.math.maxInt(u16));
 }
 
+/// Per-type entity pool capacity. Removed entities hold their slots until `drain()` ends so
+/// handles stay valid for remaining events in that batch; size `count_per_type_max` for peak
+/// live entities plus worst-case same-drain removals.
 pub const EntityLimits = struct {
     count_per_type_max: u32,
 
