@@ -292,6 +292,20 @@ pub const Retained = struct {
         return @ptrCast(slab.slotBytes(slot).ptr);
     }
 
+    pub fn isLive(self: *const Retained, type_id: usize, slot: u32, generation: u32) bool {
+        assert(type_id != 0);
+        for (&self.slabs) |*slab| {
+            if (slot >= slab.slotCount()) continue;
+            if (slab.meta[slot].in_use and
+                slab.meta[slot].type_id == type_id and
+                slab.generations[slot] == generation)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     pub fn get(self: *Retained, comptime T: type, handle: Handle(T)) *T {
         const slab = &self.slabs[comptime classOf(T)];
         assert(handle.slot < slab.slotCount());

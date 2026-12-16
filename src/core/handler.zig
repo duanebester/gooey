@@ -155,6 +155,21 @@ pub const Store = struct {
         }
     }
 
+    pub fn targetStale(self: *const Store, target: Target, awaiting_flip: bool) bool {
+        if (target.isRoot()) return false;
+        if (self.findPool(target.type_id)) |pool| {
+            if (pool.app_pool) |app_pool| {
+                return app_pool.check(target.slot, target.generation) == .stale;
+            }
+            if (!awaiting_flip) return false;
+            return target.slot >= pool.generations.len or
+                pool.generations[target.slot] != target.generation;
+        }
+        if (!awaiting_flip) return false;
+        const retained = self.retained orelse return false;
+        return !retained.isLive(target.type_id, target.slot, target.generation);
+    }
+
     pub fn resolve(self: *const Store, comptime State: type, target: Target) *State {
         assert(target.type_id == typeId(State));
         if (target.isRoot()) {
