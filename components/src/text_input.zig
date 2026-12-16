@@ -21,6 +21,10 @@ pub const TextInput = struct {
     border_color: ?Color = null,
     accessible_name: ?[]const u8 = null,
     accessible_description: ?[]const u8 = null,
+    /// Not focusable, ignores input and shows the disabled colors.
+    disabled: bool = false,
+    /// Focusable and selectable; copy works, every edit is rejected.
+    read_only: bool = false,
 
     pub fn render(self: TextInput, cx: *Cx) void {
         assert(self.key.len > 0);
@@ -30,18 +34,11 @@ pub const TextInput = struct {
         const handle = cx.retain(InputEngine, id, .{ .scope = id }, initEngine);
         const engine = cx.get(InputEngine, handle);
         engine.syncBound(self.bind);
-        const focused = cx.focused(id);
-        const state: gooey.Theme.ControlState = if (cx.pressed(id))
-            .pressed
-        else if (cx.hovered(id))
-            .hovered
-        else
-            .rest;
-        const colors = theme.controlColors(.input, state);
+        engine.setReadOnly(self.read_only or self.disabled);
+        const focused = !self.disabled and cx.focused(id);
+        const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
         text_field.set_view(&engine.view, theme, id, self.placeholder);
-        engine.view.text_color = colors.foreground;
-        engine.view.placeholder_color = colors.foreground;
-        engine.view.caret_color = colors.foreground;
+        text_field.set_colors(&engine.view, &colors);
         const font = cx.fontMetrics();
         const font_size = theme.controlMetrics(self.size).font_size;
         assert(font_size > 0);
@@ -65,13 +62,17 @@ pub const TextInput = struct {
         engine.followHorizontal(cx, self.viewportWidth(cx, id, style.padding.left));
         const engine_actions = text_field.text_actions(cx, InputEngine, handle);
         engine.blink(cx, focused);
+        const enabled = !self.disabled;
         cx.render(ui.box(.{
             .key = key,
-            .focusable = true,
-            .on_key = cx.on(InputEngine.onKey, .{ .entity = handle }),
-            .on_pointer_drag = cx.on(InputEngine.onPointerDrag, .{ .entity = handle }),
+            .focusable = enabled,
+            .on_key = if (enabled) cx.on(InputEngine.onKey, .{ .entity = handle }) else null,
+            .on_pointer_drag = if (enabled)
+                cx.on(InputEngine.onPointerDrag, .{ .entity = handle })
+            else
+                null,
             .key_context = gooey.keymaps.context_input,
-            .actions = &engine_actions,
+            .actions = text_field.bound_actions(&engine_actions, self.disabled),
             .style = style,
             .a11y = .{
                 .role = .textbox,
@@ -79,6 +80,8 @@ pub const TextInput = struct {
                 .description = self.accessible_description,
                 .value = if (engine.len > 0) engine.text() else null,
                 .selection = .{ .start = engine.selectionStart(), .end = engine.selectionEnd() },
+                .disabled = self.disabled,
+                .read_only = self.read_only,
             },
         }, .{
             ui.paint(InputEngine, engine, paintInput, .{
@@ -102,22 +105,17 @@ pub const TextInput = struct {
         // Keep the app font's full line visible, even if it exceeds the themed row.
         const height = @max(metrics.min_height, options.line_height + 2 * inset_y_min);
         const inset_y = (height - options.line_height) * 0.5;
-        const border_color = if (options.focused)
-            theme.controlFocusColor()
-        else
-            self.border_color orelse options.colors.border;
-        return .{
+        return text_field.frame_style(theme, .{
+            .colors = options.colors,
+            .focused = options.focused,
+            .disabled = self.disabled,
+            .border_width = self.border_width,
+            .border_color = self.border_color,
+            .size = self.size,
             .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
             .height = .{ .fixed = height },
             .padding = .symmetric(inset_x, inset_y),
-            .background = .{ .rgba = options.colors.background },
-            .border = if (border_color) |color|
-                .{ .width = self.border_width, .color = .{ .rgba = color } }
-            else
-                null,
-            .corner_radius = .all(metrics.radius),
-            .cursor = .text,
-        };
+        });
     }
 
     const Metrics = struct { size: u16, ascender: f32, descender: f32, line_height: f32 };

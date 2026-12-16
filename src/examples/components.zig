@@ -100,6 +100,40 @@ const State = struct {
     availability: Availability = .all,
     visible: std.EnumSet(Sample) = .full,
     last_pressed: ?Sample = null,
+    toggle_checked: bool = true,
+    toggle_on: bool = false,
+    toggle_choice: u32 = 0,
+    notes_read_only: []const u8 = "Release notes are locked.\nSelect and copy them.",
+    notes_disabled: []const u8 = "Comments are closed.",
+    volume: f32 = 40,
+    // A late default shows the menu opening scrolled to its selected row.
+    fruit: u32 = 28,
+
+    const fruits = &.{
+        "Apple",      "Apricot",   "Banana",    "Blackberry",   "Blueberry", "Cherry",
+        "Coconut",    "Cranberry", "Date",      "Dragon fruit", "Fig",       "Grape",
+        "Grapefruit", "Guava",     "Kiwi",      "Lemon",        "Lime",      "Lychee",
+        "Mango",      "Melon",     "Nectarine", "Orange",       "Papaya",    "Peach",
+        "Pear",       "Pineapple", "Plum",      "Pomegranate",  "Raspberry", "Strawberry",
+    };
+
+    fn select_fruit(self: *State, fruit: u32) void {
+        assert(fruit < fruits.len);
+        self.fruit = fruit;
+    }
+
+    fn toggle_check(self: *State) void {
+        self.toggle_checked = !self.toggle_checked;
+    }
+
+    fn toggle_switch(self: *State) void {
+        self.toggle_on = !self.toggle_on;
+    }
+
+    fn select_choice(self: *State, choice: u32) void {
+        assert(choice < 3);
+        self.toggle_choice = choice;
+    }
 
     fn select_palette(self: *State, palette: Palette, effects: *Effects) void {
         self.palette = palette;
@@ -164,6 +198,9 @@ fn render(cx: *Cx) void {
         Header{},
         Toolbar{},
         ButtonGallery{},
+        ToggleGallery{},
+        TextAreaGallery{},
+        RangeGallery{},
     })}));
 }
 
@@ -310,6 +347,119 @@ const ButtonStatus = struct {
             else
                 "Press a button to try it.", style));
         }
+    }
+};
+
+const ToggleGallery = struct {
+    pub fn render(_: ToggleGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        cx.render(ui.box(panel(cx.theme(), "Toggle examples"), .{
+            ui.text("Checkbox, switch and radio", .{ .weight = .semibold }),
+            ui.box(.{ .style = controls_row }, .{
+                components.Checkbox{
+                    .key = .{ .name = "toggle-check" },
+                    .checked = state.toggle_checked,
+                    .label = "Email me",
+                    .size = state.size,
+                    .on_click = cx.on(State.toggle_check, .{}),
+                },
+                components.Checkbox{
+                    .key = .{ .name = "toggle-check-disabled" },
+                    .checked = true,
+                    .label = "Locked",
+                    .size = state.size,
+                    .disabled = true,
+                },
+                components.Switch{
+                    .key = .{ .name = "toggle-switch" },
+                    .checked = state.toggle_on,
+                    .label = "Dark mode",
+                    .size = state.size,
+                    .on_click = cx.on(State.toggle_switch, .{}),
+                },
+                components.Switch{
+                    .key = .{ .name = "toggle-switch-disabled" },
+                    .checked = false,
+                    .label = "Unavailable",
+                    .size = state.size,
+                    .disabled = true,
+                },
+            }),
+            components.RadioGroup{
+                .key = "toggle-radio",
+                .label = "Delivery",
+                .options = components.choices(
+                    &.{ "Standard", "Express", "Pickup" },
+                    State.select_choice,
+                ),
+                .selected = state.toggle_choice,
+                .size = state.size,
+            },
+        }));
+    }
+};
+
+// Both areas fill the small profile's two text-area engines.
+const TextAreaGallery = struct {
+    pub fn render(_: TextAreaGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        cx.render(ui.box(panel(cx.theme(), "Text area examples"), .{
+            ui.text("Read-only and disabled text areas", .{ .weight = .semibold }),
+            ui.box(.{ .style = controls_row }, .{
+                components.TextArea{
+                    .key = "notes-read-only",
+                    .bind = &state.notes_read_only,
+                    .placeholder = "Release notes",
+                    .size = state.size,
+                    .width = null,
+                    .rows = 3,
+                    .read_only = true,
+                },
+                components.TextArea{
+                    .key = "notes-disabled",
+                    .bind = &state.notes_disabled,
+                    .placeholder = "Comments",
+                    .size = state.size,
+                    .width = null,
+                    .rows = 3,
+                    .disabled = true,
+                },
+            }),
+        }));
+    }
+};
+
+// Thirty fruits scroll inside the menu's eight-row height; typing letters jumps to them.
+const RangeGallery = struct {
+    pub fn render(_: RangeGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        cx.render(ui.box(panel(cx.theme(), "Slider and long select examples"), .{
+            ui.text("Slider and long select", .{ .weight = .semibold }),
+            ui.box(.{ .style = controls_row }, .{
+                components.Slider{
+                    .key = "volume",
+                    .bind = &state.volume,
+                    .step = 5,
+                    .size = state.size,
+                    .accessible_name = "Volume",
+                },
+                components.Slider{
+                    .key = "volume-disabled",
+                    .bind = &state.volume,
+                    .size = state.size,
+                    .disabled = true,
+                    .accessible_name = "Locked volume",
+                },
+                components.Select{
+                    .key = "fruit",
+                    .accessible_name = "Fruit",
+                    .options = components.choices(State.fruits, State.select_fruit),
+                    .selected = state.fruit,
+                    .width = 180,
+                    .size = state.size,
+                },
+            }),
+        }));
     }
 };
 

@@ -9,11 +9,14 @@ const Handler = gooey.Handler;
 const Effects = gooey.Effects;
 const ElementId = gooey.ElementId;
 const Key = gooey.Key;
+const Theme = gooey.Theme;
+const checkbox = @import("checkbox.zig");
 
 pub const RadioGroup = struct {
     key: []const u8,
     options: selection.Options,
     selected: ?usize = null,
+    size: Theme.ControlSize = .medium,
     label: ?[]const u8 = null,
     accessible_name: ?[]const u8 = null,
     accessible_description: ?[]const u8 = null,
@@ -28,7 +31,7 @@ pub const RadioGroup = struct {
             "RadioGroup \"{s}\" of {d} options: capacity {d}",
             .{ self.key, count, radio_option_count_max },
         );
-        const theme = cx.theme();
+        const metrics = cx.theme().controlMetrics(self.size);
         const key = Key{ .name = self.key };
         const id = cx.id(key);
         const handle = cx.retain(RadioKeys, id, .frame, RadioKeys.init);
@@ -36,7 +39,7 @@ pub const RadioGroup = struct {
         const options_key = keys.options.update(&self.options, cx.frame_number(), id);
         cx.render(ui.box(.{
             .key = key,
-            .style = .{ .gap = 8 },
+            .style = .{ .gap = metrics.gap / 2 },
             .a11y = .{
                 .role = .group,
                 .label = self.accessible_name orelse self.label,
@@ -44,13 +47,13 @@ pub const RadioGroup = struct {
             },
         }, .{
             if (self.label) |label| ui.text(label, .{
-                .size = theme.font_size_base,
+                .size = metrics.font_size,
                 .weight = .medium,
                 .color = .text,
             }) else null,
             ui.box(.{
                 .key = options_key,
-                .style = .{ .gap = 8 },
+                .style = .{ .gap = 0 },
             }, .{RadioOptions{ .group = &self, .keys = handle }}),
         }));
     }
@@ -118,6 +121,7 @@ const RadioOptions = struct {
             const position: u16 = @intCast(index);
             cx.render(RadioOption{
                 .label = label,
+                .size = group.size,
                 .position = position,
                 .count = count,
                 .selected = group.selected == index,
@@ -134,6 +138,7 @@ const RadioOptions = struct {
 
 const RadioOption = struct {
     label: []const u8,
+    size: Theme.ControlSize,
     position: u16,
     count: u16,
     selected: bool,
@@ -141,18 +146,31 @@ const RadioOption = struct {
     on_select: Handler,
     on_key: Handler,
 
-    const ring_size: f32 = 18;
-    const dot_size: f32 = 10;
-
     pub fn render(self: RadioOption, cx: *Cx) void {
         assert(self.position < self.count);
         if (self.selected) assert(self.tab_stop);
         const theme = cx.theme();
+        const metrics = theme.controlMetrics(self.size);
+        const key = Key{ .index = self.position };
+        const id = cx.id(key);
+        const state = checkbox.controlState(cx, id, false);
+        const focused = cx.focusVisibleWithin(id);
+        // The ring keeps the field surface; selection draws the primary fill as the
+        // ring and dot so both stay legible against the surface in every theme.
+        const field = theme.controlColors(.input, state);
+        const mark = theme.controlColors(.primary, state).background;
+        const rest_border = if (self.selected) mark else field.border orelse field.foreground;
+        const border = if (focused) theme.controlFocusColor() else rest_border;
+        const ring = checkbox.Checkbox.indicatorEdge(metrics);
+        const dot = @round(ring * 0.55);
+        assert(dot > 0);
+        assert(dot < ring);
         cx.render(ui.box(.{
-            .key = .{ .index = self.position },
+            .key = key,
             .style = .{
                 .direction = .row,
-                .gap = 8,
+                .height = .{ .fixed = metrics.min_height },
+                .gap = metrics.gap,
                 .alignment = .center_cross,
                 .cursor = .pointer,
             },
@@ -169,21 +187,24 @@ const RadioOption = struct {
             },
         }, .{
             ui.box(.{ .style = .{
-                .width = .{ .fixed = ring_size },
-                .height = .{ .fixed = ring_size },
-                .corner_radius = .all(ring_size / 2),
-                .border = .{ .width = 2, .color = if (self.selected) .primary else .border },
-                .background = .surface,
+                .width = .{ .fixed = ring },
+                .height = .{ .fixed = ring },
+                .corner_radius = .all(ring / 2),
+                .border = .{ .width = 2, .color = .{ .rgba = border } },
+                .background = .{ .rgba = field.background },
                 .alignment = .center,
             } }, .{
                 if (self.selected) ui.box(.{ .style = .{
-                    .width = .{ .fixed = dot_size },
-                    .height = .{ .fixed = dot_size },
-                    .corner_radius = .all(dot_size / 2),
-                    .background = .primary,
+                    .width = .{ .fixed = dot },
+                    .height = .{ .fixed = dot },
+                    .corner_radius = .all(dot / 2),
+                    .background = .{ .rgba = mark },
                 } }, .{}) else null,
             }),
-            ui.text(self.label, .{ .size = theme.font_size_base, .color = .text }),
+            ui.text(self.label, .{
+                .size = metrics.font_size,
+                .color = .{ .rgba = field.foreground },
+            }),
         }));
     }
 };

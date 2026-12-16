@@ -15,6 +15,21 @@ const KeyCode = gooey.input.KeyCode;
 const Theme = gooey.Theme;
 const select_option_count_max = selection.select_option_count_max;
 const popup_gap = 4;
+const menu_padding = 4;
+const menu_row_gap = 2;
+
+/// Rows a menu shows before it scrolls; longer lists scroll inside this height.
+pub const select_menu_rows_visible_max: u16 = 8;
+/// Typeahead keeps at most this many bytes; further keys extend nothing until it resets.
+const select_search_bytes_max: u8 = 32;
+/// A pause this long between keys starts a new typeahead prefix, as native lists do.
+const select_search_reset_ms: u32 = 1000;
+
+comptime {
+    assert(select_menu_rows_visible_max > 0);
+    assert(select_menu_rows_visible_max <= select_option_count_max);
+    assert(select_search_reset_ms > 0);
+}
 
 pub const Select = struct {
     key: []const u8,
@@ -50,6 +65,17 @@ pub const Select = struct {
         // Down from the closed trigger focuses the next menu before it is rendered.
         if (!open) state.options.first_frame = 0;
         const menu_key = state.options.update(&self.options, frame, id);
+        state.labels = selection.option_labels(&self.options);
+        state.expireSearch(cx, open);
+        // The menu's first build opens centered on the selection, however it was opened.
+        const opening = open and !state.shown;
+        state.shown = open;
+        if (opening) {
+            if (self.selected) |index| cx.scrollTo(state.options.parent, .{ .child = .{
+                .key = .{ .index = index },
+                .alignment = .center,
+            } });
+        }
         const metrics = theme.controlMetrics(self.size);
         const trigger_height = if (self.padding) |padding|
             @as(f32, @floatFromInt(metrics.font_size)) + padding * 2 + 4
@@ -108,18 +134,29 @@ pub const Select = struct {
             .count = @intCast(count),
             .start = @intCast(start),
             .open = open,
+            .selected = self.selected != null,
         };
     }
 };
 
 comptime {
-    assert(@sizeOf(SelectState) <= 64);
+    // Typeahead moves the state from the 64-byte retained class into the 256-byte one.
+    assert(@sizeOf(SelectState) <= 128);
 }
 
 const SelectState = struct {
     root: ElementId,
     open: bool,
     options: selection.OptionKeys = .{},
+    /// Whether the previous build drew the menu, to detect the build that opens it.
+    shown: bool = false,
+    /// The latest build's labels, which typeahead matches; see `Options.each`.
+    labels: []const []const u8 = &.{},
+    /// The typed prefix; a key handler appends, and the next build stamps its time.
+    search: [select_search_bytes_max]u8 = undefined,
+    search_len: u8 = 0,
+    search_typed: bool = false,
+    search_at_ns: u64 = 0,
 
     const on_combobox: u16 = std.math.maxInt(u16);
 
@@ -128,7 +165,8 @@ const SelectState = struct {
         count: u16,
         start: u16,
         open: bool,
-        padding: u15 = 0,
+        selected: bool,
+        padding: u14 = 0,
     };
 
     comptime {
@@ -137,6 +175,35 @@ const SelectState = struct {
 
     fn init(self: *SelectState) void {
         self.* = .{ .root = .root, .open = false };
+    }
+
+    /// Handlers have no clock, so the first build after a key stamps the prefix and
+    /// schedules the build that clears it. A closed menu forgets its prefix.
+    fn expireSearch(self: *SelectState, cx: *Cx, open: bool) void {
+        assert(self.search_len <= select_search_bytes_max);
+        if (!open) {
+            self.search_len = 0;
+            self.search_typed = false;
+            return;
+        }
+        if (self.search_len == 0) return;
+        const now = cx.now();
+        if (self.search_typed) {
+            self.search_at_ns = now;
+            self.search_typed = false;
+        }
+        assert(now >= self.search_at_ns);
+        const elapsed_ns = now - self.search_at_ns;
+        const reset_ns = @as(u64, select_search_reset_ms) * std.time.ns_per_ms;
+        if (elapsed_ns < reset_ns) {
+            // Ceiling division: a nonzero remainder still waits its last partial millisecond.
+            const remaining_ns = reset_ns - elapsed_ns;
+            const remaining_ms = (remaining_ns + std.time.ns_per_ms - 1) / std.time.ns_per_ms;
+            assert(remaining_ms <= select_search_reset_ms);
+            cx.requestRenderAfter(@intCast(remaining_ms));
+        } else {
+            self.search_len = 0;
+        }
     }
 
     fn openMenu(self: *SelectState, effects: *Effects) void {
@@ -168,13 +235,81 @@ const SelectState = struct {
         if (event.* != .key_down) return;
         const key = event.key_down;
         if (key.modifiers.cmd or key.modifiers.ctrl or key.modifiers.alt) return;
-        if (arg.focused == on_combobox) {
+        // Space chooses only while no prefix is pending; during typeahead it is a character.
+        const characters = key.characters orelse "";
+        const searching = key.key != .space or self.search_len > 0;
+        if (searching and searchable(characters)) {
+            const current: ?u16 = if (arg.focused != on_combobox)
+                arg.focused
+            else if (arg.selected) arg.start else null;
+            self.searchKey(arg, current, characters, effects);
+        } else if (arg.focused == on_combobox) {
             self.comboboxKey(arg, key.key, effects);
         } else {
             assert(arg.open);
             assert(arg.focused < arg.count);
             self.optionKey(arg, key.key, effects);
         }
+    }
+
+    /// Typeahead: focuses the next option whose label starts with the typed prefix. One
+    /// letter typed again cycles through the options that start with it. On a closed
+    /// combobox a match opens the menu on that option, as Down opens it on the selection.
+    fn searchKey(
+        self: *SelectState,
+        arg: Arg,
+        current: ?u16,
+        characters: []const u8,
+        effects: *Effects,
+    ) void {
+        assert(characters.len > 0);
+        assert(self.search_len <= select_search_bytes_max);
+        if (current) |index| assert(index < arg.count);
+        effects.stopPropagation();
+        if (arg.count == 0) return;
+        if (self.labels.len != arg.count) return; // The list changed since this row was built.
+        if (characters.len > select_search_bytes_max - self.search_len) return;
+        @memcpy(self.search[self.search_len..][0..characters.len], characters);
+        self.search_len += @intCast(characters.len);
+        self.search_typed = true;
+        const prefix = self.search[0..self.search_len];
+        const repeated = std.mem.allEqual(u8, prefix, prefix[0]);
+        const needle = if (repeated) prefix[0..characters.len] else prefix;
+        // A fresh letter moves past the current row; a longer prefix may keep it.
+        const after = needle.len == characters.len;
+        const base = current orelse 0;
+        const start = if (after and current != null) (base + 1) % arg.count else base;
+        const index = findOption(self.labels, needle, start) orelse return;
+        assert(index < arg.count);
+        if (!arg.open) effects.click(self.trigger());
+        effects.focus(self.option(index));
+    }
+
+    /// Visits each label at most once, from `start` and wrapping, so the first match is
+    /// the nearest one after the current row. Bounded by `select_option_count_max`.
+    fn findOption(labels: []const []const u8, needle: []const u8, start: u16) ?u16 {
+        assert(needle.len > 0);
+        assert(start < labels.len);
+        assert(labels.len <= select_option_count_max);
+        const count: u16 = @intCast(labels.len);
+        var step: u16 = 0;
+        while (step < count) : (step += 1) {
+            const index = (start + step) % count;
+            if (std.ascii.startsWithIgnoreCase(labels[index], needle)) return index;
+        }
+        return null;
+    }
+
+    /// One printable scalar. Controls such as Return and Tab are excluded, and so is the
+    /// private-use plane, where macOS reports arrow, Home and End keys (U+F700-U+F8FF).
+    fn searchable(characters: []const u8) bool {
+        if (characters.len == 0) return false;
+        const length = std.unicode.utf8ByteSequenceLength(characters[0]) catch return false;
+        if (length != characters.len) return false;
+        const scalar = std.unicode.utf8Decode(characters) catch return false;
+        if (scalar < 0x20) return false;
+        if (scalar >= 0x7f and scalar < 0xa0) return false;
+        return scalar < 0xe000 or scalar > 0xf8ff;
     }
 
     fn comboboxKey(self: *SelectState, arg: Arg, key: KeyCode, effects: *Effects) void {
@@ -313,15 +448,17 @@ const SelectMenu = struct {
             },
             .style = .{
                 .width = .{ .fixed = select.width },
-                .padding = .all(4),
+                .height_max = menuHeightMax(select, theme.controlMetrics(select.size)),
+                .padding = .all(menu_padding),
                 .background = .{ .rgba = colors.background },
                 .border = if (colors.border) |color|
                     .{ .width = 1, .color = .{ .rgba = color } }
                 else
                     null,
                 .corner_radius = .all(theme.radius_md),
-                .gap = 2,
+                .gap = menu_row_gap,
                 .shadow = .{ .blur = 12, .offset_y = 4 },
+                .scroll = .{},
             },
             .a11y = .{
                 .role = .listbox,
@@ -330,6 +467,24 @@ const SelectMenu = struct {
         }, .{SelectOptions{ .select = select, .keys = self.keys }}));
     }
 };
+
+/// The menu fits `select_menu_rows_visible_max` rows and scrolls past them. Custom padding
+/// sizes rows to their text, so that height is estimated as the trigger's is.
+fn menuHeightMax(select: *const Select, metrics: Theme.ControlMetrics) f32 {
+    assert(metrics.min_height > 0);
+    assert(metrics.font_size > 0);
+    const font_size: f32 = @floatFromInt(metrics.font_size);
+    const row_height = if (select.padding) |padding|
+        font_size + padding * 1.4 + 4
+    else
+        metrics.min_height;
+    const rows: f32 = select_menu_rows_visible_max;
+    const border_width = 1;
+    const height = rows * row_height + (rows - 1) * menu_row_gap +
+        (menu_padding + border_width) * 2;
+    assert(height > row_height);
+    return height;
+}
 
 const SelectOptions = struct {
     select: *const Select,

@@ -43,3 +43,111 @@ pub fn set_view(
     view.scrollbar_thumb_color = theme.muted.withAlpha(0.4);
     assert(view.placeholder.len == placeholder.len);
 }
+
+/// Disabled wins over pressed, then hovered, as `Theme.controlColors` requires.
+pub fn control_state(cx: *Cx, id: gooey.ElementId, disabled: bool) gooey.Theme.ControlState {
+    assert(id.isKeyed());
+    if (disabled) return .disabled;
+    if (cx.pressed(id)) return .pressed;
+    if (cx.hovered(id)) return .hovered;
+    return .rest;
+}
+
+/// Fields paint text, caret and placeholder in the themed foreground so the disabled
+/// state fades them together with the frame.
+pub fn set_colors(view: *InputEngine.View, colors: *const gooey.Theme.ControlColors) void {
+    assert(colors.foreground.a >= 0);
+    view.text_color = colors.foreground;
+    view.placeholder_color = colors.foreground;
+    view.caret_color = colors.foreground;
+    assert(std.meta.eql(view.caret_color, view.text_color));
+}
+
+pub const FrameOptions = struct {
+    colors: *const gooey.Theme.ControlColors,
+    focused: bool,
+    disabled: bool,
+    border_width: f32,
+    border_color: ?Color = null,
+    size: gooey.Theme.ControlSize,
+    width: ui.Sizing,
+    height: ui.Sizing,
+    padding: @FieldType(ui.Style, "padding"),
+};
+
+/// The shared text-field frame: input-role colors, focus ring, themed radius and cursor.
+pub fn frame_style(theme: *const gooey.Theme, options: FrameOptions) ui.Style {
+    assert(options.border_width >= 0);
+    if (options.disabled) assert(!options.focused);
+    const border_color = if (options.focused)
+        theme.controlFocusColor()
+    else
+        options.border_color orelse options.colors.border;
+    return .{
+        .width = options.width,
+        .height = options.height,
+        .padding = options.padding,
+        .background = .{ .rgba = options.colors.background },
+        .border = if (border_color) |color|
+            .{ .width = options.border_width, .color = .{ .rgba = color } }
+        else
+            null,
+        .corner_radius = .all(theme.controlMetrics(options.size).radius),
+        .cursor = if (options.disabled) .default else .text,
+    };
+}
+
+/// Disabled fields bind no actions; read-only fields keep them so copy and select-all
+/// work, and the engine leaves the editing ones unhandled.
+pub fn bound_actions(actions: []const ui.ActionBinding, disabled: bool) []const ui.ActionBinding {
+    assert(actions.len > 0);
+    const bound = actions[0..if (disabled) 0 else actions.len];
+    if (disabled) assert(bound.len == 0);
+    return bound;
+}
+
+// A disabled input above a read-only area. Clicks and typing reach both through the
+// headless router; the accessibility tree shows focus and the unchanged values. Without
+// the flags the click would focus the input and both strings would gain "x".
+test "a disabled field ignores focus and input while a read-only field focuses but rejects edits" {
+    const Fields = struct {
+        locked: []const u8 = "Locked",
+        notes: []const u8 = "Notes",
+
+        fn render(cx: *Cx) void {
+            const state = cx.state(@This());
+            cx.render(ui.box(.{ .style = .{ .width = .fill, .height = .fill, .gap = 8 } }, .{
+                @import("text_input.zig").TextInput{
+                    .key = "locked",
+                    .bind = &state.locked,
+                    .width = 200,
+                    .disabled = true,
+                },
+                @import("multiline_text.zig").TextArea{
+                    .key = "notes",
+                    .bind = &state.notes,
+                    .width = 200,
+                    .rows = 2,
+                    .read_only = true,
+                },
+            }));
+        }
+    };
+    const App = gooey.App(Fields, Fields.render, .{
+        .title = "Fields",
+        .width = 300,
+        .height = 200,
+        .limits = .small,
+        .keymap = gooey.keymaps.text_default,
+    });
+    try gooey.testing.simulate(App, 7, &.{
+        .{ .click = .{ .x = 20, .y = 18 } },
+        .{ .text = "x" },
+        .{ .expect = .{ .role = .textbox, .focused = false, .value = "Locked" } },
+        .{ .click = .{ .x = 20, .y = 70 } },
+        .{ .expect = .{ .role = .textarea, .focused = true } },
+        .{ .text = "x" },
+        .{ .key = .delete },
+        .{ .expect = .{ .role = .textarea, .focused = true, .value = "Notes" } },
+    });
+}

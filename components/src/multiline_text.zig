@@ -9,14 +9,36 @@ const Key = gooey.Key;
 const AreaEngine = gooey.AreaEngine;
 const EditorEngine = gooey.EditorEngine;
 
+/// Horizontal and vertical text insets inside the border. Multiline fields paint at the
+/// app font size: their hits and scroll measure unscaled glyphs, so only spacing is themed.
+const Insets = struct { x: f32, y: f32 };
+
+fn field_insets(theme: *const gooey.Theme, size: gooey.Theme.ControlSize, padding: ?f32) Insets {
+    if (padding) |value| assert(value >= 0);
+    const metrics = theme.controlMetrics(size);
+    const insets = Insets{
+        .x = padding orelse metrics.padding_x,
+        .y = padding orelse metrics.gap,
+    };
+    assert(insets.x >= 0);
+    assert(insets.y >= 0);
+    return insets;
+}
+
 pub const TextArea = struct {
     key: []const u8,
     bind: *[]const u8,
     placeholder: []const u8 = "",
+    size: gooey.Theme.ControlSize = .medium,
     width: ?f32 = 300,
     rows: u16 = 4,
-    padding: f32 = 8,
+    /// Overrides the themed horizontal and vertical text insets.
+    padding: ?f32 = null,
     border_width: f32 = 1,
+    /// Not focusable, ignores input and shows the disabled colors.
+    disabled: bool = false,
+    /// Focusable and selectable; copy works, every edit is rejected.
+    read_only: bool = false,
 
     const scrollbar_width: f32 = 8;
 
@@ -30,45 +52,54 @@ pub const TextArea = struct {
         const handle = cx.retain(AreaEngine, id, .{ .scope = id }, initEngine);
         const engine = cx.get(AreaEngine, handle);
         engine.syncBound(self.bind);
-        const focused = cx.focused(id);
+        engine.setReadOnly(self.read_only or self.disabled);
+        const focused = !self.disabled and cx.focused(id);
+        const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
         text_field.set_view(&engine.view, theme, id, self.placeholder);
-        const inset = self.padding + self.border_width;
+        text_field.set_colors(&engine.view, &colors);
+        const insets = field_insets(theme, self.size, self.padding);
+        const inset_x = insets.x + self.border_width;
+        const inset_y = insets.y + self.border_width;
         const line_height = cx.fontMetrics().line_height;
         const viewport_height = line_height * @as(f32, @floatFromInt(self.rows));
         engine.resolvePointer(cx, .{
-            .text_x = inset,
-            .text_y = inset,
-            .right_inset = inset,
+            .text_x = inset_x,
+            .text_y = inset_y,
+            .right_inset = inset_x,
             .viewport_height = viewport_height,
             .gutter_end = 0,
         });
         const engine_actions = text_field.text_actions(cx, AreaEngine, handle);
         engine.follow(line_height, viewport_height);
         engine.blink(cx, focused);
+        const enabled = !self.disabled;
         cx.render(ui.box(.{
             .key = key,
-            .focusable = true,
-            .on_key = cx.on(AreaEngine.onKey, .{ .entity = handle }),
+            .focusable = enabled,
+            .on_key = if (enabled) cx.on(AreaEngine.onKey, .{ .entity = handle }) else null,
             .key_context = gooey.keymaps.context_area,
-            .actions = &engine_actions,
-            .on_pointer_drag = cx.on(AreaEngine.onPointerDrag, .{ .entity = handle }),
-            .style = .{
+            .actions = text_field.bound_actions(&engine_actions, self.disabled),
+            .on_pointer_drag = if (enabled)
+                cx.on(AreaEngine.onPointerDrag, .{ .entity = handle })
+            else
+                null,
+            .style = text_field.frame_style(theme, .{
+                .colors = &colors,
+                .focused = focused,
+                .disabled = self.disabled,
+                .border_width = self.border_width,
+                .size = self.size,
                 .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
-                .height = .{ .fixed = viewport_height + inset * 2 },
-                .padding = .all(inset),
-                .background = .surface,
-                .border = .{
-                    .width = self.border_width,
-                    .color = if (focused) .border_focus else .border,
-                },
-                .corner_radius = .all(theme.radius_md),
-                .cursor = .text,
-            },
+                .height = .{ .fixed = viewport_height + inset_y * 2 },
+                .padding = .symmetric(inset_x, inset_y),
+            }),
             .a11y = .{
                 .role = .textarea,
                 .label = self.placeholder,
                 .value = if (engine.len > 0) engine.text() else null,
                 .selection = .{ .start = engine.selectionStart(), .end = engine.selectionEnd() },
+                .disabled = self.disabled,
+                .read_only = self.read_only,
             },
         }, .{
             ui.paint(AreaEngine, engine, paintArea, .{
@@ -247,9 +278,11 @@ pub const CodeEditor = struct {
     key: []const u8,
     bind: *[]const u8,
     placeholder: []const u8 = "",
+    size: gooey.Theme.ControlSize = .medium,
     width: ?f32 = 500,
     rows: ?u16 = 10,
-    padding: f32 = 8,
+    /// Overrides the themed horizontal and vertical text insets.
+    padding: ?f32 = null,
     border_width: f32 = 1,
     show_line_numbers: bool = true,
     gutter_width: f32 = 50,
@@ -259,7 +292,12 @@ pub const CodeEditor = struct {
     encoding: []const u8 = "UTF-8",
     tab_size: u8 = 4,
     use_hard_tabs: bool = false,
+    /// Not focusable, ignores input and shows the disabled colors.
+    disabled: bool = false,
+    /// Focusable and selectable; copy works, every edit is rejected.
+    read_only: bool = false,
 
+    /// Owns the engine, input routing and the frame. `EditorPanes` lays out the text.
     pub fn render(self: CodeEditor, cx: *Cx) void {
         assert(self.key.len > 0);
         if (self.rows) |rows| assert(rows > 0);
@@ -269,66 +307,110 @@ pub const CodeEditor = struct {
         const handle = cx.retain(EditorEngine, id, .{ .scope = id }, initEngine);
         const engine = cx.get(EditorEngine, handle);
         engine.syncBound(self.bind);
-        const focused = cx.focused(id);
+        engine.setReadOnly(self.read_only or self.disabled);
+        const focused = !self.disabled and cx.focused(id);
+        const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
         text_field.set_view(&engine.view, theme, id, self.placeholder);
+        text_field.set_colors(&engine.view, &colors);
+        // Inactive line numbers stay muted until disabled fades the whole field.
+        if (!self.disabled) engine.view.placeholder_color = theme.muted;
         engine.indent = .{ .size = self.tab_size, .hard_tabs = self.use_hard_tabs };
+        const insets = field_insets(theme, self.size, self.padding);
         const gutter = if (self.show_line_numbers) self.gutter_width else 0;
         const line_height = cx.fontMetrics().line_height;
         const viewport_height = if (self.rows) |rows|
             line_height * @as(f32, @floatFromInt(rows))
         else
-            self.filledViewportHeight(cx, id, line_height);
+            self.filledViewportHeight(cx, id, line_height, insets.y);
         const separator: f32 = if (gutter > 0) 1 else 0;
         engine.resolvePointer(cx, .{
-            .text_x = self.border_width + gutter + separator + self.padding,
-            .text_y = self.border_width + self.padding,
-            .right_inset = self.border_width + self.padding,
+            .text_x = self.border_width + gutter + separator + insets.x,
+            .text_y = self.border_width + insets.y,
+            .right_inset = self.border_width + insets.x,
             .viewport_height = viewport_height,
             .gutter_end = self.border_width + gutter,
         });
         const engine_actions = text_field.text_actions(cx, EditorEngine, handle);
         engine.follow(line_height, viewport_height);
         engine.blink(cx, focused);
+        const enabled = !self.disabled;
         cx.render(ui.box(.{
             .key = key,
-            .focusable = true,
-            .on_key = cx.on(EditorEngine.onKey, .{ .entity = handle }),
+            .focusable = enabled,
+            .on_key = if (enabled) cx.on(EditorEngine.onKey, .{ .entity = handle }) else null,
             .key_context = gooey.keymaps.context_editor,
-            .actions = &engine_actions,
-            .on_pointer_drag = cx.on(EditorEngine.onPointerDrag, .{ .entity = handle }),
-            .style = .{
-                .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
-                .height = if (self.rows == null) .{ .grow = 1 } else .fit,
-                .padding = .all(self.border_width),
-                .background = .surface,
-                .border = .{
-                    .width = self.border_width,
-                    .color = if (focused) .border_focus else .border,
-                },
-                .corner_radius = .all(theme.radius_md),
-                .cursor = .text,
-            },
+            .actions = text_field.bound_actions(&engine_actions, self.disabled),
+            .on_pointer_drag = if (enabled)
+                cx.on(EditorEngine.onPointerDrag, .{ .entity = handle })
+            else
+                null,
+            .style = self.frameStyle(theme, &colors, focused),
             .a11y = .{
                 .role = .textarea,
                 .label = if (self.placeholder.len > 0) self.placeholder else "Code editor",
                 .value = if (engine.len > 0) engine.text() else null,
                 .selection = .{ .start = engine.selectionStart(), .end = engine.selectionEnd() },
+                .disabled = self.disabled,
+                .read_only = self.read_only,
             },
         }, .{
-            ui.box(.{ .style = .{
+            EditorPanes{
+                .editor = &self,
+                .engine = engine,
+                .viewport_height = viewport_height,
+                .insets = insets,
+            },
+            if (self.show_status_bar) separatorBox(.horizontal) else null,
+            if (self.show_status_bar) StatusBar{ .editor = &self, .engine = engine } else null,
+        }));
+    }
+
+    fn frameStyle(
+        self: *const CodeEditor,
+        theme: *const gooey.Theme,
+        colors: *const gooey.Theme.ControlColors,
+        focused: bool,
+    ) ui.Style {
+        assert(self.border_width >= 0);
+        if (self.width) |width| assert(width > 0);
+        return text_field.frame_style(theme, .{
+            .colors = colors,
+            .focused = focused,
+            .disabled = self.disabled,
+            .border_width = self.border_width,
+            .size = self.size,
+            .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
+            .height = if (self.rows == null) .{ .grow = 1 } else .fit,
+            .padding = .all(self.border_width),
+        });
+    }
+
+    /// The line-number gutter, its separator and the text pane, sized to the viewport.
+    const EditorPanes = struct {
+        editor: *const CodeEditor,
+        engine: *EditorEngine,
+        viewport_height: f32,
+        insets: Insets,
+
+        pub fn render(self: EditorPanes, cx: *Cx) void {
+            const editor = self.editor;
+            assert(self.viewport_height > 0);
+            assert(self.insets.y >= 0);
+            const gutter = if (editor.show_line_numbers) editor.gutter_width else 0;
+            cx.render(ui.box(.{ .style = .{
                 .direction = .row,
                 .width = .{ .grow = 1 },
-                .height = if (self.rows == null)
+                .height = if (editor.rows == null)
                     .{ .grow = 1 }
                 else
-                    .{ .fixed = viewport_height + self.padding * 2 },
+                    .{ .fixed = self.viewport_height + self.insets.y * 2 },
             } }, .{
                 if (gutter > 0) ui.box(.{ .style = .{
                     .width = .{ .fixed = gutter },
                     .height = .{ .grow = 1 },
-                    .padding = .symmetric(0, self.padding),
+                    .padding = .symmetric(0, self.insets.y),
                 } }, .{
-                    ui.paint(EditorEngine, engine, paintGutter, .{
+                    ui.paint(EditorEngine, self.engine, paintGutter, .{
                         .width = .{ .grow = 1 },
                         .height = .{ .grow = 1 },
                     }),
@@ -337,32 +419,32 @@ pub const CodeEditor = struct {
                 ui.box(.{ .style = .{
                     .width = .{ .grow = 1 },
                     .height = .{ .grow = 1 },
-                    .padding = .all(self.padding),
+                    .padding = .symmetric(self.insets.x, self.insets.y),
                 } }, .{
-                    ui.paint(EditorEngine, engine, paintEditorText, .{
+                    ui.paint(EditorEngine, self.engine, paintEditorText, .{
                         .width = .{ .grow = 1 },
                         .height = .{ .grow = 1 },
                     }),
                 }),
-            }),
-            if (self.show_status_bar) separatorBox(.horizontal) else null,
-            if (self.show_status_bar) StatusBar{ .editor = &self, .engine = engine } else null,
-        }));
-    }
+            }));
+        }
+    };
 
     fn filledViewportHeight(
         self: *const CodeEditor,
         cx: *Cx,
         id: gooey.ElementId,
         line_height: f32,
+        inset_y: f32,
     ) f32 {
         assert(self.rows == null);
         assert(line_height > 0);
+        assert(inset_y >= 0);
         const bounds = cx.bounds(id) orelse {
             cx.requestRenderAfter(0);
             return line_height;
         };
-        var chrome = self.border_width * 2 + self.padding * 2;
+        var chrome = self.border_width * 2 + inset_y * 2;
         if (self.show_status_bar) chrome += self.status_bar_height + 1;
         const lines = @floor(@max(0, bounds.height - chrome) / line_height);
         return @max(1, lines) * line_height;

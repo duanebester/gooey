@@ -100,7 +100,7 @@ fn pinFields() void {
             "role",      "label",         "value",      "checked",  "selected",
             "disabled",  "heading_level", "live",       "href",     "description",
             "expanded",  "has_popup",     "pos_in_set", "set_size", "range",
-            "selection",
+            "selection", "read_only",
         }) |name| {
             _ = @FieldType(A11y, name);
         }
@@ -263,6 +263,7 @@ fn pinCx() void {
         _ = @TypeOf(Cx.limits);
         _ = @TypeOf(Cx.bounds);
         _ = @TypeOf(Cx.scroll);
+        _ = @TypeOf(Cx.scrollTo);
         _ = @TypeOf(Cx.retain);
         _ = @TypeOf(Cx.get);
         _ = @TypeOf(Cx.release);
@@ -331,12 +332,14 @@ fn pinExact() void {
             "richLabel",    "Link",          "row",
         });
         expectDecls(gooey.Cx, "gooey.Cx", &.{
-            "ScrollPosition", "state",           "titleBarInset",      "fontMetrics",  "theme",
-            "hovered",        "focused",         "requestRenderAfter", "now",          "limits",
-            "bounds",         "scroll",          "drag",               "on",           "retain",
-            "get",            "release",         "render",             "measureText",  "TextSize",
-            "measureRich",    "pointerPosition", "focusVisibleWithin", "safeArea",     "id",
-            "beginBox",       "endBox",          "fmt",                "frame_number", "pressed",
+            "ScrollPosition", "state",        "titleBarInset",   "fontMetrics",
+            "theme",          "hovered",      "focused",         "requestRenderAfter",
+            "now",            "limits",       "bounds",          "scroll",
+            "scrollTo",       "drag",         "on",              "retain",
+            "get",            "release",      "render",          "measureText",
+            "TextSize",       "measureRich",  "pointerPosition", "focusVisibleWithin",
+            "safeArea",       "id",           "beginBox",        "endBox",
+            "fmt",            "frame_number", "pressed",
         });
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",

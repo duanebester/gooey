@@ -6,6 +6,7 @@ const Cx = gooey.Cx;
 const Effects = gooey.Effects;
 const ElementId = gooey.ElementId;
 const Key = gooey.Key;
+const Theme = gooey.Theme;
 
 pub const Slider = struct {
     key: []const u8,
@@ -14,31 +15,34 @@ pub const Slider = struct {
     max: f32 = 100,
     step: ?f32 = null,
     disabled: bool = false,
+    size: Theme.ControlSize = .medium,
     width: f32 = 200,
     accessible_name: ?[]const u8 = null,
     accessible_description: ?[]const u8 = null,
 
     pub fn render(self: Slider, cx: *Cx) void {
-        self.check();
+        const theme = cx.theme();
+        const thumb = sliderThumbSize(theme.controlMetrics(self.size));
+        self.check(thumb);
         const key = Key{ .name = self.key };
         const id = cx.id(key);
         const handle = cx.retain(SliderState, id, .frame, SliderState.init);
         const state = cx.get(SliderState, handle);
-        state.sync(id, &self);
+        state.sync(id, &self, thumb);
         const value = self.bind.*;
-        const lit = !self.disabled and (state.dragging or cx.hovered(id));
+        const control: Theme.ControlState = if (self.disabled) .disabled else if (state.dragging or
+            cx.pressed(id)) .pressed else if (cx.hovered(id)) .hovered else .rest;
         var text: [slider_value_bytes_max]u8 = undefined;
         const decimals = sliderDecimals(self.step, self.max - self.min);
         cx.render(ui.box(.{
             .key = key,
             .style = .{
                 .width = .{ .fixed = self.width },
-                .height = .{ .fixed = slider_thumb_size },
+                .height = .{ .fixed = thumb },
                 .direction = .row,
                 .alignment = .center_cross,
-                .corner_radius = .all(slider_thumb_size / 2),
+                .corner_radius = .all(thumb / 2),
                 .cursor = if (self.disabled) null else .pointer,
-                .opacity = if (self.disabled) 0.5 else 1,
             },
             .focusable = !self.disabled,
             .on_key = if (self.disabled) null else cx.on(SliderState.onKey, .{ .entity = handle }),
@@ -60,19 +64,22 @@ pub const Slider = struct {
                 .disabled = self.disabled,
             },
         }, .{SliderTrack{
-            .before = (self.width - slider_thumb_size) * sliderFraction(value, self.min, self.max),
-            .travel = self.width - slider_thumb_size,
-            .lit = lit,
+            .before = (self.width - thumb) * sliderFraction(value, self.min, self.max),
+            .travel = self.width - thumb,
+            .thumb = thumb,
+            .state = control,
+            .focused = !self.disabled and cx.focusVisibleWithin(id),
         }}));
     }
 
-    fn check(self: *const Slider) void {
+    fn check(self: *const Slider, thumb: f32) void {
         assert(self.key.len > 0);
         assert(self.accessible_name != null);
         assert(std.math.isFinite(self.min));
         assert(std.math.isFinite(self.max));
         assert(self.min < self.max);
-        assert(self.width > slider_thumb_size);
+        assert(thumb > 0);
+        assert(self.width > thumb);
         if (self.step) |step| {
             assert(step > 0);
             assert(step <= self.max - self.min);
@@ -83,13 +90,25 @@ pub const Slider = struct {
     }
 };
 
-const slider_thumb_size: f32 = 20;
-const slider_track_height: f32 = 6;
+/// The thumb and track scale with the control row: 20 and 6 pixels at the medium size
+/// of a 16-pixel theme, matching the Slider's original fixed proportions.
+fn sliderThumbSize(metrics: Theme.ControlMetrics) f32 {
+    assert(metrics.min_height > 0);
+    assert(std.math.isFinite(metrics.min_height));
+    const thumb = metrics.min_height * slider_thumb_row_fraction;
+    assert(thumb < metrics.min_height);
+    return thumb;
+}
+
+const slider_thumb_row_fraction: f32 = 5.0 / 9.0;
+const slider_track_thumb_fraction: f32 = 0.3;
 const slider_value_bytes_max: u32 = 48;
 const slider_decimals_max: u8 = 3;
 
 comptime {
-    assert(slider_track_height < slider_thumb_size);
+    assert(slider_track_thumb_fraction > 0);
+    assert(slider_track_thumb_fraction < 1);
+    assert(slider_thumb_row_fraction < 1);
     assert(39 + 2 + slider_decimals_max <= slider_value_bytes_max);
 }
 
@@ -98,6 +117,8 @@ const SliderState = struct {
     bind: ?*f32,
     scale: SliderScale,
     drag_start: f32,
+    /// The rendered thumb diameter; pointer positions map onto the travel beside it.
+    thumb_size: f32,
     dragging: bool,
     disabled: bool,
 
@@ -111,15 +132,18 @@ const SliderState = struct {
             .bind = null,
             .scale = .{ .min = 0, .max = 1, .step = 0 },
             .drag_start = 0,
+            .thumb_size = 0,
             .dragging = false,
             .disabled = false,
         };
     }
 
-    fn sync(self: *SliderState, id: ElementId, slider: *const Slider) void {
+    fn sync(self: *SliderState, id: ElementId, slider: *const Slider, thumb: f32) void {
         assert(id.isKeyed());
         assert(slider.min < slider.max);
+        assert(thumb > 0);
         self.root = id;
+        self.thumb_size = thumb;
         self.bind = slider.bind;
         self.scale = .{ .min = slider.min, .max = slider.max, .step = slider.step orelse 0 };
         self.disabled = slider.disabled;
@@ -180,9 +204,10 @@ const SliderState = struct {
     fn valueAt(self: *const SliderState, effects: *const Effects, x: f32) ?f32 {
         assert(std.math.isFinite(x));
         const bounds = effects.bounds(self.root) orelse return null;
-        const travel = bounds.width - slider_thumb_size;
+        assert(self.thumb_size > 0);
+        const travel = bounds.width - self.thumb_size;
         if (travel <= 0) return null;
-        const offset = x - bounds.x - slider_thumb_size / 2;
+        const offset = x - bounds.x - self.thumb_size / 2;
         const fraction = std.math.clamp(offset / travel, 0, 1);
         return self.scale.snap(self.scale.min + fraction * (self.scale.max - self.scale.min));
     }
@@ -287,36 +312,43 @@ fn sliderValueText(buffer: *[slider_value_bytes_max]u8, value: f32, decimals: u8
 const SliderTrack = struct {
     before: f32,
     travel: f32,
-    lit: bool,
+    thumb: f32,
+    state: Theme.ControlState,
+    focused: bool,
 
     pub fn render(self: SliderTrack, cx: *Cx) void {
         assert(self.travel > 0);
         assert(self.before >= 0);
         assert(self.before <= self.travel);
+        assert(self.thumb > 0);
         const theme = cx.theme();
-        const glow = theme.primary.withAlpha(0.45);
+        const colors = theme.controlColors(.primary, self.state);
+        const lit = self.state == .hovered or self.state == .pressed;
+        const track = self.thumb * slider_track_thumb_fraction;
+        const rest_alpha: f32 = if (self.state == .disabled) 0.2 else 0.35;
+        const ring = if (self.focused) theme.controlFocusColor() else colors.background;
         cx.render(ui.box(.{ .style = .{
             .width = .{ .fixed = self.before },
-            .height = .{ .fixed = slider_track_height },
-            .background = .primary,
-            .corner_radius = .all(slider_track_height / 2),
+            .height = .{ .fixed = track },
+            .background = .{ .rgba = colors.background },
+            .corner_radius = .all(track / 2),
         } }, .{}));
         cx.render(ui.box(.{ .style = .{
-            .width = .{ .fixed = slider_thumb_size },
-            .height = .{ .fixed = slider_thumb_size },
-            .background = .{ .rgba = theme.on_primary },
-            .border = .{ .width = 2, .color = .primary },
-            .corner_radius = .all(slider_thumb_size / 2),
-            .shadow = if (self.lit)
-                .{ .blur = 8, .color = .{ .rgba = glow } }
+            .width = .{ .fixed = self.thumb },
+            .height = .{ .fixed = self.thumb },
+            .background = .{ .rgba = colors.foreground },
+            .border = .{ .width = 2, .color = .{ .rgba = ring } },
+            .corner_radius = .all(self.thumb / 2),
+            .shadow = if (lit)
+                .{ .blur = 8, .color = .{ .rgba = colors.background.withAlpha(0.45) } }
             else
                 .{ .blur = 3, .offset_y = 1 },
         } }, .{}));
         cx.render(ui.box(.{ .style = .{
             .width = .{ .fixed = self.travel - self.before },
-            .height = .{ .fixed = slider_track_height },
-            .background = .{ .rgba = theme.muted.withAlpha(0.35) },
-            .corner_radius = .all(slider_track_height / 2),
+            .height = .{ .fixed = track },
+            .background = .{ .rgba = theme.muted.withAlpha(rest_alpha) },
+            .corner_radius = .all(track / 2),
         } }, .{}));
     }
 };

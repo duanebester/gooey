@@ -226,6 +226,8 @@ const TodoRow = struct {
         cx.render(ui.box(.{ .key = .{ .index = todo.id }, .style = row_style }, .{
             Checkbox{
                 .checked = todo.done,
+                // Small matches the small Delete button so both share the 32 px row.
+                .size = .small,
                 .on_click = cx.on(State.toggle, .{ .arg = todo.id }),
                 .accessible_name = todo.text(),
             },

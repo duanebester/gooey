@@ -176,6 +176,8 @@ pub fn Engine(comptime kind: Kind) type {
         scroll_y: f32,
         pointer: PointerState,
         indent: Indent,
+        /// Set by the owning component each build. Rejected edits stay unconsumed.
+        read_only: bool,
         view: View,
 
         pub const View = EngineView;
@@ -198,6 +200,7 @@ pub fn Engine(comptime kind: Kind) type {
             self.scroll_y = 0;
             self.pointer = .idle;
             self.indent = .{ .size = 4, .hard_tabs = false };
+            self.read_only = false;
             self.view = .{
                 .id = .root,
                 .focused = false,
@@ -364,6 +367,16 @@ pub fn Engine(comptime kind: Kind) type {
             return @intCast(delay_ms);
         }
 
+        /// Discard, not commit, a live composition: committing it would be an edit.
+        pub fn setReadOnly(self: *Self, read_only: bool) void {
+            if (read_only) {
+                self.preedit_len = 0;
+                self.history.seal();
+            }
+            self.read_only = read_only;
+            assert(!self.read_only or self.preedit_len == 0);
+        }
+
         pub fn blink(self: *Self, cx: *Cx, focused: bool) void {
             assert(cx_mod.windowOf(cx).phase == .build);
             if (!focused) {
@@ -493,6 +506,8 @@ pub fn Engine(comptime kind: Kind) type {
             assert(self.cursor <= self.len);
             assert(self.preedit_len == 0);
             if (actions_mod.moveOf(command)) |move| return self.moveBy(move.motion, move.extend);
+            // Every command below edits, so a read-only engine leaves it unhandled.
+            if (self.read_only) return false;
             if (actions_mod.deleteOf(command)) |motion| {
                 self.deleteBy(motion);
                 return true;
@@ -1214,6 +1229,15 @@ pub fn Engine(comptime kind: Kind) type {
         }
 
         pub fn apply(self: *Self, event: *const input.InputEvent) bool {
+            if (self.read_only) {
+                assert(self.preedit_len == 0);
+                // A read-only engine never starts a composition, so no commit can follow.
+                switch (event.*) {
+                    .text_input, .composition => return false,
+                    .text_edit => |edit| if (edit.replacement != null) return false,
+                    else => {},
+                }
+            }
             switch (event.*) {
                 .text_input => |typed| self.insert(typed.text),
                 .composition => |composing| self.setPreedit(composing.text),
@@ -1293,6 +1317,12 @@ pub fn Engine(comptime kind: Kind) type {
                 return self.perform(@fromBackingInt(@intCast(arg)));
             }
             assert(arg == 0);
+            if (self.read_only) {
+                const edits = action == actions_mod.undo or action == actions_mod.redo or
+                    action == actions_mod.cut or action == actions_mod.paste;
+                if (edits) return false;
+                assert(action == actions_mod.select_all or action == actions_mod.copy);
+            }
             if (action == actions_mod.undo) {
                 self.undo();
             } else if (action == actions_mod.redo) {
@@ -1725,6 +1755,64 @@ test "input engine edits by codepoint and commits over a preedit" {
     try std.testing.expectEqual(@as(u32, 16), engine.len);
     engine.deleteForward();
     try std.testing.expectEqualStrings("caX\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}", engine.text());
+}
+
+// Drive the router entry points a read-only field receives. Each edit must leave the text
+// and history unchanged and stay unconsumed. Copy and select-all still work, and a writable
+// control proves the rejected paste would otherwise have changed the text.
+test "a read-only engine rejects every edit and still copies a selection" {
+    var t: TestOf(.area) = undefined;
+    t.init();
+    const engine = &t.engine;
+    const owner = ElementId.root.child(.{ .name = "notes" });
+    engine.insert("ab\ncd");
+    engine.setPreedit("k");
+    engine.setReadOnly(true);
+    try std.testing.expectEqual(@as(u32, 0), engine.preedit_len);
+    t.clipboard.write("zz");
+    const revision = engine.revision;
+    const rejected = [_]input.InputEvent{
+        .{ .text_input = .{ .text = "x" } },
+        .{ .composition = .{ .text = "k", .owner = owner } },
+        .{ .text_edit = .{
+            .owner = owner,
+            .revision = revision,
+            .range = .{ .start = 0, .end = 1 },
+            .replacement = "Q",
+        } },
+    };
+    for (&rejected) |*event| {
+        var effects = handler_mod.Effects.init(event, owner);
+        engine.onKey(&effects);
+        try std.testing.expect(!effects.propagation_stopped);
+    }
+    try std.testing.expectEqual(@as(u32, 0), engine.preedit_len);
+    try std.testing.expect(!t.run(.delete_backward));
+    try std.testing.expect(!t.run(.newline));
+    try std.testing.expect(t.run(.select_text_start));
+    for ([_]u64{ actions_mod.undo, actions_mod.cut, actions_mod.paste }) |action| {
+        try std.testing.expect(!readOnlyTestAction(&t, owner, action));
+    }
+    try std.testing.expectEqualStrings("ab\ncd", engine.text());
+    try std.testing.expectEqual(revision, engine.revision);
+    try std.testing.expect(readOnlyTestAction(&t, owner, actions_mod.select_all));
+    try std.testing.expect(readOnlyTestAction(&t, owner, actions_mod.copy));
+    try std.testing.expectEqualStrings("ab\ncd", t.clipboard.read());
+
+    engine.setReadOnly(false);
+    t.clipboard.write("zz");
+    try std.testing.expect(readOnlyTestAction(&t, owner, actions_mod.paste));
+    try std.testing.expectEqualStrings("zz", engine.text());
+}
+
+fn readOnlyTestAction(t: *TestOf(.area), owner: ElementId, action: u64) bool {
+    assert(action != 0);
+    assert(owner.isKeyed());
+    var effects = handler_mod.Effects.init(null, owner);
+    effects.action = action;
+    effects.clipboard = &t.clipboard;
+    t.engine.onAction(&effects);
+    return effects.propagation_stopped;
 }
 
 test "a native edit validates document revision and scalar boundaries before committing" {
