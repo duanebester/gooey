@@ -468,6 +468,7 @@ fn touchUp(window: *Window, event: *const input.InputEvent) void {
 fn touchCancelled(window: *Window, event: *const input.InputEvent) void {
     const tracker = &window.touch;
     assert(event.* == .touch_cancelled);
+    const was_pointer = tracker.mode == .pointer;
     switch (tracker.mode) {
         .pointer => {
             const cancelled: input.InputEvent = .pointer_cancelled;
@@ -478,7 +479,7 @@ fn touchCancelled(window: *Window, event: *const input.InputEvent) void {
     }
     tracker.clearFingers();
     assert(tracker.mode == .idle);
-    assert(window.capture.id == .root);
+    if (was_pointer) assert(window.capture.id == .root);
 }
 
 /// Starts the fling a touch scroll leaves behind, unless the finger rested before
