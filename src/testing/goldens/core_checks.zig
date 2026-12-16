@@ -9253,3 +9253,115 @@ test "beginBox opens boxes up to the last slot of box_depth_max" {
     try testing.expect(found);
     try testing.expectEqual(@as(u32, 0), app.window.open_depth);
 }
+
+const InFlightRetainedState = struct {
+    hits: u32 = 0,
+    fn init(self: *InFlightRetainedState) void {
+        self.* = .{};
+    }
+    pub fn bump(self: *InFlightRetainedState) void {
+        self.hits += 1;
+    }
+};
+
+const InFlightAppState = struct {
+    mounted: bool = true,
+    draft: []const u8 = "",
+};
+
+const in_flight_root_id = gooey.ElementId.root.child(.{ .name = "in-flight-root" });
+const in_flight_scope_id = in_flight_root_id.child(.{ .name = "in-flight-scope" });
+const in_flight_btn_id = in_flight_scope_id.child(.{ .name = "in-flight-btn" });
+const in_flight_input_id = in_flight_scope_id.child(.{ .name = "in-flight-input" });
+
+const InFlightSubtree = struct {
+    pub fn render(_: InFlightSubtree, cx: *Cx) void {
+        const state = cx.state(InFlightAppState);
+        const sid = cx.id(.{ .name = "in-flight-scope" });
+        const bid = sid.child(.{ .name = "in-flight-btn" });
+        const handle = cx.retain(
+            InFlightRetainedState,
+            bid,
+            .{ .scope = sid },
+            InFlightRetainedState.init,
+        );
+        cx.render(ui.box(.{
+            .key = .{ .name = "in-flight-scope" },
+            .style = .{ .direction = .column, .gap = 4 },
+        }, .{
+            ui.box(.{
+                .key = .{ .name = "in-flight-btn" },
+                .on_click = cx.on(InFlightRetainedState.bump, .{ .entity = handle }),
+                .style = .{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 32 } },
+            }, .{ui.text("Scoped", .{})}),
+            components.TextInput{
+                .key = "in-flight-input",
+                .bind = &state.draft,
+                .width = 160,
+            },
+        }));
+    }
+};
+
+fn inFlightRender(cx: *Cx) void {
+    const state = cx.state(InFlightAppState);
+    cx.render(ui.box(.{
+        .key = .{ .name = "in-flight-root" },
+        .style = .{ .width = .fill, .height = .fill },
+    }, .{
+        if (state.mounted) InFlightSubtree{} else null,
+    }));
+}
+
+const InFlightApp = gooey.App(InFlightAppState, inFlightRender, .{
+    .keymap = gooey.keymaps.text_default,
+    .title = "In-flight retained sweep",
+    .width = 240,
+    .height = 160,
+    .limits = .small,
+});
+
+test "input and queries against a displayed frame skip swept retained and text-input targets while the next frame is in flight" {
+    const app = try testing.allocator.create(InFlightApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const win = &app.window;
+    const query = internals.Query{ .window = win };
+
+    // Frame 1: mount scoped button and TextInput, focus TextInput so it is active in rendered().
+    app.tick(0);
+    const btn = recordBounds(app, in_flight_btn_id);
+    const inp = recordBounds(app, in_flight_input_id);
+    win.queue.push(.{ .input = .{ .mouse_down = mouse(inp.x + inp.width / 2, inp.y + inp.height / 2) } });
+    win.queue.push(.{ .input = .{ .mouse_up = mouse(inp.x + inp.width / 2, inp.y + inp.height / 2) } });
+    app.tick(8 * std.time.ns_per_ms);
+    try testing.expectEqual(in_flight_input_id, win.focus);
+
+    // Frame 2: unmount both widgets and build Frame 2 without completing presentBuilt yet.
+    // buildFrame sweeps both .scope slots while Frame 1 is still window.rendered().
+    app.state.mounted = false;
+    win.render_requested = true;
+    try testing.expect(internals.tick.tickMain(app, win, 16 * std.time.ns_per_ms));
+    try testing.expect(win.frame_in_flight.load(.acquire));
+    try testing.expect(win.awaiting_flip);
+
+    // Clicking the swept scoped button, clicking/typing on the swept TextInput, and querying
+    // keymap/menu claims while Frame 2 is in flight must not panic on stale handles.
+    _ = query.actionClaims(internals.actions.copy);
+    _ = query.keymapClaims(.{
+        .key = .c,
+        .modifiers = .{ .cmd = true },
+        .characters = null,
+        .characters_ignoring_modifiers = null,
+        .is_repeat = false,
+    });
+    win.queue.push(.{ .input = .{ .mouse_down = mouse(btn.x + btn.width / 2, btn.y + btn.height / 2) } });
+    win.queue.push(.{ .input = .{ .mouse_up = mouse(btn.x + btn.width / 2, btn.y + btn.height / 2) } });
+    win.queue.push(.{ .input = .{ .mouse_down = mouse(inp.x + inp.width / 2, inp.y + inp.height / 2) } });
+    win.queue.push(.{ .input = .{ .text_input = .{ .text = "x" } } });
+    try testing.expect(!internals.tick.tickMain(app, win, 20 * std.time.ns_per_ms));
+
+    internals.tick.presentBuilt(win);
+    app.tick(32 * std.time.ns_per_ms);
+}
