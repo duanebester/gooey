@@ -146,6 +146,41 @@ pub const Theme = struct {
         return colors;
     }
 
+    pub const AlertTone = enum { default, success, warning, danger };
+
+    pub const AlertColors = struct {
+        background: Color,
+        foreground: Color,
+        border: Color,
+        icon: Color,
+    };
+
+    /// Alerts tint the page canvas toward their status color and keep body text in
+    /// `text`. A 12% tint leaves `text` at 4.5:1 on every built-in theme; the tone
+    /// itself marks the border and icon, which are non-text and need no AA ratio.
+    pub fn alertColors(self: *const Theme, tone: AlertTone) AlertColors {
+        assert(self.bg.a == 1);
+        assert(self.text.a == 1);
+        const status = switch (tone) {
+            .default => return .{
+                .background = self.bg,
+                .foreground = self.text,
+                .border = self.border,
+                .icon = self.text,
+            },
+            .success => self.success,
+            .warning => self.warning,
+            .danger => self.danger,
+        };
+        assert(status.a == 1);
+        return .{
+            .background = mix(self.bg, status, 0.12),
+            .foreground = self.text,
+            .border = mix(self.bg, status, 0.5),
+            .icon = status,
+        };
+    }
+
     /// An outer keyboard focus ring can coexist with any enabled pointer state.
     pub fn controlFocusColor(self: *const Theme) Color {
         if (self.control_palette) |palette| {
@@ -534,6 +569,24 @@ test "Theme enabled controls meet AA text contrast in every built-in theme" {
         const focus = theme.controlFocusColor();
         try testing.expect(Theme.contrastRatio(focus, theme.bg) >= 3);
         try testing.expect(Theme.contrastRatio(focus, theme.surface) >= 3);
+    }
+}
+
+test "Theme alert text meets AA contrast on every tone in every built-in theme" {
+    // A stronger tint or a text role swap would fail here before it reached a screen.
+    for (Theme.built_in) |theme| {
+        for (std.enums.values(Theme.AlertTone)) |tone| {
+            const colors = theme.alertColors(tone);
+            try testing.expectEqual(@as(f32, 1), colors.background.a);
+            const ratio = Theme.contrastRatio(colors.foreground, colors.background);
+            if (ratio < Theme.contrast_text_min) {
+                std.debug.print("alert {t} has text contrast {d:.2}\n", .{ tone, ratio });
+                return error.TestUnexpectedResult;
+            }
+            if (tone != .default) {
+                try testing.expect(!std.meta.eql(colors.background, theme.bg));
+            }
+        }
     }
 }
 
