@@ -110,6 +110,13 @@ pub const Cx = opaque {
         return windowOf(self).isHovered(target);
     }
 
+    /// Whether a primary press began on `target` or a descendant and is still held.
+    /// The mouse or finger must still be over the target; a finger never sets hover.
+    /// Use this for visual feedback; clicks are routed separately on release.
+    pub fn pressed(self: *const Cx, target: ElementId) bool {
+        return windowOf(self).isPressed(target);
+    }
+
     /// Latest mouse position in logical window points, or null before entry or after exit.
     /// Sampling does not request a redraw; a continuous effect must schedule frames itself.
     pub fn pointerPosition(self: *const Cx) ?geometry.PointF {

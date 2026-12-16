@@ -196,6 +196,8 @@ fn routeInput(window: *Window, event: *const input.InputEvent) void {
             debugger.press(window, point.x, point.y);
             if (window.drag.keyboard) cancelDrag(window);
             press(window, event, point);
+            // A button event can be the first report of this mouse position.
+            updateHover(window);
         },
         .mouse_up => |mouse| {
             const point = pointOf(mouse.position);
@@ -285,7 +287,7 @@ fn cancelPointer(window: *Window, event: *const input.InputEvent) void {
     } else {
         if (window.drag.phase != .idle) cancelDrag(window);
     }
-    window.press_len = 0;
+    setPressLength(window, 0);
     assert(window.capture.id == .root);
 }
 
@@ -374,6 +376,7 @@ fn touchPointerMoved(window: *Window, touch: *const touch_mod.Touch) void {
     }
     const mouse: input.InputEvent = .{ .mouse_dragged = touchMouse(touch) };
     movePointer(window, &mouse, point, touch_mod.press_slop_points);
+    touchPressOver(window, point);
 }
 
 /// Turns a finger past the scroll slop into a scroll of the nearest scroll box under
@@ -392,7 +395,7 @@ fn startTouchScroll(window: *Window, touch: *const touch_mod.Touch) bool {
                 if (state.maxX() > 0 or state.maxY() > 0) {
                     tracker.mode = .scroll;
                     tracker.scroll = .{ .id = record.id, .velocity_x = 0, .velocity_y = 0 };
-                    window.press_len = 0;
+                    setPressLength(window, 0);
                     const dx = tracker.start_x - touch.x;
                     const dy = tracker.start_y - touch.y;
                     if (state.scrollBy(dx, dy)) window.render_requested = true;
@@ -738,7 +741,11 @@ fn press(window: *Window, event: *const input.InputEvent, point: Point) void {
     const scrollbar_free = left and window.scroll_drag == .root;
     if (scrollbar_free and pressScrollbar(window, target, point)) return;
     assert(window.scroll_drag == .root or !scrollbar_free);
-    if (left) window.press_len = pathOf(frame, target, window.press_path);
+    if (left) {
+        const len = pathOf(frame, target, window.press_path);
+        setPressLength(window, len);
+        window.press_clickable = clickableMask(frame, target);
+    }
     const ctrl_click = context and event.mouse_down.button == .left;
     const idle = window.capture.id == .root and window.drag.phase == .idle and !ctrl_click;
     const gesture = if (idle) gestureIndex(frame, target) else index_none;
@@ -777,10 +784,78 @@ fn press(window: *Window, event: *const input.InputEvent, point: Point) void {
     if (context) contextMenu(window, event, target);
 }
 
+fn setPressLength(window: *Window, len: u32) void {
+    assert(window.press_len <= window.press_path.len);
+    assert(len <= window.press_path.len);
+    // A new press can replace a path of the same length, even without a focus change.
+    if (window.press_len != 0 or len != 0) window.render_requested = true;
+    window.press_len = len;
+    window.press_over_start = 0;
+    window.press_clickable = 0;
+}
+
+/// Which entries of the press path, leaf first, have a click handler.
+fn clickableMask(frame: *const records.Frame, target: u32) u128 {
+    comptime assert(window_mod.box_depth_ceiling <= 128);
+    var mask: u128 = 0;
+    var index = target;
+    var depth: u32 = 0;
+    while (index != index_none) : (depth += 1) {
+        assert(depth < window_mod.box_depth_ceiling);
+        if (frame.hits[index].on_click != index_none) mask |= @as(u128, 1) << @intCast(depth);
+        index = frame.hits[index].parent;
+    }
+    return mask;
+}
+
+/// Tracks which pressed entries a finger is over, by the same hit test a release uses,
+/// without touching hover: fingers never hover.
+fn touchPressOver(window: *Window, point: Point) void {
+    assert(window.touch.mode == .pointer);
+    assert(window.press_len <= window.press_path.len);
+    if (window.press_len == 0) return;
+    const frame = window.rendered();
+    const pressed = window.press_path[0..window.press_len];
+    var start: u32 = window.press_len;
+    var index = hitIndex(frame, point);
+    var depth: u32 = 0;
+    while (index != index_none) : (depth += 1) {
+        assert(depth <= window_mod.box_depth_ceiling);
+        if (std.mem.indexOfScalar(ElementId, pressed, frame.hits[index].id)) |found| {
+            start = @intCast(found);
+            break;
+        }
+        index = frame.hits[index].parent;
+    }
+    assert(start <= window.press_len);
+    if (start == window.press_over_start) return;
+    window.press_over_start = start;
+    window.render_requested = true;
+}
+
+/// Ends a held press when a pressed entry that had a click handler is presented without
+/// one, as a control disabled mid-press is. Re-enabling it before release must not click.
+/// Entries that moved or vanished are left to release routing, which already ignores
+/// them. Cost: hit_count x press_len comparisons, only while a press is held.
+pub fn revalidatePress(window: *Window) void {
+    assert(window.press_len <= window.press_path.len);
+    if (window.press_len == 0) return;
+    const frame = window.rendered();
+    const pressed = window.press_path[0..window.press_len];
+    for (frame.hits[0..frame.hit_count]) |*record| {
+        if (record.on_click != index_none) continue;
+        const depth = std.mem.indexOfScalar(ElementId, pressed, record.id) orelse continue;
+        assert(depth < window_mod.box_depth_ceiling);
+        const bit = @as(u128, 1) << @intCast(depth);
+        if (window.press_clickable & bit != 0) return setPressLength(window, 0);
+    }
+    assert(window.press_len > 0);
+}
+
 fn release(window: *Window, event: *const input.InputEvent, point: Point) void {
     assert(event.mouse_up.button == .left);
     const pressed = window.press_path[0..window.press_len];
-    defer window.press_len = 0;
+    defer setPressLength(window, 0);
     if (pressed.len == 0) return;
     const frame = window.rendered();
     var index = hitIndex(frame, point);
@@ -842,7 +917,7 @@ fn moveDrag(window: *Window, point: Point, slop: f32) void {
         const dy = point.y - drag.start_y;
         if (dx * dx + dy * dy <= slop * slop) return;
         drag.phase = .active;
-        if (drag.button == .left) window.press_len = 0;
+        if (drag.button == .left) setPressLength(window, 0);
     }
     drag.x = point.x;
     drag.y = point.y;
@@ -867,7 +942,7 @@ fn drop(window: *Window, event: *const input.InputEvent, point: Point) void {
     assert(drag.phase == .active);
     assert(drag.type_id != 0);
     window.drag = Drag.idle;
-    if (drag.button == .left) window.press_len = 0;
+    if (drag.button == .left) setPressLength(window, 0);
     window.render_requested = true;
     const frame = window.rendered();
     const target = dropTargetFrom(frame, hitIndex(frame, point), drag.type_id);
@@ -897,7 +972,7 @@ fn cancelDrag(window: *Window) void {
     assert(window.drag.phase != .idle);
     if (window.drag.phase == .active) window.render_requested = true;
     window.drag = Drag.idle;
-    window.press_len = 0;
+    setPressLength(window, 0);
     updateHover(window);
     assert(window.drag.over == .root);
 }
@@ -939,7 +1014,7 @@ fn startKeyboardDrag(window: *Window, id: ElementId) void {
         .y = centre.y,
         .over = .root,
     };
-    window.press_len = 0;
+    setPressLength(window, 0);
     window.render_requested = true;
     assert(window.drag.over == .root);
 }
@@ -1026,7 +1101,7 @@ fn moveCapture(window: *Window, event: *const input.InputEvent, point: Point, sl
         const dy = point.y - capture.start_y;
         if (dx * dx + dy * dy > slop * slop) {
             capture.moved = true;
-            if (capture.button == .left) window.press_len = 0;
+            if (capture.button == .left) setPressLength(window, 0);
         }
     }
     deliverCapture(window, event, .move, point);
@@ -1040,7 +1115,7 @@ fn finishCapture(
 ) void {
     assert(phase == .end or phase == .cancel);
     assert(window.capture.id.isKeyed());
-    if (phase == .cancel) window.press_len = 0;
+    if (phase == .cancel) setPressLength(window, 0);
     deliverCapture(window, event, phase, point);
     window.capture = Capture.none;
     updateHover(window);
@@ -1110,7 +1185,7 @@ fn pressScrollbar(window: *Window, target: u32, point: Point) bool {
                     if (state.dragging != null) window.scroll_drag = record.id;
                     assert((state.dragging != null) == window.scroll_drag.isKeyed());
                     window.render_requested = true;
-                    window.press_len = 0;
+                    setPressLength(window, 0);
                     return true;
                 }
             }

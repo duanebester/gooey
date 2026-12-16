@@ -613,6 +613,12 @@ pub const Window = struct {
     cursor: element.CursorShape,
     press_path: []ElementId,
     press_len: u32,
+    /// Under a finger, the first `press_path` index the finger is still over; entries from
+    /// it to the root show pressed. Equals `press_len` when the finger left the target.
+    press_over_start: u32,
+    /// Bit i is set when `press_path[i]` had `on_click` when pressed. A presented frame
+    /// that drops one of them, as a disabled control does, ends the press.
+    press_clickable: u128,
     scroll_drag: ElementId,
     capture: Capture,
     drag: Drag,
@@ -714,6 +720,15 @@ pub const Window = struct {
             if (hovered == id) return true;
         }
         return false;
+    }
+
+    pub fn isPressed(self: *const Window, id: ElementId) bool {
+        assert(self.press_len <= self.press_path.len);
+        assert(self.press_over_start <= self.press_len);
+        const pressed = self.press_path[0..self.press_len];
+        const index = std.mem.indexOfScalar(ElementId, pressed, id) orelse return false;
+        if (self.touch.mode == .pointer) return index >= self.press_over_start;
+        return self.isHovered(id);
     }
 
     pub fn isFocusVisibleWithin(self: *const Window, id: ElementId) bool {
@@ -850,6 +865,8 @@ pub fn reopen(self: *Window, kind: u8) void {
     self.hover_len = 0;
     self.focus_len = 0;
     self.press_len = 0;
+    self.press_over_start = 0;
+    self.press_clickable = 0;
     self.scroll_drag = .root;
     self.capture = Capture.none;
     self.drag = Drag.idle;
@@ -910,6 +927,8 @@ pub noinline fn initInPlace(self: *Window, gpa: std.mem.Allocator, options: *con
     self.focus_len = 0;
     self.cursor = .default;
     self.press_len = 0;
+    self.press_over_start = 0;
+    self.press_clickable = 0;
     self.scroll_drag = .root;
     self.capture = Capture.none;
     self.drag = Drag.idle;

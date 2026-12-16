@@ -51,24 +51,28 @@ test "the IME rect query is answered synchronously from the rendered frame" {
     defer driver.deinit();
     const query = internals.Query{ .window = &driver.app.window };
 
+    // The medium field adds 12 px of padding and a 1 px border to the 24 px page inset.
+    const caret_x: f32 = 24 + 12 + 1;
+    // The 28 px heading uses a 1.2 line pitch; the 36 px field centers the 16 px font line.
+    const caret_y: f32 = 24 + 28 * 1.2 + 16 + (36 - 16 * 1.2) * 0.5;
     driver.frame();
     try testing.expectEqual(@as(?internals.records.Rect, null), query.imeCursorRect());
     driver.deliver(.{ .mouse_down = mouse(204, 93) });
     driver.frame();
     const empty = query.imeCursorRect().?;
-    try testing.expectEqual(@as(f32, 33), empty.x);
-    try testing.expectApproxEqAbs(@as(f32, 83.6), empty.y, 0.001);
+    try testing.expectEqual(caret_x, empty.x);
+    try testing.expectApproxEqAbs(caret_y, empty.y, 0.001);
 
     driver.deliver(.{ .composition = .{ .text = "ca" } });
-    try testing.expectEqual(@as(f32, 33), query.imeCursorRect().?.x);
+    try testing.expectEqual(caret_x, query.imeCursorRect().?.x);
     driver.frame();
-    try testing.expectEqual(@as(f32, 49), query.imeCursorRect().?.x);
+    try testing.expectEqual(caret_x + 16, query.imeCursorRect().?.x);
     try testing.expectEqual(@as(u32, 0), query.imeSelectedRange().?.offset);
 
     driver.deliver(.{ .text_input = .{ .text = "caf\u{e9}" } });
     driver.frame();
     try testing.expectEqualStrings("caf\u{e9}", driver.app.state.draft);
-    try testing.expectApproxEqAbs(@as(f32, 33 + 35.2), query.imeCursorRect().?.x, 0.001);
+    try testing.expectApproxEqAbs(caret_x + 35.2, query.imeCursorRect().?.x, 0.001);
     try testing.expectEqual(@as(u32, 5), query.imeSelectedRange().?.offset);
 
     driver.deliver(.{ .key_down = chord(.left, .{ .shift = true }) });
@@ -806,6 +810,10 @@ const InputState = struct {
     width: f32 = 240,
 };
 
+// The default medium field has 12 px horizontal padding, a 1 px border, and a 36 px height.
+const input_inset_x: f32 = 12 + 1;
+const input_center_y: f32 = 36 / 2;
+
 const InputApp = gooey.App(InputState, inputRender, .{
     .keymap = gooey.keymaps.text_default,
     .title = "Input",
@@ -867,15 +875,18 @@ test "a TextInput places its caret on press, drags past edges, and handles multi
     const query = internals.Query{ .window = &app.window };
     var now: u64 = 0;
     app.tick(now);
-    const inset: f32 = 9;
-    const y: f32 = inset + 5;
+    const inset = input_inset_x;
+    const y = input_center_y;
+    const text_system = app.window.resources.text_system;
+    const x_4 = try text_system.measureText(.app, "one ", .regular);
+    const x_7 = try text_system.measureText(.app, "one two", .regular);
 
-    pushPointer(app, .down, inset + 4 * 8, y, 1, false);
+    pushPointer(app, .down, inset + x_4, y, 1, false);
     now += 1;
     app.tick(now);
     try expectSelection(query, 4, 0);
 
-    pushPointer(app, .drag, inset + 7 * 8, y, 0, false);
+    pushPointer(app, .drag, inset + x_7, y, 0, false);
     now += 1;
     app.tick(now);
     try expectSelection(query, 4, 3);
@@ -909,7 +920,7 @@ test "a TextInput places its caret on press, drags past edges, and handles multi
     app.tick(now);
     try expectSelection(query, 0, 7);
 
-    const x_11 = try app.window.resources.text_system.measureText(.app, "one two  th", .regular);
+    const x_11 = try text_system.measureText(.app, "one two  th", .regular);
     pushPointer(app, .down, inset + x_11, y, 1, true);
     pushPointer(app, .up, inset + x_11, y, 1, true);
     now += 1;
@@ -941,9 +952,9 @@ test "a TextInput scrolls horizontally, keeps its offset on blur, and hit-tests 
     app.state.width = 120;
     app.state.value = "0123456789abcdefghij0123456789";
     const query = internals.Query{ .window = &app.window };
-    const inset: f32 = 9;
+    const inset = input_inset_x;
     const viewport_width: f32 = app.state.width - inset * 2;
-    const y: f32 = inset + 5;
+    const y = input_center_y;
     var now: u64 = 0;
     app.tick(now);
 
@@ -1008,8 +1019,8 @@ test "a TextInput drag autoscrolls past both horizontal edges" {
     app.state.value = "0123456789abcdefghij0123456789klmnopqrst";
     const query = internals.Query{ .window = &app.window };
     const ms = std.time.ns_per_ms;
-    const inset: f32 = 9;
-    const y: f32 = inset + 5;
+    const inset = input_inset_x;
+    const y = input_center_y;
     var now: u64 = 0;
     app.tick(now);
 
@@ -5924,7 +5935,9 @@ test "a scroll box scrolled to its end clamps to shrunk content in one frame" {
     app.window.render_requested = true;
     now += 1;
     app.tick(now);
-    const content_height: f32 = 8 * 48.8 + 7 * 8;
+    // The 32 px Delete button sets each row's height before its 10 px top/bottom padding.
+    const row_height: f32 = 32 + 2 * 10;
+    const content_height: f32 = 8 * row_height + 7 * 8;
     try testing.expectApproxEqAbs(content_height, scroll.content_height, 0.01);
     const offset_max = content_height - scroll.viewport.height;
     try testing.expectApproxEqAbs(offset_max, scroll.offset_y, 0.01);
@@ -8789,6 +8802,187 @@ fn touchAt(app: anytype, now: *u64, comptime kind: std.meta.Tag(gooey.input.Inpu
     app.window.queue.push(.{ .input = @unionInit(gooey.input.InputEvent, @tagName(kind), touch) });
     now.* += 1;
     app.tick(now.*);
+}
+
+const PressedState = struct {
+    pressed: [2]bool = .{ false, false },
+    hovered: [2]bool = .{ false, false },
+    clicks: u32 = 0,
+    disabled: bool = false,
+    scrolls: bool = true,
+
+    pub fn click(self: *PressedState) void {
+        self.clicks += 1;
+    }
+};
+
+const PressedApp = gooey.App(PressedState, pressed_render, .{
+    .title = "Pressed",
+    .width = 200,
+    .height = 100,
+    .limits = .nano,
+});
+
+fn pressed_render(cx: *Cx) void {
+    const state = cx.state(PressedState);
+    cx.beginBox(&.{ .key = .{ .name = "scroll" }, .style = .{
+        .direction = .row,
+        .width = .{ .fixed = 160 },
+        .height = .{ .fixed = 45 },
+        .scroll = if (state.scrolls) .{} else null,
+    } });
+    for (0..state.pressed.len) |index| {
+        const key: gooey.Key = .{ .index = index };
+        const id = cx.id(key);
+        state.pressed[index] = cx.pressed(id);
+        state.hovered[index] = cx.hovered(id);
+        cx.render(ui.box(.{
+            .key = key,
+            .style = .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 90 } },
+            .on_click = if (index == 0 and state.disabled) null else cx.on(PressedState.click, .{}),
+        }, .{}));
+    }
+    cx.endBox();
+}
+
+test "pressed follows a held mouse press out and back without rerouting clicks" {
+    const app = try testing.allocator.create(PressedApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const first = [2]bool{ true, false };
+    const neither = [2]bool{ false, false };
+
+    // No move precedes the first down. A second down at the same point must build even
+    // though the hit path and focus are unchanged.
+    scrollMouse(app, &now, .{ .mouse_down = mouse(10, 15) });
+    try testing.expectEqual(first, app.state.pressed);
+    const frame = app.window.frame_number;
+    scrollMouse(app, &now, .{ .mouse_down = mouse(10, 15) });
+    try testing.expectEqual(frame + 1, app.window.frame_number);
+    scrollMouse(app, &now, dragged(70, 15));
+    try testing.expectEqual([2]bool{ false, true }, app.state.hovered);
+    try testing.expectEqual(neither, app.state.pressed);
+    scrollMouse(app, &now, dragged(10, 15));
+    try testing.expectEqual(first, app.state.pressed);
+    try testing.expectEqual(@as(u32, 0), app.state.clicks);
+    scrollMouse(app, &now, .{ .mouse_up = mouse(10, 15) });
+    try testing.expectEqual(neither, app.state.pressed);
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
+
+    scrollMouse(app, &now, .{ .mouse_down = mouseWith(10, 15, .right) });
+    try testing.expectEqual(neither, app.state.pressed);
+    scrollMouse(app, &now, .{ .mouse_up = mouseWith(10, 15, .right) });
+    scrollMouse(app, &now, .{ .mouse_down = mouse(10, 15) });
+    try testing.expectEqual(first, app.state.pressed);
+    scrollMouse(app, &now, .pointer_cancelled);
+    try testing.expectEqual(neither, app.state.pressed);
+    scrollMouse(app, &now, .{ .mouse_up = mouse(10, 15) });
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
+
+    scrollMouse(app, &now, .{ .mouse_down = mouse(10, 15) });
+    try testing.expectEqual(first, app.state.pressed);
+    scrollMouse(app, &now, .{ .mouse_up = mouse(70, 15) });
+    try testing.expectEqual(neither, app.state.pressed);
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
+}
+
+test "pressed shows touch feedback without hover and clears on lift, cancel, or scroll" {
+    const app = try testing.allocator.create(PressedApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const first = [2]bool{ true, false };
+    const neither = [2]bool{ false, false };
+
+    touchAt(app, &now, .touch_down, 1, 10, 15);
+    try testing.expectEqual(first, app.state.pressed);
+    try testing.expectEqual(neither, app.state.hovered);
+    touchAt(app, &now, .touch_up, 1, 10, 15);
+    try testing.expectEqual(neither, app.state.pressed);
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
+
+    touchAt(app, &now, .touch_down, 2, 10, 15);
+    try testing.expectEqual(first, app.state.pressed);
+    scrollMouse(app, &now, .touch_cancelled);
+    try testing.expectEqual(neither, app.state.pressed);
+    touchAt(app, &now, .touch_up, 2, 10, 15);
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
+
+    // Moving down passes slop but cannot move the content: it is already at the top.
+    // Taking over for scrolling must clear the visual even with no offset change.
+    touchAt(app, &now, .touch_down, 3, 10, 15);
+    try testing.expectEqual(first, app.state.pressed);
+    touchAt(app, &now, .touch_moved, 3, 10, 30);
+    try testing.expectEqual(neither, app.state.pressed);
+    touchAt(app, &now, .touch_up, 3, 10, 30);
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
+
+    // Without a scroll box the finger stays a press past slop: it lights only while over
+    // the box, never sets hover, and each change builds a frame.
+    app.state.scrolls = false;
+    app.window.render_requested = true;
+    now += 1;
+    app.tick(now);
+    touchAt(app, &now, .touch_down, 4, 10, 15);
+    var frame = app.window.frame_number;
+    touchAt(app, &now, .touch_moved, 4, 70, 15);
+    try testing.expectEqual(neither, app.state.pressed);
+    try testing.expectEqual(neither, app.state.hovered);
+    try testing.expectEqual(frame + 1, app.window.frame_number);
+    frame = app.window.frame_number;
+    touchAt(app, &now, .touch_moved, 4, 20, 15);
+    try testing.expectEqual(first, app.state.pressed);
+    try testing.expectEqual(frame + 1, app.window.frame_number);
+    touchAt(app, &now, .touch_moved, 4, 70, 15);
+    scrollMouse(app, &now, .touch_cancelled);
+    try testing.expectEqual(neither, app.state.pressed);
+    touchAt(app, &now, .touch_up, 4, 70, 15);
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
+}
+
+test "pressed ends when its control is disabled mid-press, even if re-enabled before release" {
+    const app = try testing.allocator.create(PressedApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const neither = [2]bool{ false, false };
+    for ([_]bool{ false, true }) |by_touch| {
+        if (by_touch) {
+            touchAt(app, &now, .touch_down, 5, 10, 15);
+        } else {
+            scrollMouse(app, &now, .{ .mouse_down = mouse(10, 15) });
+        }
+        try testing.expectEqual([2]bool{ true, false }, app.state.pressed);
+        app.state.disabled = true;
+        app.window.render_requested = true;
+        now += 1;
+        app.tick(now);
+        now += 1;
+        app.tick(now);
+        try testing.expectEqual(neither, app.state.pressed);
+        app.state.disabled = false;
+        app.window.render_requested = true;
+        now += 1;
+        app.tick(now);
+        try testing.expectEqual(neither, app.state.pressed);
+        if (by_touch) {
+            touchAt(app, &now, .touch_up, 5, 10, 15);
+        } else {
+            scrollMouse(app, &now, .{ .mouse_up = mouse(10, 15) });
+        }
+        try testing.expectEqual(@as(u32, 0), app.state.clicks);
+    }
+    // An undisturbed press still clicks.
+    scrollMouse(app, &now, .{ .mouse_down = mouse(10, 15) });
+    scrollMouse(app, &now, .{ .mouse_up = mouse(10, 15) });
+    try testing.expectEqual(@as(u32, 1), app.state.clicks);
 }
 
 test "a finger taps, drags, and cancels a capture as the left button would, without hover" {

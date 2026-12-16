@@ -44,6 +44,9 @@ pub const EngineView = struct {
     preedit_underline_color: Color,
     scrollbar_track_color: Color,
     scrollbar_thumb_color: Color,
+    /// Input only: painted size over the loaded app point size. Every horizontal
+    /// measurement, hit, and scroll multiplies by it so they match the painted glyphs.
+    font_scale: f32 = 1,
 };
 
 pub const Kind = enum { input, area, editor };
@@ -660,7 +663,7 @@ pub fn Engine(comptime kind: Kind) type {
             const text_system = cx_mod.windowOf(cx).resources.text_system;
             self.followHorizontalWith(text_system, .{
                 .viewport_width = viewport_width,
-                .margin_px = metrics.point_size,
+                .margin_px = metrics.point_size * self.view.font_scale,
             });
         }
 
@@ -711,14 +714,14 @@ pub fn Engine(comptime kind: Kind) type {
             const text_slice = self.text();
             const preedit_slice = self.preeditText();
             if (preedit_slice.len == 0) {
-                const width = measureWidth(text_system, text_slice);
+                const width = self.widthX(text_system, text_slice);
                 assert(width >= 0);
                 return width;
             }
             const range = self.preeditRange();
-            const before = measureWidth(text_system, text_slice[0..range.start]);
-            const preedit_width = measureWidth(text_system, preedit_slice);
-            const after = measureWidth(text_system, text_slice[range.end..]);
+            const before = self.widthX(text_system, text_slice[0..range.start]);
+            const preedit_width = self.widthX(text_system, preedit_slice);
+            const after = self.widthX(text_system, text_slice[range.end..]);
             const total = before + preedit_width + after;
             assert(total >= 0);
             return total;
@@ -727,11 +730,17 @@ pub fn Engine(comptime kind: Kind) type {
         fn caretOffsetX(self: *const Self, text_system: anytype) f32 {
             comptime assert(kind == .input);
             assert(self.cursor <= self.len);
-            const before = measureWidth(text_system, self.text()[0..self.preeditRange().start]);
-            const preedit_width = measureWidth(text_system, self.preeditText());
+            const before = self.widthX(text_system, self.text()[0..self.preeditRange().start]);
+            const preedit_width = self.widthX(text_system, self.preeditText());
             const offset = before + preedit_width;
             assert(offset >= 0);
             return offset;
+        }
+
+        fn widthX(self: *const Self, text_system: anytype, value: []const u8) f32 {
+            comptime assert(kind == .input);
+            assert(self.view.font_scale > 0);
+            return measureWidth(text_system, value) * self.view.font_scale;
         }
 
         fn scrollMaxX(self: *const Self, text_system: anytype, viewport_width: f32) f32 {
@@ -1076,7 +1085,10 @@ pub fn Engine(comptime kind: Kind) type {
                 };
             }
             const local_x = std.math.clamp(point.x - text_left, 0, viewport_width);
-            const column = hitColumn(text_system, self.text(), local_x + self.scroll_x);
+            assert(self.view.font_scale > 0);
+            // hitColumn measures at the loaded size, so map the point into that space.
+            const unscaled_x = (local_x + self.scroll_x) / self.view.font_scale;
+            const column = hitColumn(text_system, self.text(), unscaled_x);
             return .{
                 .caret = column.caret,
                 .char_at = column.char_at,
@@ -2197,6 +2209,46 @@ test "nextScrollX keeps one em of margin at both edges and clamps narrow viewpor
         });
         try std.testing.expectEqual(c[4], actual);
     }
+}
+
+// A themed input paints at its control size, not the loaded size. Scroll and pointer hits
+// must use the painted widths, or the caret leaves the viewport and clicks land early.
+test "an input scales horizontal scroll and hits by its font scale" {
+    const Fake = struct {
+        fn measureText(_: @This(), _: anytype, value: []const u8, _: anytype) !f32 {
+            const count = std.unicode.utf8CountCodepoints(value) catch unreachable;
+            return @floatFromInt(count * 10);
+        }
+    };
+    const fake = Fake{};
+    var bytes: [64]u8 = undefined;
+    var history_bytes: [64]u8 = undefined;
+    var preedit: [16]u8 = undefined;
+    var edits: [8]history_mod.Edit = undefined;
+    var engine: InputEngine = undefined;
+    engine.bytes = &bytes;
+    engine.preedit = &preedit;
+    engine.history = History.init(&edits, &history_bytes);
+    engine.reset();
+    try std.testing.expectEqual(@as(f32, 1), engine.view.font_scale);
+    engine.view.font_scale = 1.25;
+
+    // Twenty glyphs paint 250 wide, so the end needs 250 + caret - 100 of scroll.
+    engine.insert("0123456789abcdefghij");
+    engine.followHorizontalWith(fake, .{ .viewport_width = 100, .margin_px = 14 });
+    try std.testing.expectEqual(@as(f32, 151.5), engine.scroll_x);
+
+    // 37 painted points past the scroll origin is 188.5 scaled, 150.8 loaded: caret 15.
+    const bounds = Rect{ .x = 0, .y = 0, .width = 100, .height = 20 };
+    const origin = PointerOrigin{
+        .text_x = 0,
+        .text_y = 0,
+        .right_inset = 0,
+        .viewport_height = 20,
+        .gutter_end = 0,
+    };
+    const hit = engine.hitInput(fake, bounds, origin, .{ .x = 37, .y = 10 }, false);
+    try std.testing.expectEqual(@as(u32, 15), hit.caret);
 }
 
 test "an input scrolls for caret moves, Home/End, shrinking text, preedit, and survives blur" {

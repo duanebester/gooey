@@ -146,6 +146,7 @@ fn flipPresented(window: *Window) void {
     // Only read packed counts after acquiring the render thread's completed frame.
     if (comptime debugger.enabled) window.debugger.usage.presented(window);
     router.updateHover(window);
+    router.revalidatePress(window);
     screen_reader.publish(
         window.screen_reader,
         &window.screen_reader_poll,

@@ -336,7 +336,7 @@ fn pinExact() void {
             "bounds",         "scroll",          "drag",               "on",           "retain",
             "get",            "release",         "render",             "measureText",  "TextSize",
             "measureRich",    "pointerPosition", "focusVisibleWithin", "safeArea",     "id",
-            "beginBox",       "endBox",          "fmt",                "frame_number",
+            "beginBox",       "endBox",          "fmt",                "frame_number", "pressed",
         });
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",
