@@ -830,3 +830,43 @@ test "single segment creates valid polygon" {
     const dot = d01.dot(d32);
     try std.testing.expect(dot > 0);
 }
+
+test "expandStrokeToTriangles keeps all indices in bounds when left and right offset counts differ" {
+    const cases = [_]struct {
+        points: []const Vec2,
+        closed: bool,
+    }{
+        // Left turn (left_offsets.len > right_offsets.len)
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 50, .y = 50 } }, .closed = false },
+        // Right turn (right_offsets.len > left_offsets.len)
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 50, .y = -50 } }, .closed = false },
+        // Sharp reversal triggering miter limit fallback to bevel
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 49, .y = 5 } }, .closed = false },
+        // Closed polygon with uneven outer/inner join counts at every corner
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 50, .y = 50 }, .{ .x = 0, .y = 50 } }, .closed = true },
+    };
+    const joins = [_]LineJoin{ .bevel, .round, .miter };
+    const caps = [_]LineCap{ .butt, .square, .round };
+
+    for (cases) |c| {
+        for (joins) |join| {
+            for (caps) |cap| {
+                const tri = try expandStrokeToTriangles(c.points, 10.0, cap, join, 1.0, c.closed);
+                try std.testing.expect(tri.vertices.len >= 4);
+                try std.testing.expect(tri.indices.len >= 6);
+                try std.testing.expectEqual(@as(usize, 0), tri.indices.len % 3);
+
+                var used: [MAX_STROKE_OUTPUT]bool = @splat(false);
+                for (tri.indices.constSlice()) |idx| {
+                    try std.testing.expect(idx < tri.vertices.len);
+                    used[idx] = true;
+                }
+                for (0..tri.vertices.len) |v| {
+                    const pt = tri.vertices.get(v);
+                    try std.testing.expect(std.math.isFinite(pt.x) and std.math.isFinite(pt.y));
+                    try std.testing.expect(used[v]);
+                }
+            }
+        }
+    }
+}
