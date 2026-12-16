@@ -1467,6 +1467,7 @@ const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_en
 fn clipboard_target_enabled(window: *const Window, target: handler_mod.Target) bool {
     inline for (text_engines) |Engine| {
         if (target.type_id == handler_mod.typeId(Engine)) {
+            if (window.store.targetStale(target, window.awaiting_flip)) return false;
             const engine = window.store.resolve(Engine, target);
             return !engine.composingLive() and engine.selection_live();
         }
@@ -1483,6 +1484,7 @@ fn focusComposing(window: *const Window) bool {
     const type_id = handler.target.type_id;
     inline for (text_engines) |E| {
         if (type_id == handler_mod.typeId(E)) {
+            if (window.store.targetStale(handler.target, window.awaiting_flip)) return false;
             return window.store.resolve(E, handler.target).composingLive();
         }
     }
@@ -1658,17 +1660,10 @@ fn clickRequested(window: *Window, id: ElementId, event: ?*const input.InputEven
 fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Effects) void {
     assert(effects.click_request == null);
     assert(!effects.propagation_stopped);
-    // The displayed frame can outlive an entity while the next frame is in flight.
-    // Skip only expired app targets. Same-drain removals still resolve, and malformed
-    // handles must reach the normal diagnostics. Root handlers need no pool lookup.
-    const target = handler.target;
-    if (!target.isRoot()) {
-        if (window.store.findPool(target.type_id)) |pool| {
-            if (pool.app_pool) |entities| {
-                if (entities.check(target.slot, target.generation) == .stale) return;
-            }
-        }
-    }
+    // The displayed frame can outlive an entity or a swept retained/text-input slot
+    // while the next frame is in flight. Skip expired targets; same-drain removals
+    // still resolve, and malformed handles when idle reach the normal diagnostics.
+    if (window.store.targetStale(handler.target, window.awaiting_flip)) return;
     effects.clipboard = &window.clipboard;
     effects.store = window.store;
     effects.jobs = &window.jobs;
