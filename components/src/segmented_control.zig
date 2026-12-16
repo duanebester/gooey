@@ -129,7 +129,10 @@ const Segments = struct {
     pub fn render(self: Segments, cx: *Cx) void {
         const control = self.control;
         const labels = selection.option_labels(&control.options);
-        assert(labels.len <= segment_count_max);
+        if (labels.len > segment_count_max) std.debug.panic(
+            "SegmentedControl of {d} segments: capacity {d}",
+            .{ labels.len, segment_count_max },
+        );
         const count: u16 = @intCast(labels.len);
         const tab_stop = control.selected orelse 0;
         for (labels, 0..) |label, index| {
