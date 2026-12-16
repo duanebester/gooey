@@ -2156,6 +2156,99 @@ test "a SegmentedControl selects by click and by arrow keys that wrap" {
     try expectFocused(&app.window, .radio, "Month");
 }
 
+const TabsTrial = struct {
+    selected: Choice = .overview,
+
+    const Choice = enum(u16) { overview = 7, usage = 3, logs = 5 };
+    const labels: []const []const u8 = &.{ "Overview", "Usage", "Logs" };
+
+    fn choose(self: *TabsTrial, choice: Choice, effects: *gooey.Effects) void {
+        self.selected = choice;
+        effects.requestRender();
+    }
+
+    fn render(cx: *Cx) void {
+        const s = cx.state(TabsTrial);
+        const index: usize = switch (s.selected) {
+            .overview => 0,
+            .usage => 1,
+            .logs => 2,
+        };
+        cx.render(components.Tabs(Body){
+            .key = "dashboard",
+            .accessible_name = "Dashboard",
+            .options = components.choices(labels, choose),
+            .selected = index,
+            .panel = .{ .label = labels[index] },
+        });
+    }
+
+    const Body = struct {
+        label: []const u8,
+
+        pub fn render(self: Body, cx: *Cx) void {
+            cx.render(ui.box(.{ .a11y = .{ .role = .button, .label = self.label } }, .{}));
+        }
+    };
+};
+
+const TabsApp = gooey.App(TabsTrial, TabsTrial.render, .{
+    .title = "Tabs",
+    .width = 400,
+    .height = 300,
+    .limits = .small,
+});
+
+// Exactly one tabpanel exists, and it and its content belong to the selected tab.
+fn expectOnlyPanel(window: *internals.window.Window, name: []const u8) !void {
+    const frame = window.rendered();
+    var panels: u32 = 0;
+    var contents: u32 = 0;
+    for (frame.a11y[0..frame.a11y_count]) |*node| {
+        if (node.role == .tabpanel) panels += 1;
+        if (node.role == .button) contents += 1;
+    }
+    try testing.expectEqual(@as(u32, 1), panels);
+    try testing.expectEqual(@as(u32, 1), contents);
+    try testing.expect(nodeNamed(window, .tabpanel, name) != null);
+    try testing.expect(nodeNamed(window, .button, name) != null);
+    try testing.expect(nodeNamed(window, .tab, name).?.state.selected);
+}
+
+test "Tabs select by click and keys, and only the selected panel is in the tree" {
+    const app = try testing.allocator.create(TabsApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    try testing.expect(nodeNamed(&app.window, .tablist, "Dashboard") != null);
+    try expectOnlyPanel(&app.window, "Overview");
+    const usage = nodeNamed(&app.window, .tab, "Usage") orelse return error.MissingTab;
+    const point = centre(usage);
+    clickAt(app, &now, point[0], point[1]);
+    try testing.expectEqual(TabsTrial.Choice.usage, app.state.selected);
+    try expectOnlyPanel(&app.window, "Usage");
+    try testing.expect(!nodeNamed(&app.window, .tab, "Overview").?.state.selected);
+    // Right reaches the last tab, then wraps; Up and Down belong to the page.
+    pressKey(app, &now, .right, .{});
+    try testing.expectEqual(TabsTrial.Choice.logs, app.state.selected);
+    try expectFocused(&app.window, .tab, "Logs");
+    pressKey(app, &now, .right, .{});
+    try testing.expectEqual(TabsTrial.Choice.overview, app.state.selected);
+    pressKey(app, &now, .down, .{});
+    try testing.expectEqual(TabsTrial.Choice.overview, app.state.selected);
+    pressKey(app, &now, .left, .{});
+    try testing.expectEqual(TabsTrial.Choice.logs, app.state.selected);
+    pressKey(app, &now, .home, .{});
+    try testing.expectEqual(TabsTrial.Choice.overview, app.state.selected);
+    try expectFocused(&app.window, .tab, "Overview");
+    pressKey(app, &now, .end, .{});
+    try testing.expectEqual(TabsTrial.Choice.logs, app.state.selected);
+    try expectFocused(&app.window, .tab, "Logs");
+    try expectOnlyPanel(&app.window, "Logs");
+}
+
 test "a FormField names its control and reports its error to accessibility" {
     const app = try testing.allocator.create(SegmentApp);
     defer testing.allocator.destroy(app);

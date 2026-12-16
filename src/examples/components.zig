@@ -105,13 +105,19 @@ const State = struct {
     starred: bool = false,
     toggle_choice: u32 = 0,
     plan: Plan = .free,
+    settings_tab: SettingsTab = .account,
     notes_read_only: []const u8 = "Release notes are locked.\nSelect and copy them.",
     notes_disabled: []const u8 = "Comments are closed.",
     volume: f32 = 40,
     // A late default shows the menu opening scrolled to its selected row.
     fruit: u32 = 28,
+    search: []const u8 = "",
+    fruit_query: []const u8 = "",
+    fruit_pick: ?u32 = null,
     // Looping indicators stay off by default so the gallery idles between inputs.
     busy: bool = false,
+    archive_open: bool = false,
+    toasts: components.ToastQueue = .{},
 
     const fruits = &.{
         "Apple",      "Apricot",   "Banana",    "Blackberry",   "Blueberry", "Cherry",
@@ -126,8 +132,44 @@ const State = struct {
         self.fruit = fruit;
     }
 
+    fn pick_fruit(self: *State, fruit: u32) void {
+        assert(fruit < fruits.len);
+        self.fruit_pick = fruit;
+    }
+
     fn toggle_star(self: *State) void {
         self.starred = !self.starred;
+    }
+
+    fn ask_archive(self: *State, dialog: gooey.ElementId, effects: *Effects) void {
+        self.archive_open = true;
+        effects.focus(components.ConfirmDialog.focus_target(dialog));
+    }
+
+    fn archive(self: *State, effects: *Effects) void {
+        assert(self.archive_open);
+        self.archive_open = false;
+        self.toast(.{ .title = "Project archived", .tone = .success }, effects);
+    }
+
+    fn keep(self: *State) void {
+        assert(self.archive_open);
+        self.archive_open = false;
+    }
+
+    fn toast_tone(self: *State, tone: Theme.AlertTone, effects: *Effects) void {
+        self.toast(switch (tone) {
+            .default, .success => .{ .title = "Changes saved", .tone = .success },
+            .warning => .{ .title = "Storage almost full", .tone = .warning },
+            .danger => .{ .title = "Upload failed", .description = "Try again.", .tone = .danger },
+        }, effects);
+    }
+
+    // Four toasts fit; a fifth waits for one to expire rather than evicting it.
+    fn toast(self: *State, options: components.ToastOptions, effects: *Effects) void {
+        self.toasts.push(options, effects) catch |err| switch (err) {
+            error.ToastQueueFull => effects.announce("Too many notifications", .polite),
+        };
     }
 
     fn toggle_busy(self: *State) void {
@@ -149,6 +191,10 @@ const State = struct {
 
     fn select_plan(self: *State, plan: Plan) void {
         self.plan = plan;
+    }
+
+    fn select_settings_tab(self: *State, tab: SettingsTab) void {
+        self.settings_tab = tab;
     }
 
     fn select_palette(self: *State, palette: Palette, effects: *Effects) void {
@@ -199,6 +245,14 @@ const Plan = enum {
     const labels: []const []const u8 = &.{ "Free", "Pro", "Team" };
 };
 
+const SettingsTab = enum {
+    account,
+    password,
+    billing,
+
+    const labels: []const []const u8 = &.{ "Account", "Password", "Billing" };
+};
+
 const controls_row: ui.Style = .{
     .direction = .row,
     .width = .fill,
@@ -225,9 +279,12 @@ fn render(cx: *Cx) void {
         IconGallery{},
         ToggleGallery{},
         SegmentGallery{},
+        TabsGallery{},
         TextAreaGallery{},
         RangeGallery{},
+        SearchGallery{},
         FeedbackGallery{},
+        OverlayGallery{},
     })}));
 }
 
@@ -496,6 +553,36 @@ const SegmentGallery = struct {
     }
 };
 
+// Only the selected tab's body builds; the other panels never reach the tree.
+const TabsGallery = struct {
+    pub fn render(_: TabsGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        cx.render(ui.box(panel(cx.theme(), "Tabs examples"), .{
+            ui.text("Tabs", .{ .weight = .semibold }),
+            components.Tabs(SettingsBody){
+                .key = "settings-tabs",
+                .accessible_name = "Settings",
+                .options = components.choices(SettingsTab.labels, State.select_settings_tab),
+                .selected = @backingInt(state.settings_tab),
+                .panel = .{ .tab = state.settings_tab },
+                .size = state.size,
+            },
+        }));
+    }
+};
+
+const SettingsBody = struct {
+    tab: SettingsTab,
+
+    pub fn render(self: SettingsBody, cx: *Cx) void {
+        cx.render(ui.text(switch (self.tab) {
+            .account => "Change your name and email here.",
+            .password => "Change your password here. You will be signed out after saving.",
+            .billing => "Review your plan and payment method.",
+        }, .{ .size = 13, .color = .subtext, .wrap = .words }));
+    }
+};
+
 // Both areas fill the small profile's two text-area engines.
 const TextAreaGallery = struct {
     pub fn render(_: TextAreaGallery, cx: *Cx) void {
@@ -560,6 +647,33 @@ const RangeGallery = struct {
     }
 };
 
+// Typing in the combobox filters the thirty fruits; Escape clears the search field.
+const SearchGallery = struct {
+    pub fn render(_: SearchGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        cx.render(ui.box(panel(cx.theme(), "Search and combobox examples"), .{
+            ui.text("Search and combobox", .{ .weight = .semibold }),
+            ui.box(.{ .style = controls_row }, .{
+                components.SearchInput{
+                    .key = "search",
+                    .bind = &state.search,
+                    .placeholder = "Search docs...",
+                    .size = state.size,
+                },
+                components.Combobox{
+                    .key = "fruit-combobox",
+                    .options = components.choices(State.fruits, State.pick_fruit),
+                    .query = &state.fruit_query,
+                    .selected = if (state.fruit_pick) |index| index else null,
+                    .placeholder = "Find a fruit...",
+                    .accessible_name = "Favorite fruit",
+                    .size = state.size,
+                },
+            }),
+        }));
+    }
+};
+
 // Alerts are static; the bar and spinner animate only while "Show activity" is on.
 const FeedbackGallery = struct {
     pub fn render(_: FeedbackGallery, cx: *Cx) void {
@@ -613,6 +727,65 @@ const FeedbackGallery = struct {
                     .on_click = cx.on(State.toggle_busy, .{}),
                 },
             }),
+        }));
+    }
+};
+
+// The dialog returns focus to its opener; toasts expire on their own or by dismissal.
+const OverlayGallery = struct {
+    pub fn render(_: OverlayGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        const id = cx.id(.{ .name = "overlays" });
+        // Keyed boxes give the Archive button a stable id for the dialog's focus return.
+        var box = panel(cx.theme(), "Dialog and toast examples");
+        box.key = .{ .name = "panel" };
+        const opener = id.child(.{ .name = "panel" }).child(.{ .name = "actions" })
+            .child(.{ .name = "archive" });
+        cx.render(ui.box(.{ .key = .{ .name = "overlays" }, .style = .{ .width = .fill } }, .{
+            ui.box(box, .{
+                ui.text("Confirm dialog and toasts", .{ .weight = .semibold }),
+                ui.box(.{ .key = .{ .name = "actions" }, .style = controls_row }, .{
+                    components.Button{
+                        .label = "Archive project",
+                        .key = "archive",
+                        .variant = .danger,
+                        .size = state.size,
+                        .on_click = cx.on(State.ask_archive, .{
+                            .arg = id.child(.{ .name = "ask" }),
+                        }),
+                    },
+                    components.Button{
+                        .label = "Success toast",
+                        .variant = .outline,
+                        .size = state.size,
+                        .on_click = cx.on(State.toast_tone, .{ .arg = .success }),
+                    },
+                    components.Button{
+                        .label = "Warning toast",
+                        .variant = .outline,
+                        .size = state.size,
+                        .on_click = cx.on(State.toast_tone, .{ .arg = .warning }),
+                    },
+                    components.Button{
+                        .label = "Danger toast",
+                        .variant = .outline,
+                        .size = state.size,
+                        .on_click = cx.on(State.toast_tone, .{ .arg = .danger }),
+                    },
+                }),
+            }),
+            components.ConfirmDialog{
+                .key = "ask",
+                .open = state.archive_open,
+                .title = "Archive this project?",
+                .description = "Members lose access until an owner restores it.",
+                .confirm_label = "Archive",
+                .danger = true,
+                .on_confirm = cx.on(State.archive, .{}),
+                .on_cancel = cx.on(State.keep, .{}),
+                .return_focus = opener,
+            },
+            components.Toaster{ .queue = &state.toasts },
         }));
     }
 };

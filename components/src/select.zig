@@ -444,46 +444,65 @@ const SelectMenu = struct {
         assert(!select.disabled);
         assert(self.offset_y > 0);
         const theme = cx.theme();
-        const colors = theme.controlColors(.input, .rest);
-        cx.render(ui.box(.{
+        const metrics = theme.controlMetrics(select.size);
+        cx.render(ui.box(popup_box(theme, .{
             .key = self.key,
-            .layer = .{
-                .kind = .popover,
-                .anchor = .{ .parent = .{ .y = self.offset_y + popup_gap } },
-                .clip = .escape,
-            },
-            .style = .{
-                .width = .{ .fixed = select.width },
-                .height_max = menuHeightMax(select, theme.controlMetrics(select.size)),
-                .padding = .all(menu_padding),
-                .background = .{ .rgba = colors.background },
-                .border = if (colors.border) |color|
-                    .{ .width = 1, .color = .{ .rgba = color } }
-                else
-                    null,
-                .corner_radius = .all(theme.radius_md),
-                .gap = menu_row_gap,
-                .shadow = .{ .blur = 12, .offset_y = 4 },
-                .scroll = .{},
-            },
-            .a11y = .{
-                .role = .listbox,
-                .label = select.accessible_name orelse select.placeholder,
-            },
-        }, .{SelectOptions{ .select = select, .keys = self.keys }}));
+            .offset_y = self.offset_y,
+            .width = select.width,
+            .height_max = menu_height_max(select.padding, metrics),
+            .label = select.accessible_name orelse select.placeholder,
+        }), .{SelectOptions{ .select = select, .keys = self.keys }}));
     }
 };
 
+pub const PopupOptions = struct {
+    key: Key,
+    /// The control height the popup opens below.
+    offset_y: f32,
+    width: f32,
+    height_max: f32,
+    label: []const u8,
+};
+
+/// The listbox popup that Select and Combobox share: trigger width, themed input
+/// palette, shadow, and a scroll viewport capped at `select_menu_rows_visible_max` rows.
+pub fn popup_box(theme: *const Theme, options: PopupOptions) ui.Box {
+    assert(options.offset_y > 0);
+    assert(options.width > 0);
+    assert(options.height_max > 0);
+    const colors = theme.controlColors(.input, .rest);
+    return .{
+        .key = options.key,
+        .layer = .{
+            .kind = .popover,
+            .anchor = .{ .parent = .{ .y = options.offset_y + popup_gap } },
+            .clip = .escape,
+        },
+        .style = .{
+            .width = .{ .fixed = options.width },
+            .height_max = options.height_max,
+            .padding = .all(menu_padding),
+            .background = .{ .rgba = colors.background },
+            .border = if (colors.border) |color|
+                .{ .width = 1, .color = .{ .rgba = color } }
+            else
+                null,
+            .corner_radius = .all(theme.radius_md),
+            .gap = menu_row_gap,
+            .shadow = .{ .blur = 12, .offset_y = 4 },
+            .scroll = .{},
+        },
+        .a11y = .{ .role = .listbox, .label = options.label },
+    };
+}
+
 /// The menu fits `select_menu_rows_visible_max` rows and scrolls past them. Custom padding
 /// sizes rows to their text, so that height is estimated as the trigger's is.
-fn menuHeightMax(select: *const Select, metrics: Theme.ControlMetrics) f32 {
+pub fn menu_height_max(padding: ?f32, metrics: Theme.ControlMetrics) f32 {
     assert(metrics.min_height > 0);
     assert(metrics.font_size > 0);
     const font_size: f32 = @floatFromInt(metrics.font_size);
-    const row_height = if (select.padding) |padding|
-        font_size + padding * 1.4 + 4
-    else
-        metrics.min_height;
+    const row_height = if (padding) |value| font_size + value * 1.4 + 4 else metrics.min_height;
     const rows: f32 = select_menu_rows_visible_max;
     const border_width = 1;
     const height = rows * row_height + (rows - 1) * menu_row_gap +
@@ -513,6 +532,35 @@ const SelectOptions = struct {
     }
 };
 
+pub const RowOptions = struct {
+    size: Theme.ControlSize,
+    padding: ?f32,
+    /// Rest, or hovered for the row that pointer, focus or the active option marks.
+    state: Theme.ControlState,
+};
+
+/// A listbox row as Select and Combobox draw it: label left, check slot right.
+pub fn option_row_style(theme: *const Theme, options: RowOptions) ui.Style {
+    assert(options.state != .disabled);
+    if (options.padding) |value| assert(value >= 0);
+    const metrics = theme.controlMetrics(options.size);
+    const colors = theme.controlColors(.input, options.state);
+    return .{
+        .width = .{ .grow = 1 },
+        .height = if (options.padding == null) .{ .fixed = metrics.min_height } else .fit,
+        .padding = if (options.padding) |value|
+            .symmetric(value, value * 0.7)
+        else
+            .symmetric(metrics.gap, 0),
+        .background = if (options.state == .rest) null else .{ .rgba = colors.background },
+        .corner_radius = .all(theme.radius_sm),
+        .direction = .row,
+        .gap = metrics.gap,
+        .alignment = .{ .main = .space_between, .cross = .center },
+        .cursor = .pointer,
+    };
+}
+
 /// One listbox row: its pointer state, colors, handlers and accessibility node.
 const SelectOption = struct {
     select: *const Select,
@@ -533,23 +581,13 @@ const SelectOption = struct {
             .pressed
         else if (cx.hovered(id) or cx.focused(id)) .hovered else .rest;
         const colors = theme.controlColors(.input, state);
-        const check = &select_checks[@backingInt(state)];
         cx.render(ui.box(.{
             .key = key,
-            .style = .{
-                .width = .{ .grow = 1 },
-                .height = if (select.padding == null) .{ .fixed = metrics.min_height } else .fit,
-                .padding = if (select.padding) |value|
-                    .symmetric(value, value * 0.7)
-                else
-                    .symmetric(metrics.gap, 0),
-                .background = if (state == .rest) null else .{ .rgba = colors.background },
-                .corner_radius = .all(theme.radius_sm),
-                .direction = .row,
-                .gap = metrics.gap,
-                .alignment = .{ .main = .space_between, .cross = .center },
-                .cursor = .pointer,
-            },
+            .style = option_row_style(theme, .{
+                .size = select.size,
+                .padding = select.padding,
+                .state = state,
+            }),
             .focusable = true,
             .tab_stop = false,
             .on_click = selection.option_handler(&select.options, cx, self.position),
@@ -578,10 +616,7 @@ const SelectOption = struct {
                 .height = .{ .fixed = 16 },
                 .alignment = .center,
             } }, .{
-                if (chosen) ui.paint(SelectIcon, check, SelectIcon.paint, .{
-                    .width = .{ .fixed = 14 },
-                    .height = .{ .fixed = 14 },
-                }) else null,
+                if (chosen) option_check(state) else null,
             }),
         }));
     }
@@ -606,6 +641,17 @@ const SelectIcon = struct {
         }
     }
 };
+
+/// The chosen row's check mark, colored for the row's state.
+pub fn option_check(state: Theme.ControlState) ui.Paint(SelectIcon) {
+    assert(state != .disabled);
+    const check = &select_checks[@backingInt(state)];
+    assert(check.kind == .check);
+    return ui.paint(SelectIcon, check, SelectIcon.paint, .{
+        .width = .{ .fixed = 14 },
+        .height = .{ .fixed = 14 },
+    });
+}
 
 const control_states = std.enums.values(Theme.ControlState);
 

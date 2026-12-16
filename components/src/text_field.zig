@@ -97,6 +97,36 @@ pub fn frame_style(theme: *const gooey.Theme, options: FrameOptions) ui.Style {
     };
 }
 
+pub const AffixOptions = struct {
+    colors: *const gooey.Theme.ControlColors,
+    focused: bool,
+    disabled: bool,
+    size: gooey.Theme.ControlSize,
+    width: f32,
+};
+
+/// A field frame around an icon, a borderless `TextInput` and trailing controls. The
+/// frame draws the border and focus ring the inner input omits.
+pub fn affix_style(theme: *const gooey.Theme, options: AffixOptions) ui.Style {
+    assert(options.width > 0);
+    if (options.disabled) assert(!options.focused);
+    const metrics = theme.controlMetrics(options.size);
+    var style = frame_style(theme, .{
+        .colors = options.colors,
+        .focused = options.focused,
+        .disabled = options.disabled,
+        .border_width = 1,
+        .size = options.size,
+        .width = .{ .fixed = options.width },
+        .height = .fit,
+        .padding = .{ .left = metrics.padding_x, .right = metrics.gap / 2 },
+    });
+    style.direction = .row;
+    style.gap = metrics.gap;
+    style.alignment = .{ .main = .start, .cross = .center };
+    return style;
+}
+
 /// Disabled fields bind no actions; read-only fields keep them so copy and select-all
 /// work, and the engine leaves the editing ones unhandled.
 pub fn bound_actions(actions: []const ui.ActionBinding, disabled: bool) []const ui.ActionBinding {
