@@ -9447,3 +9447,71 @@ test "beginBox opens boxes up to the last slot of box_depth_max" {
     try testing.expect(found);
     try testing.expectEqual(@as(u32, 0), app.window.open_depth);
 }
+
+const ToggleInputState = struct {
+    shown: bool = true,
+    draft: []const u8 = "",
+};
+
+const toggle_input_root_id = gooey.ElementId.root.child(.{ .name = "toggle-input-root" });
+const toggle_input_id = toggle_input_root_id.child(.{ .name = "toggle-draft" });
+
+fn toggleInputRender(cx: *Cx) void {
+    const state = cx.state(ToggleInputState);
+    cx.render(ui.box(.{
+        .key = .{ .name = "toggle-input-root" },
+        .style = .{ .width = .fill, .height = .fill },
+    }, .{
+        if (state.shown) components.TextInput{
+            .key = "toggle-draft",
+            .bind = &state.draft,
+            .width = 200,
+        } else null,
+    }));
+}
+
+const ToggleInputApp = gooey.App(ToggleInputState, toggleInputRender, .{
+    .keymap = gooey.keymaps.text_default,
+    .title = "Toggle TextInput",
+    .width = 260,
+    .height = 100,
+    .limits = .small,
+});
+
+test "remounting a swept TextInput or front-trimming its bound slice syncs without aliasing crash" {
+    const app = try testing.allocator.create(ToggleInputApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const win = &app.window;
+
+    app.tick(0);
+    const bounds = recordBounds(app, toggle_input_id);
+    const cx_pt = bounds.x + bounds.width / 2;
+    const cy_pt = bounds.y + bounds.height / 2;
+    win.queue.push(.{ .input = .{ .mouse_down = mouse(cx_pt, cy_pt) } });
+    win.queue.push(.{ .input = .{ .mouse_up = mouse(cx_pt, cy_pt) } });
+    win.queue.push(.{ .input = .{ .text_input = .{ .text = "  hello  " } } });
+    app.tick(16 * std.time.ns_per_ms);
+    try testing.expectEqualStrings("  hello  ", app.state.draft);
+
+    // Unmount for one frame so the .scope-retained InputEngine slab slot is swept while
+    // state.draft still points into that slot's backing buffer.
+    app.state.shown = false;
+    win.render_requested = true;
+    app.tick(32 * std.time.ns_per_ms);
+
+    // Remounting reclaims the recycled slot with len == 0 while state.draft still aliases
+    // engine.bytes.ptr; syncBound must restore the text instead of panicking in setText.
+    app.state.shown = true;
+    win.render_requested = true;
+    app.tick(48 * std.time.ns_per_ms);
+    try testing.expectEqualStrings("  hello  ", app.state.draft);
+
+    // Trimming leading whitespace produces a subslice inside engine.bytes; syncBound must
+    // copy forwards cleanly instead of tripping @memcpy aliasing safety.
+    app.state.draft = std.mem.trim(u8, app.state.draft, " ");
+    win.render_requested = true;
+    app.tick(64 * std.time.ns_per_ms);
+    try testing.expectEqualStrings("hello", app.state.draft);
+}
