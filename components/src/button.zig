@@ -22,6 +22,7 @@ pub const Button = struct {
     pub fn render(self: Button, cx: *Cx) void {
         assert(self.label.len > 0);
         const theme = cx.theme();
+        if (self.key) |name| assert(name.len > 0);
         const key = Key{ .name = self.key orelse self.label };
         const state: Theme.ControlState = state: {
             if (self.disabled) break :state .disabled;
@@ -35,6 +36,8 @@ pub const Button = struct {
         };
         const colors = theme.controlColors(role, state);
         const metrics = theme.controlMetrics(self.size);
+        assert(std.math.isFinite(metrics.min_height));
+        assert(std.math.isFinite(metrics.padding_x));
         assert(metrics.min_height > 0);
         assert(metrics.font_size > 0);
         assert(metrics.padding_x >= 0);
@@ -42,6 +45,9 @@ pub const Button = struct {
         assert(@as(f32, @floatFromInt(metrics.font_size)) < metrics.min_height);
         if (self.accessible_name) |name| assert(name.len > 0);
         if (self.disabled) assert(state == .disabled);
+        const on_click = if (self.disabled) null else self.on_click;
+        // A disabled button must never route a click.
+        if (self.disabled) assert(on_click == null);
         cx.render(ui.box(.{
             .key = key,
             .style = .{
@@ -57,7 +63,7 @@ pub const Button = struct {
                 .cursor = if (self.disabled) .default else .pointer,
             },
             .focusable = !self.disabled,
-            .on_click = if (self.disabled) null else self.on_click,
+            .on_click = on_click,
             .a11y = .{
                 .role = .button,
                 .label = self.accessible_name orelse self.label,
