@@ -102,12 +102,16 @@ const State = struct {
     last_pressed: ?Sample = null,
     toggle_checked: bool = true,
     toggle_on: bool = false,
+    starred: bool = false,
     toggle_choice: u32 = 0,
+    plan: Plan = .free,
     notes_read_only: []const u8 = "Release notes are locked.\nSelect and copy them.",
     notes_disabled: []const u8 = "Comments are closed.",
     volume: f32 = 40,
     // A late default shows the menu opening scrolled to its selected row.
     fruit: u32 = 28,
+    // Looping indicators stay off by default so the gallery idles between inputs.
+    busy: bool = false,
 
     const fruits = &.{
         "Apple",      "Apricot",   "Banana",    "Blackberry",   "Blueberry", "Cherry",
@@ -122,6 +126,14 @@ const State = struct {
         self.fruit = fruit;
     }
 
+    fn toggle_star(self: *State) void {
+        self.starred = !self.starred;
+    }
+
+    fn toggle_busy(self: *State) void {
+        self.busy = !self.busy;
+    }
+
     fn toggle_check(self: *State) void {
         self.toggle_checked = !self.toggle_checked;
     }
@@ -133,6 +145,10 @@ const State = struct {
     fn select_choice(self: *State, choice: u32) void {
         assert(choice < 3);
         self.toggle_choice = choice;
+    }
+
+    fn select_plan(self: *State, plan: Plan) void {
+        self.plan = plan;
     }
 
     fn select_palette(self: *State, palette: Palette, effects: *Effects) void {
@@ -175,6 +191,14 @@ const State = struct {
     }
 };
 
+const Plan = enum {
+    free,
+    pro,
+    team,
+
+    const labels: []const []const u8 = &.{ "Free", "Pro", "Team" };
+};
+
 const controls_row: ui.Style = .{
     .direction = .row,
     .width = .fill,
@@ -198,9 +222,12 @@ fn render(cx: *Cx) void {
         Header{},
         Toolbar{},
         ButtonGallery{},
+        IconGallery{},
         ToggleGallery{},
+        SegmentGallery{},
         TextAreaGallery{},
         RangeGallery{},
+        FeedbackGallery{},
     })}));
 }
 
@@ -310,6 +337,43 @@ const ButtonGallery = struct {
     }
 };
 
+const IconGallery = struct {
+    pub fn render(_: IconGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        const Lucide = components.Lucide;
+        cx.render(ui.box(panel(cx.theme(), "Icon examples"), .{
+            ui.text("Icons and badges", .{ .weight = .semibold }),
+            ui.box(.{ .style = controls_row }, .{
+                components.IconButton{
+                    .icon = if (state.starred) Lucide.star_off else Lucide.star,
+                    .accessible_name = if (state.starred) "Unstar" else "Star",
+                    .key = "star",
+                    .size = state.size,
+                    .on_click = cx.on(State.toggle_star, .{}),
+                },
+                components.IconButton{
+                    .icon = Lucide.settings,
+                    .accessible_name = "Settings",
+                    .variant = .outline,
+                    .size = state.size,
+                },
+                components.IconButton{
+                    .icon = Lucide.trash_2,
+                    .accessible_name = "Delete",
+                    .variant = .danger,
+                    .size = state.size,
+                    .disabled = true,
+                },
+                components.Icon{ .path = Lucide.circle_check, .color = .success },
+                components.Badge{ .label = if (state.starred) "Starred" else "New" },
+                components.Badge{ .label = "Draft", .variant = .secondary },
+                components.Badge{ .label = "Beta", .variant = .outline },
+                components.Badge{ .label = "Failed", .variant = .danger },
+            }),
+        }));
+    }
+};
+
 const ButtonSamples = struct {
     pub fn render(_: ButtonSamples, cx: *Cx) void {
         const state = cx.state(State);
@@ -399,6 +463,39 @@ const ToggleGallery = struct {
     }
 };
 
+// Team shows the error state; the locked copy shows a disabled control.
+const SegmentGallery = struct {
+    pub fn render(_: SegmentGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        cx.render(ui.box(panel(cx.theme(), "Segmented control examples"), .{
+            ui.text("Segmented control and form field", .{ .weight = .semibold }),
+            components.FormField(components.SegmentedControl){
+                .label = "Plan",
+                .description = "Billed monthly; change it at any time.",
+                .error_message = if (state.plan == .team)
+                    "Team plans need an admin email."
+                else
+                    null,
+                .size = state.size,
+                .child = .{
+                    .key = "plan",
+                    .options = components.choices(Plan.labels, State.select_plan),
+                    .selected = @backingInt(state.plan),
+                    .size = state.size,
+                },
+            },
+            components.SegmentedControl{
+                .key = "plan-locked",
+                .accessible_name = "Locked plan",
+                .options = components.choices(Plan.labels, State.select_plan),
+                .selected = @backingInt(state.plan),
+                .size = state.size,
+                .disabled = true,
+            },
+        }));
+    }
+};
+
 // Both areas fill the small profile's two text-area engines.
 const TextAreaGallery = struct {
     pub fn render(_: TextAreaGallery, cx: *Cx) void {
@@ -457,6 +554,63 @@ const RangeGallery = struct {
                     .selected = state.fruit,
                     .width = 180,
                     .size = state.size,
+                },
+            }),
+        }));
+    }
+};
+
+// Alerts are static; the bar and spinner animate only while "Show activity" is on.
+const FeedbackGallery = struct {
+    pub fn render(_: FeedbackGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        const Lucide = components.Lucide;
+        cx.render(ui.box(panel(cx.theme(), "Feedback examples"), .{
+            ui.text("Alerts, progress and spinner", .{ .weight = .semibold }),
+            components.Alert{
+                .title = "Heads up",
+                .description = "Alerts follow the theme in every palette.",
+                .icon = components.Alert.icon_path(Lucide.info),
+            },
+            components.Alert{
+                .title = "Saved",
+                .description = "Your changes are stored.",
+                .variant = .success,
+                .icon = components.Alert.icon_path(Lucide.circle_check),
+            },
+            components.Alert{
+                .title = "Storage almost full",
+                .variant = .warning,
+                .icon = components.Alert.icon_path(Lucide.triangle_alert),
+            },
+            components.Alert{
+                .title = "Upload failed",
+                .description = "Check your connection and try again.",
+                .variant = .danger,
+                .icon = components.Alert.icon_path(Lucide.circle_alert),
+            },
+            ui.box(.{ .style = controls_row }, .{
+                components.ProgressBar{
+                    .key = "progress-fixed",
+                    .value = 0.6,
+                    .size = state.size,
+                    .accessible_name = "Export",
+                },
+                if (state.busy) components.ProgressBar{
+                    .key = "progress-sweep",
+                    .size = state.size,
+                    .accessible_name = "Syncing",
+                } else null,
+                if (state.busy) components.Spinner{
+                    .key = "spinner",
+                    .size = state.size,
+                } else null,
+                components.Button{
+                    .label = if (state.busy) "Hide activity" else "Show activity",
+                    .key = "busy",
+                    .variant = .outline,
+                    .size = state.size,
+                    .on_click = cx.on(State.toggle_busy, .{}),
                 },
             }),
         }));

@@ -11,7 +11,12 @@ pub const Step = union(enum) {
     click: struct { x: u16, y: u16 },
     text: []const u8,
     key: input.KeyCode,
-    expect: struct { role: Role, focused: ?bool = null, value: ?[]const u8 = null },
+    expect: struct {
+        role: Role,
+        focused: ?bool = null,
+        name: ?[]const u8 = null,
+        value: ?[]const u8 = null,
+    },
     absent: Role,
 };
 
@@ -138,6 +143,13 @@ fn check(frame: *const records.Frame, step: *const Step) !void {
         if (focused != node.state.focused) {
             std.debug.print("expected focused={}, got {}\n", .{ focused, node.state.focused });
             return error.FocusMismatch;
+        }
+    }
+    if (expected.name) |name| {
+        const actual = frame.text(node.name) orelse "";
+        if (!std.mem.eql(u8, name, actual)) {
+            std.debug.print("expected {d} name bytes, got {d}\n", .{ name.len, actual.len });
+            return error.NameMismatch;
         }
     }
     if (expected.value) |value| {

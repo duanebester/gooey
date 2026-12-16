@@ -2090,6 +2090,97 @@ test "RadioGroup drops releases across remount before and after retained slot re
     }
 }
 
+const SegmentTrial = struct {
+    selected: ?Choice = null,
+    failed: bool = false,
+    draft: []const u8 = "",
+
+    const Choice = enum(u16) { day = 4, week = 9, month = 2 };
+
+    fn choose(self: *SegmentTrial, choice: Choice, effects: *gooey.Effects) void {
+        self.selected = choice;
+        effects.requestRender();
+    }
+
+    fn render(cx: *Cx) void {
+        const s = cx.state(SegmentTrial);
+        cx.render(ui.box(.{ .style = .{ .gap = 8 } }, .{
+            components.SegmentedControl{
+                .key = "range",
+                .accessible_name = "Range",
+                .options = components.choices(&.{ "Day", "Week", "Month" }, choose),
+                .selected = if (s.selected) |choice| switch (choice) {
+                    .day => 0,
+                    .week => 1,
+                    .month => 2,
+                } else null,
+            },
+            components.FormField(components.TextInput){
+                .label = "Handle",
+                .description = "Shown on your profile",
+                .error_message = if (s.failed) "Handle is taken" else null,
+                .child = .{ .key = "handle", .bind = &s.draft },
+            },
+        }));
+    }
+};
+
+const SegmentApp = gooey.App(SegmentTrial, SegmentTrial.render, .{
+    .title = "Segments",
+    .width = 400,
+    .height = 300,
+    .limits = .small,
+});
+
+test "a SegmentedControl selects by click and by arrow keys that wrap" {
+    const app = try testing.allocator.create(SegmentApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const week = nodeNamed(&app.window, .radio, "Week") orelse return error.MissingSegment;
+    const point = centre(week);
+    clickAt(app, &now, point[0], point[1]);
+    try testing.expectEqual(SegmentTrial.Choice.week, app.state.selected.?);
+    try testing.expect(nodeNamed(&app.window, .radio, "Week").?.state.checked);
+    try testing.expect(!nodeNamed(&app.window, .radio, "Day").?.state.checked);
+    // Asymmetric steps: right lands on the last segment, then wraps to the first.
+    pressKey(app, &now, .right, .{});
+    try testing.expectEqual(SegmentTrial.Choice.month, app.state.selected.?);
+    try expectFocused(&app.window, .radio, "Month");
+    pressKey(app, &now, .right, .{});
+    try testing.expectEqual(SegmentTrial.Choice.day, app.state.selected.?);
+    pressKey(app, &now, .left, .{});
+    try testing.expectEqual(SegmentTrial.Choice.month, app.state.selected.?);
+    try expectFocused(&app.window, .radio, "Month");
+}
+
+test "a FormField names its control and reports its error to accessibility" {
+    const app = try testing.allocator.create(SegmentApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    const calm = nodeNamed(&app.window, .textbox, "Handle") orelse return error.NoField;
+    try testing.expectEqualStrings(
+        "Shown on your profile",
+        app.window.rendered().text(calm.description).?,
+    );
+    try testing.expect(nodeNamed(&app.window, .alert, "Handle is taken") == null);
+    app.state.failed = true;
+    app.window.render_requested = true;
+    now += 1;
+    app.tick(now);
+    const failed = nodeNamed(&app.window, .textbox, "Handle") orelse return error.NoField;
+    try testing.expectEqualStrings(
+        "Handle is taken",
+        app.window.rendered().text(failed.description).?,
+    );
+    try testing.expect(nodeNamed(&app.window, .alert, "Handle is taken") != null);
+}
+
 test "Select releases cannot cross a reorder, removal or reuse of the same position" {
     // Release at the original screen position after publishing one or two intervening lists.
     const app = try testing.allocator.create(SelectApp);

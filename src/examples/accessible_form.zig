@@ -13,6 +13,7 @@ const RadioGroup = components.RadioGroup;
 const Switch = components.Switch;
 const Slider = components.Slider;
 const Tooltip = components.Tooltip;
+const FormField = components.FormField;
 
 pub const State = struct {
     name: []const u8 = "",
@@ -229,42 +230,44 @@ const PersonalInfoSection = struct {
         const errors = self.errors;
         cx.render(ui.box(card("Personal information fields", false), .{
             sectionHeading("Personal Information"),
-            FormField{
+            FormField(TextInput){
                 .label = "Full Name *",
                 .error_message = if (errors.name) "Name is required" else null,
+                .child = .{
+                    .key = "name",
+                    .bind = &s.name,
+                    .placeholder = "Enter your full name",
+                    .accessible_name = "Full name, required field",
+                    .accessible_description = if (errors.name) "Error: Name is required" else null,
+                    .width = 300,
+                    .border_color = if (errors.name) error_color else null,
+                },
             },
-            TextInput{
-                .key = "name",
-                .bind = &s.name,
-                .placeholder = "Enter your full name",
-                .accessible_name = "Full name, required field",
-                .accessible_description = if (errors.name) "Error: Name is required" else null,
-                .width = 300,
-                .border_color = if (errors.name) error_color else null,
-            },
-            FormField{
+            FormField(TextInput){
                 .label = "Email Address *",
                 .error_message = if (errors.email) "Valid email is required" else null,
+                .child = .{
+                    .key = "email",
+                    .bind = &s.email,
+                    .placeholder = "name@example.com",
+                    .accessible_name = "Email address, required field",
+                    .accessible_description = if (errors.email)
+                        "Error: Please enter a valid email address"
+                    else
+                        null,
+                    .width = 300,
+                    .border_color = if (errors.email) error_color else null,
+                },
             },
-            TextInput{
-                .key = "email",
-                .bind = &s.email,
-                .placeholder = "name@example.com",
-                .accessible_name = "Email address, required field",
-                .accessible_description = if (errors.email)
-                    "Error: Please enter a valid email address"
-                else
-                    null,
-                .width = 300,
-                .border_color = if (errors.email) error_color else null,
-            },
-            FormField{ .label = "Phone Number", .error_message = null },
-            TextInput{
-                .key = "phone",
-                .bind = &s.phone,
-                .placeholder = "(555) 123-4567",
-                .accessible_name = "Phone number, optional field",
-                .width = 300,
+            FormField(TextInput){
+                .label = "Phone Number",
+                .child = .{
+                    .key = "phone",
+                    .bind = &s.phone,
+                    .placeholder = "(555) 123-4567",
+                    .accessible_name = "Phone number, optional field",
+                    .width = 300,
+                },
             },
         }));
     }
@@ -304,15 +307,20 @@ const ExperienceSection = struct {
     pub fn render(self: ExperienceSection, cx: *Cx) void {
         cx.render(ui.box(card(null, false), .{
             sectionHeading("Experience Level"),
-            FormField{ .label = "Your experience with our products", .error_message = null },
-            Select{
-                .key = "experience",
-                .options = components.choices(&State.experience_options, State.selectExperience),
-                .selected = self.experience_level,
-                .placeholder = "Select your experience level",
-                .width = 260,
-                .accessible_name = "Experience level",
-                .accessible_description = "Select how experienced you are with our products",
+            FormField(Select){
+                .label = "Your experience with our products",
+                .child = .{
+                    .key = "experience",
+                    .options = components.choices(
+                        &State.experience_options,
+                        State.selectExperience,
+                    ),
+                    .selected = self.experience_level,
+                    .placeholder = "Select your experience level",
+                    .width = 260,
+                    .accessible_name = "Experience level",
+                    .accessible_description = "Select how experienced you are with our products",
+                },
             },
         }));
     }
@@ -346,7 +354,12 @@ const NotificationsSection = struct {
                     "Add a phone number to turn on SMS alerts",
                 .on_click = cx.on(State.toggleSmsAlerts, .{}),
             },
-            FormField{ .label = "Emails per week", .error_message = null },
+            // A FormField holds one control; this label also covers the count beside it.
+            ui.text("Emails per week", .{
+                .size = 14,
+                .weight = .medium,
+                .color = .{ .rgba = label_color },
+            }),
             ui.row(.{
                 .gap = 16,
                 .alignment = .center_cross,
@@ -416,19 +429,6 @@ const FormActions = struct {
                     .on_click = cx.on(State.reset, .{}),
                 },
             },
-        }));
-    }
-};
-
-const FormField = struct {
-    label: []const u8,
-    error_message: ?[]const u8,
-
-    pub fn render(self: FormField, cx: *Cx) void {
-        const color = if (self.error_message != null) error_color else label_color;
-        cx.render(ui.box(.{ .style = .{ .gap = 4 } }, .{
-            ui.text(self.label, .{ .size = 14, .weight = .medium, .color = .{ .rgba = color } }),
-            if (self.error_message) |message| ErrorMessage{ .message = message } else null,
         }));
     }
 };

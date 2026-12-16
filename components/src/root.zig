@@ -3,6 +3,9 @@ const std = @import("std");
 pub const Lucide = @import("lucide.zig").Lucide;
 pub const Button = @import("button.zig").Button;
 pub const Checkbox = @import("checkbox.zig").Checkbox;
+pub const Icon = @import("icon.zig").Icon;
+pub const IconButton = @import("icon_button.zig").IconButton;
+pub const Badge = @import("badge.zig").Badge;
 
 /// Fixed lists bind a u32 position or an enum in declaration order. Only visible rows
 /// construct handlers. The descriptor is static; the frame owns each bound value.
@@ -13,6 +16,9 @@ pub const Select = @import("select.zig").Select;
 pub const select_option_count_max = @import("selection.zig").select_option_count_max;
 pub const RadioGroup = @import("radio_group.zig").RadioGroup;
 pub const radio_option_count_max = @import("radio_group.zig").radio_option_count_max;
+pub const SegmentedControl = @import("segmented_control.zig").SegmentedControl;
+pub const segment_count_max = @import("segmented_control.zig").segment_count_max;
+pub const FormField = @import("form_field.zig").FormField;
 pub const Switch = @import("switch.zig").Switch;
 pub const Slider = @import("slider.zig").Slider;
 pub const Tooltip = @import("tooltip.zig").Tooltip;
@@ -26,6 +32,9 @@ pub const list_count_max = @import("list.zig").list_count_max;
 pub const TextInput = @import("text_input.zig").TextInput;
 pub const TextArea = @import("multiline_text.zig").TextArea;
 pub const CodeEditor = @import("multiline_text.zig").CodeEditor;
+pub const Alert = @import("alert.zig").Alert;
+pub const ProgressBar = @import("progress_bar.zig").ProgressBar;
+pub const Spinner = @import("spinner.zig").Spinner;
 
 test {
     std.testing.refAllDecls(@This());
@@ -35,6 +44,9 @@ test "components compile against the gooey surface" {
     comptime {
         _ = Button;
         _ = Checkbox;
+        _ = Icon;
+        _ = IconButton;
+        _ = Badge;
         _ = RadioGroup;
         _ = Switch;
         _ = Slider;
