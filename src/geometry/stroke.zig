@@ -86,6 +86,7 @@ pub fn expandStroke(
         closed,
         &left_offsets,
         &right_offsets,
+        null,
     );
 
     if (!closed) {
@@ -137,6 +138,7 @@ pub fn expandStrokeToTriangles(
 
     var left_offsets: FixedArray(Vec2, MAX_STROKE_OUTPUT / 2) = .{};
     var right_offsets: FixedArray(Vec2, MAX_STROKE_OUTPUT / 2) = .{};
+    var spans: [MAX_STROKE_INPUT]VertexSpan = undefined;
 
     try generateOffsetPoints(
         points,
@@ -146,6 +148,7 @@ pub fn expandStrokeToTriangles(
         closed,
         &left_offsets,
         &right_offsets,
+        spans[0..n],
     );
 
     const left_start: u32 = 0;
@@ -159,17 +162,40 @@ pub fn expandStrokeToTriangles(
         result.vertices.appendAssumeCapacity(pt);
     }
 
-    const num_offsets: u32 = @intCast(left_offsets.len);
+    for (spans[0..n]) |span| {
+        std.debug.assert(span.left_count >= 1 and span.right_count >= 1);
+        if (span.left_count > 1) {
+            const pivot = right_start + span.right_start;
+            for (0..span.left_count - 1) |k_usize| {
+                const k: u32 = @intCast(k_usize);
+                if (result.indices.len + 3 > MAX_STROKE_INDICES) return error.TooManyOutputPoints;
+                result.indices.appendAssumeCapacity(left_start + span.left_start + k);
+                result.indices.appendAssumeCapacity(left_start + span.left_start + k + 1);
+                result.indices.appendAssumeCapacity(pivot);
+            }
+        }
+        if (span.right_count > 1) {
+            const pivot = left_start + span.left_start;
+            for (0..span.right_count - 1) |k_usize| {
+                const k: u32 = @intCast(k_usize);
+                if (result.indices.len + 3 > MAX_STROKE_INDICES) return error.TooManyOutputPoints;
+                result.indices.appendAssumeCapacity(pivot);
+                result.indices.appendAssumeCapacity(right_start + span.right_start + k + 1);
+                result.indices.appendAssumeCapacity(right_start + span.right_start + k);
+            }
+        }
+    }
 
-    const seg_count: u32 = if (closed) num_offsets else num_offsets - 1;
-    for (0..seg_count) |i_usize| {
-        const i: u32 = @intCast(i_usize);
-        const next_i: u32 = if (i + 1 >= num_offsets) 0 else i + 1;
+    const seg_count: usize = if (closed) n else n - 1;
+    for (0..seg_count) |i| {
+        const next_i = if (i + 1 >= n) 0 else i + 1;
+        const curr = spans[i];
+        const next = spans[next_i];
 
-        const l0 = left_start + i;
-        const l1 = left_start + next_i;
-        const r0 = right_start + i;
-        const r1 = right_start + next_i;
+        const l0 = left_start + curr.left_start + curr.left_count - 1;
+        const l1 = left_start + next.left_start;
+        const r0 = right_start + curr.right_start + curr.right_count - 1;
+        const r1 = right_start + next.right_start;
 
         if (result.indices.len + 6 > MAX_STROKE_INDICES) return error.TooManyOutputPoints;
         result.indices.appendAssumeCapacity(l0);
@@ -182,8 +208,10 @@ pub fn expandStrokeToTriangles(
     }
 
     if (!closed) {
+        const left_end = left_start + @as(u32, @intCast(left_offsets.len)) - 1;
+        const right_end = right_start + @as(u32, @intCast(right_offsets.len)) - 1;
         try addCapTriangles(&result, points[0], points[1], half_width, cap, true, left_start, right_start);
-        try addCapTriangles(&result, points[n - 2], points[n - 1], half_width, cap, false, left_start + num_offsets - 1, right_start + num_offsets - 1);
+        try addCapTriangles(&result, points[n - 2], points[n - 1], half_width, cap, false, left_end, right_end);
     }
 
     return result;
@@ -413,6 +441,13 @@ fn expandSingleSegment(
     return result;
 }
 
+const VertexSpan = struct {
+    left_start: u16,
+    left_count: u16,
+    right_start: u16,
+    right_count: u16,
+};
+
 fn generateOffsetPoints(
     points: []const Vec2,
     half_width: f32,
@@ -421,22 +456,22 @@ fn generateOffsetPoints(
     closed: bool,
     left_offsets: *FixedArray(Vec2, MAX_STROKE_OUTPUT / 2),
     right_offsets: *FixedArray(Vec2, MAX_STROKE_OUTPUT / 2),
+    spans: ?[]VertexSpan,
 ) StrokeError!void {
     std.debug.assert(points.len >= 2);
     std.debug.assert(half_width > 0);
+    if (spans) |s| std.debug.assert(s.len == points.len);
 
     const n = points.len;
 
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const curr = points[i];
+        const l_before = left_offsets.len;
+        const r_before = right_offsets.len;
 
         const has_prev = (i > 0) or closed;
         const has_next = (i < n - 1) or closed;
-
-        if (!has_prev and !has_next) {
-            continue;
-        }
 
         var prev_normal: Vec2 = undefined;
         var next_normal: Vec2 = undefined;
@@ -457,26 +492,31 @@ fn generateOffsetPoints(
             const offset = next_normal.scale(half_width);
             try appendPointToHalf(left_offsets, curr.add(offset));
             try appendPointToHalf(right_offsets, curr.sub(offset));
-            continue;
-        }
-
-        if (!has_next) {
+        } else if (!has_next) {
             const offset = prev_normal.scale(half_width);
             try appendPointToHalf(left_offsets, curr.add(offset));
             try appendPointToHalf(right_offsets, curr.sub(offset));
-            continue;
+        } else {
+            try addJoinPoints(
+                left_offsets,
+                right_offsets,
+                curr,
+                prev_normal,
+                next_normal,
+                half_width,
+                join,
+                miter_limit,
+            );
         }
 
-        try addJoinPoints(
-            left_offsets,
-            right_offsets,
-            curr,
-            prev_normal,
-            next_normal,
-            half_width,
-            join,
-            miter_limit,
-        );
+        if (spans) |s| {
+            s[i] = .{
+                .left_start = @intCast(l_before),
+                .left_count = @intCast(left_offsets.len - l_before),
+                .right_start = @intCast(r_before),
+                .right_count = @intCast(right_offsets.len - r_before),
+            };
+        }
     }
 }
 
@@ -829,4 +869,44 @@ test "single segment creates valid polygon" {
     const d32 = p2.sub(p3);
     const dot = d01.dot(d32);
     try std.testing.expect(dot > 0);
+}
+
+test "expandStrokeToTriangles keeps all indices in bounds when left and right offset counts differ" {
+    const cases = [_]struct {
+        points: []const Vec2,
+        closed: bool,
+    }{
+        // Left turn (left_offsets.len > right_offsets.len)
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 50, .y = 50 } }, .closed = false },
+        // Right turn (right_offsets.len > left_offsets.len)
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 50, .y = -50 } }, .closed = false },
+        // Sharp reversal triggering miter limit fallback to bevel
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 49, .y = 5 } }, .closed = false },
+        // Closed polygon with uneven outer/inner join counts at every corner
+        .{ .points = &.{ .{ .x = 0, .y = 0 }, .{ .x = 50, .y = 0 }, .{ .x = 50, .y = 50 }, .{ .x = 0, .y = 50 } }, .closed = true },
+    };
+    const joins = [_]LineJoin{ .bevel, .round, .miter };
+    const caps = [_]LineCap{ .butt, .square, .round };
+
+    for (cases) |c| {
+        for (joins) |join| {
+            for (caps) |cap| {
+                const tri = try expandStrokeToTriangles(c.points, 10.0, cap, join, 1.0, c.closed);
+                try std.testing.expect(tri.vertices.len >= 4);
+                try std.testing.expect(tri.indices.len >= 6);
+                try std.testing.expectEqual(@as(usize, 0), tri.indices.len % 3);
+
+                var used: [MAX_STROKE_OUTPUT]bool = @splat(false);
+                for (tri.indices.constSlice()) |idx| {
+                    try std.testing.expect(idx < tri.vertices.len);
+                    used[idx] = true;
+                }
+                for (0..tri.vertices.len) |v| {
+                    const pt = tri.vertices.get(v);
+                    try std.testing.expect(std.math.isFinite(pt.x) and std.math.isFinite(pt.y));
+                    try std.testing.expect(used[v]);
+                }
+            }
+        }
+    }
 }
