@@ -90,6 +90,50 @@ test "the IME rect query is answered synchronously from the rendered frame" {
     try testing.expectApproxEqAbs(preview.x, query.imeCursorRect().?.x, 0.001);
 }
 
+test "menu actions on a focused text field are disabled while IME composition is active" {
+    const Driver = core_driver.CoreDriver(todo.App);
+    const driver = try testing.allocator.create(Driver);
+    defer testing.allocator.destroy(driver);
+    try driver.initInPlace(testing.allocator, testing.io, &traces.todo);
+    defer driver.deinit();
+    const window = &driver.app.window;
+    const query = internals.Query{ .window = window };
+
+    driver.frame();
+    driver.deliver(.{ .mouse_down = mouse(204, 93) });
+    driver.deliver(.{ .mouse_up = mouse(204, 93) });
+    driver.deliver(.{ .text_input = .{ .text = "hi" } });
+    driver.frame();
+    try testing.expectEqualStrings("hi", driver.app.state.draft);
+    try testing.expect(query.actionClaims(internals.actions.undo));
+    try testing.expect(query.actionClaims(internals.actions.select_all));
+
+    driver.deliver(.{ .composition = .{ .text = "ca" } });
+    driver.frame();
+
+    const blocked = [_]u64{
+        internals.actions.undo,
+        internals.actions.redo,
+        internals.actions.paste,
+        internals.actions.select_all,
+        internals.actions.copy,
+        internals.actions.cut,
+    };
+    for (blocked) |action| {
+        window.queue.push(.{ .action = .{ .action = action, .arg = 0 } });
+    }
+    driver.frame();
+    for (blocked) |action| {
+        try testing.expect(!query.actionClaims(action));
+    }
+    try testing.expectEqualStrings("hi", driver.app.state.draft);
+
+    driver.deliver(.{ .text_input = .{ .text = "caf\u{e9}" } });
+    driver.frame();
+    try testing.expectEqualStrings("hicaf\u{e9}", driver.app.state.draft);
+    try testing.expect(query.actionClaims(internals.actions.undo));
+}
+
 const AreaState = struct { notes: []const u8 = "" };
 
 const AreaApp = gooey.App(AreaState, areaRender, .{
@@ -3452,7 +3496,7 @@ const SendApp = gooey.App(SendState, sendRender, .{
         },
         .{
             .keys = "home",
-            .action = ui.action(gooey.actions.Unbind),
+            .action = ui.action(internals.actions.Unbind),
             .key_context = gooey.keymaps.context_area,
         },
     },
