@@ -41,6 +41,8 @@ pub fn choices(comptime labels: []const []const u8, comptime method: anytype) Op
 pub const Options = union(enum) {
     fixed: *const Fixed,
     /// For distinct callbacks or entity targets, change revision whenever the mapping changes.
+    /// Labels must stay valid until the next build: Select typeahead reads them from key
+    /// handlers. App state and static strings qualify; arrays local to render do not.
     each: struct { labels: []const []const u8, handlers: []const Handler, revision: u64 },
 
     const Fixed = struct {

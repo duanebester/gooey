@@ -642,9 +642,11 @@ test "a TextArea takes lines, follows the caret, and places it where clicked" {
     const query = internals.Query{ .window = &app.window };
     var now: u64 = 0;
     app.tick(now);
-    const inset: f32 = 9;
-    app.window.queue.push(.{ .input = .{ .mouse_down = mouse(inset + 1, inset + 1) } });
-    app.window.queue.push(.{ .input = .{ .mouse_up = mouse(inset + 1, inset + 1) } });
+    // Themed medium input metrics plus the 1 px border: padding_x 12, gap 8.
+    const inset_x: f32 = 12 + 1;
+    const inset_y: f32 = 8 + 1;
+    app.window.queue.push(.{ .input = .{ .mouse_down = mouse(inset_x + 1, inset_y + 1) } });
+    app.window.queue.push(.{ .input = .{ .mouse_up = mouse(inset_x + 1, inset_y + 1) } });
     for ([_][]const u8{ "one", "two", "three" }, 0..) |line, index| {
         if (index > 0) {
             app.window.queue.push(.{ .input = .{ .key_down = chord(.@"return", .{}) } });
@@ -658,14 +660,14 @@ test "a TextArea takes lines, follows the caret, and places it where clicked" {
     try testing.expectEqualStrings("one\ntwo\nthree", app.state.notes);
     const caret = query.imeCursorRect().?;
     const line_height = caret.height;
-    try testing.expectApproxEqAbs(inset + line_height, caret.y, 0.001);
-    try testing.expectApproxEqAbs(inset + 5 * 8, caret.x, 0.001);
+    try testing.expectApproxEqAbs(inset_y + line_height, caret.y, 0.001);
+    try testing.expectApproxEqAbs(inset_x + 5 * 8, caret.x, 0.001);
 
     const direction: f32 = if (internals.window.wheel_delta_inverted) -1 else 1;
     const wheel_events = [_]struct { x: f32, y: f32, down: f32, caret_y: f32 }{
-        .{ .x = inset + 1, .y = inset + 1, .down = -20, .caret_y = inset + 2 * line_height },
-        .{ .x = inset + 1, .y = 150, .down = 200, .caret_y = inset + 2 * line_height },
-        .{ .x = inset + 1, .y = inset + 1, .down = 200, .caret_y = inset + line_height },
+        .{ .x = inset_x + 1, .y = inset_y + 1, .down = -20, .caret_y = inset_y + 2 * line_height },
+        .{ .x = inset_x + 1, .y = 150, .down = 200, .caret_y = inset_y + 2 * line_height },
+        .{ .x = inset_x + 1, .y = inset_y + 1, .down = 200, .caret_y = inset_y + line_height },
     };
     for (wheel_events) |step| {
         app.window.queue.push(.{ .input = .{ .scroll = .{
@@ -678,7 +680,7 @@ test "a TextArea takes lines, follows the caret, and places it where clicked" {
         try testing.expectApproxEqAbs(step.caret_y, query.imeCursorRect().?.y, 0.001);
     }
 
-    const click = mouse(inset + 2.5 * 8 - 0.5, inset + line_height / 2);
+    const click = mouse(inset_x + 2.5 * 8 - 0.5, inset_y + line_height / 2);
     app.window.queue.push(.{ .input = .{ .mouse_down = click } });
     app.window.queue.push(.{ .input = .{ .mouse_up = click } });
     now += 1;
@@ -691,7 +693,7 @@ test "a TextArea takes lines, follows the caret, and places it where clicked" {
     now += 1;
     app.tick(now);
     try testing.expectEqual(@as(u32, 2), query.imeSelectedRange().?.offset);
-    try testing.expectApproxEqAbs(inset, query.imeCursorRect().?.y, 0.001);
+    try testing.expectApproxEqAbs(inset_y, query.imeCursorRect().?.y, 0.001);
 }
 
 test "a filling TextArea draws at the window's new width in the resize's own frame" {
@@ -702,8 +704,10 @@ test "a filling TextArea draws at the window's new width in the resize's own fra
     const query = internals.Query{ .window = &app.window };
     var now: u64 = 0;
     app.tick(now);
-    const inset: f32 = 9;
-    const click = mouse(20 + inset + 3 * 8, 20 + inset + 1);
+    // Themed medium input metrics plus the 1 px border: padding_x 12, gap 8.
+    const inset_x: f32 = 12 + 1;
+    const inset_y: f32 = 8 + 1;
+    const click = mouse(20 + inset_x + 3 * 8, 20 + inset_y + 1);
     app.window.queue.push(.{ .input = .{ .mouse_down = click } });
     app.window.queue.push(.{ .input = .{ .mouse_up = click } });
     now += 1;
@@ -722,10 +726,10 @@ test "a filling TextArea draws at the window's new width in the resize's own fra
         try testing.expectApproxEqAbs(@as(f32, 20), area.x, 0.001);
         try testing.expectApproxEqAbs(width - 40, area.width, 0.001);
         const clip = glyphClip(app.window.rendered()).?;
-        try testing.expectApproxEqAbs(area.x + inset, clip.x, 0.001);
-        try testing.expectApproxEqAbs(area.width - 2 * inset, clip.width, 0.001);
+        try testing.expectApproxEqAbs(area.x + inset_x, clip.x, 0.001);
+        try testing.expectApproxEqAbs(area.width - 2 * inset_x, clip.width, 0.001);
         const caret = query.imeCursorRect().?;
-        try testing.expectApproxEqAbs(20 + inset + 3 * 8, caret.x, 0.001);
+        try testing.expectApproxEqAbs(20 + inset_x + 3 * 8, caret.x, 0.001);
         try testing.expectEqual(@as(u32, 3), query.imeSelectedRange().?.offset);
         const deadline = app.window.renderDeadlineNs().?;
         try testing.expect(deadline >= now + 300 * std.time.ns_per_ms);
@@ -763,7 +767,8 @@ test "a CodeEditor indents with Tab, selects a line from its gutter, and scrolls
     try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
     defer app.deinitHeadless();
     const query = internals.Query{ .window = &app.window };
-    const text_x: f32 = 1 + 50 + 1 + 8;
+    // Border, gutter, separator, then the themed medium padding_x.
+    const text_x: f32 = 1 + 50 + 1 + 12;
     const text_y: f32 = 1 + 8;
     var now: u64 = 0;
     app.tick(now);
@@ -1077,17 +1082,19 @@ test "a TextArea selects words and lines and keeps its Shift anchor after Copy" 
     const query = internals.Query{ .window = &app.window };
     var now: u64 = 0;
     app.tick(now);
-    const inset: f32 = 9;
+    // Themed medium input metrics plus the 1 px border: padding_x 12, gap 8.
+    const inset_x: f32 = 12 + 1;
+    const inset_y: f32 = 8 + 1;
 
-    pushPointer(app, .down, inset + 6 * 8, inset + 4, 2, false);
-    pushPointer(app, .up, inset + 6 * 8, inset + 4, 2, false);
+    pushPointer(app, .down, inset_x + 6 * 8, inset_y + 4, 2, false);
+    pushPointer(app, .up, inset_x + 6 * 8, inset_y + 4, 2, false);
     now += 1;
     app.tick(now);
     try expectSelection(query, 6, 4);
     const line_height = query.imeCursorRect().?.height;
 
-    pushPointer(app, .down, inset + 2 * 8, inset + 4, 3, false);
-    pushPointer(app, .up, inset + 2 * 8, inset + 4, 3, false);
+    pushPointer(app, .down, inset_x + 2 * 8, inset_y + 4, 3, false);
+    pushPointer(app, .up, inset_x + 2 * 8, inset_y + 4, 3, false);
     now += 1;
     app.tick(now);
     try expectSelection(query, 0, 11);
@@ -1100,15 +1107,15 @@ test "a TextArea selects words and lines and keeps its Shift anchor after Copy" 
     app.tick(now);
 
     const gamma_width = try app.window.resources.text_system.measureText(.app, "gamma", .regular);
-    pushPointer(app, .down, inset + gamma_width, inset + line_height + 4, 1, true);
-    pushPointer(app, .up, inset + gamma_width, inset + line_height + 4, 1, true);
+    pushPointer(app, .down, inset_x + gamma_width, inset_y + line_height + 4, 1, true);
+    pushPointer(app, .up, inset_x + gamma_width, inset_y + line_height + 4, 1, true);
     now += 1;
     app.tick(now);
     try expectSelection(query, 0, 16);
 
-    pushPointer(app, .down, inset + 2 * 8, inset + 4, 3, false);
-    pushPointer(app, .drag, inset + 2 * 8, inset + line_height + 4, 0, false);
-    pushPointer(app, .up, inset + 2 * 8, inset + line_height + 4, 3, false);
+    pushPointer(app, .down, inset_x + 2 * 8, inset_y + 4, 3, false);
+    pushPointer(app, .drag, inset_x + 2 * 8, inset_y + line_height + 4, 0, false);
+    pushPointer(app, .up, inset_x + 2 * 8, inset_y + line_height + 4, 3, false);
     now += 1;
     app.tick(now);
     try expectSelection(query, 0, 23);
@@ -4140,8 +4147,9 @@ test "accessible_form validates, announces, and submits on the core" {
     try testing.expect(formNode(app, .radio, "Phone").?.state.checked);
     formClick(app, &now, .combobox, "Experience level");
     try testing.expect(formNode(app, .combobox, "Experience level").?.state.expanded);
-    const combobox = formNode(app, .combobox, "Experience level").?.bounds;
-    clickAt(app, &now, combobox.x + 20, combobox.y + 60);
+    // Click the first option by its rendered bounds; a fixed offset from the trigger
+    // misses once the menu sits near the bottom of the scrolled viewport.
+    formClick(app, &now, .option, "Beginner");
     try testing.expectEqual(@as(?usize, 0), app.state.experience_level);
     formClick(app, &now, .checkbox, "Accept terms and conditions, required");
     formClick(app, &now, .button, "Submit registration form");
@@ -6173,6 +6181,187 @@ test "Tab from a Select's menu closes it and moves on, and a click opens it on t
     try testing.expect(!comboboxState(app).expanded);
     try testing.expectEqual(@as(?usize, null), app.state.selected);
     try testing.expectEqual(@as(u32, 0), app.state.below_clicks);
+}
+
+const LongSelectState = struct {
+    selected: ?usize = null,
+
+    const options = [_][]const u8{
+        "Apple",     "Apricot", "Banana",      "Blackberry", "Blueberry",
+        "Cherry",    "Coconut", "Cranberry",   "Date",       "Dragon fruit",
+        "Fig",       "Grape",   "Grapefruit",  "Guava",      "Kiwi",
+        "Lemon",     "Lime",    "Lychee",      "Mango",      "Melon",
+        "Nectarine", "Orange",  "Papaya",      "Peach",      "Pear",
+        "Pineapple", "Plum",    "Pomegranate", "Raspberry",  "Strawberry",
+    };
+
+    pub fn choose(self: *LongSelectState, index: u32) void {
+        self.selected = index;
+    }
+};
+
+const LongSelectApp = gooey.App(LongSelectState, longSelectRender, .{
+    .title = "Long select",
+    .width = 400,
+    .height = 600,
+    .limits = gooey.ResourceLimits.small,
+});
+
+fn longSelectRender(cx: *Cx) void {
+    const state = cx.state(LongSelectState);
+    cx.render(ui.box(.{ .style = .{ .padding = .all(10) } }, .{components.Select{
+        .key = "fruit",
+        .options = components.choices(&LongSelectState.options, LongSelectState.choose),
+        .selected = state.selected,
+        .accessible_name = "Fruit",
+    }}));
+}
+
+fn longSelectNode(app: *LongSelectApp, role: gooey.ui.Role) ?*const internals.records.A11yNode {
+    const frame = app.window.rendered();
+    for (frame.a11y[0..frame.a11y_count]) |*node| {
+        if (node.role == role) return node;
+    }
+    return null;
+}
+
+/// Whether the focused option lies wholly inside the menu's visible height.
+fn expectFocusedInMenu(app: *LongSelectApp, name: []const u8) !void {
+    try expectFocused(&app.window, .option, name);
+    const menu = longSelectNode(app, .listbox).?.bounds;
+    const row = focusedNode(&app.window).?.bounds;
+    try testing.expect(row.y >= menu.y);
+    try testing.expect(row.y + row.height <= menu.y + menu.height);
+}
+
+fn typeKey(app: anytype, now: *u64, key: gooey.input.KeyCode, characters: []const u8) void {
+    var event = chord(key, .{});
+    event.characters = characters;
+    event.characters_ignoring_modifiers = characters;
+    app.window.queue.push(.{ .input = .{ .key_down = event } });
+    now.* += std.time.ns_per_ms;
+    app.tick(now.*);
+    now.* += std.time.ns_per_ms;
+    app.tick(now.*);
+}
+
+test "a long Select scrolls inside a bounded menu and keeps the chosen row in view" {
+    // Thirty rows exceed the eight-row menu height. Opening from the keyboard must scroll
+    // to the selected row near the end, and each move must keep the focused row visible.
+    const app = try testing.allocator.create(LongSelectApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    app.state.selected = 28;
+    var now: u64 = 0;
+    app.tick(now);
+    pressKey(app, &now, .tab, .{});
+    pressKey(app, &now, .down, .{});
+    try testing.expect(longSelectNode(app, .combobox).?.state.expanded);
+    const menu = longSelectNode(app, .listbox).?.bounds;
+    try testing.expect(menu.height < 600 - 60);
+    const frame = app.window.rendered();
+    var rows: u32 = 0;
+    for (frame.a11y[0..frame.a11y_count]) |*node| {
+        if (node.role == .option) rows += 1;
+    }
+    try testing.expectEqual(@as(u32, LongSelectState.options.len), rows);
+    try expectFocusedInMenu(app, "Raspberry");
+    try testing.expect(focusedNode(&app.window).?.state.selected);
+    pressKey(app, &now, .home, .{});
+    try expectFocusedInMenu(app, "Apple");
+    pressKey(app, &now, .end, .{});
+    try expectFocusedInMenu(app, "Strawberry");
+    for (0..12) |_| pressKey(app, &now, .up, .{});
+    try expectFocusedInMenu(app, "Lychee");
+    pressKey(app, &now, .home, .{});
+    try expectFocusedInMenu(app, "Apple");
+    for (0..9) |_| pressKey(app, &now, .down, .{});
+    try expectFocusedInMenu(app, "Dragon fruit");
+}
+
+test "a long Select opened with the pointer shows its selected row" {
+    // A click focuses no option, so only the build-time scroll target can bring row 29
+    // of 30 into the eight-row menu on the frame it opens.
+    const app = try testing.allocator.create(LongSelectApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    app.state.selected = 28;
+    var now: u64 = 0;
+    app.tick(now);
+    clickAt(app, &now, 20, 20);
+    try testing.expect(longSelectNode(app, .combobox).?.state.expanded);
+    const menu = longSelectNode(app, .listbox).?.bounds;
+    const frame = app.window.rendered();
+    var chosen: ?internals.records.Rect = null;
+    for (frame.a11y[0..frame.a11y_count]) |*node| {
+        if (node.role == .option and node.state.selected) chosen = node.bounds;
+    }
+    const row = chosen.?;
+    try testing.expect(row.y >= menu.y);
+    try testing.expect(row.y + row.height <= menu.y + menu.height);
+}
+
+test "typing in an open Select jumps to the next option with the typed prefix" {
+    // Keys a few milliseconds apart extend one prefix; a pause past the reset starts over.
+    // A repeated letter cycles, Space is part of a pending prefix, and matching ignores case.
+    const app = try testing.allocator.create(LongSelectApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+    pressKey(app, &now, .tab, .{});
+    pressKey(app, &now, .down, .{});
+    try expectFocusedInMenu(app, "Apple");
+    typeKey(app, &now, .s, "s");
+    try expectFocusedInMenu(app, "Strawberry");
+    typeKey(app, &now, .b, "b");
+    // "sb" matches nothing, so focus stays where it was.
+    try expectFocusedInMenu(app, "Strawberry");
+
+    now += 2 * std.time.ns_per_s;
+    app.tick(now);
+    typeKey(app, &now, .b, "B");
+    try expectFocusedInMenu(app, "Banana");
+    typeKey(app, &now, .l, "l");
+    try expectFocusedInMenu(app, "Blackberry");
+    typeKey(app, &now, .u, "u");
+    try expectFocusedInMenu(app, "Blueberry");
+
+    now += 2 * std.time.ns_per_s;
+    app.tick(now);
+    typeKey(app, &now, .p, "p");
+    try expectFocusedInMenu(app, "Papaya");
+    typeKey(app, &now, .p, "p");
+    try expectFocusedInMenu(app, "Peach");
+    typeKey(app, &now, .p, "p");
+    try expectFocusedInMenu(app, "Pear");
+
+    now += 2 * std.time.ns_per_s;
+    app.tick(now);
+    for ("dragon") |byte| typeKey(app, &now, .d, &.{byte});
+    typeKey(app, &now, .space, " ");
+    try testing.expect(longSelectNode(app, .combobox).?.state.expanded);
+    typeKey(app, &now, .f, "f");
+    try expectFocusedInMenu(app, "Dragon fruit");
+    try testing.expectEqual(@as(?usize, null), app.state.selected);
+
+    now += 2 * std.time.ns_per_s;
+    app.tick(now);
+    pressKey(app, &now, .@"return", .{});
+    try testing.expectEqual(@as(?usize, 9), app.state.selected);
+    try testing.expect(!longSelectNode(app, .combobox).?.state.expanded);
+
+    // On the closed combobox a letter opens the menu on the next match after the choice.
+    typeKey(app, &now, .f, "f");
+    try testing.expect(longSelectNode(app, .combobox).?.state.expanded);
+    try expectFocusedInMenu(app, "Fig");
+    pressKey(app, &now, .escape, .{});
+    typeKey(app, &now, .q, "q");
+    try testing.expect(!longSelectNode(app, .combobox).?.state.expanded);
+    try testing.expectEqual(@as(?usize, 9), app.state.selected);
 }
 
 test "keys drained together after a Select choice leave its menu closed" {

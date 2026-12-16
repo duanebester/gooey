@@ -397,6 +397,7 @@ pub const A11yBuilt = struct {
     checked: bool,
     selected: bool,
     disabled: bool,
+    read_only: bool,
     expanded: bool,
     has_popup: bool,
     heading_level: a11y_types.HeadingLevel,

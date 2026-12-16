@@ -248,6 +248,8 @@ pub const A11y = struct {
     checked: bool = false,
     selected: bool = false,
     disabled: bool = false,
+    /// Focusable and selectable, but the user cannot change the value.
+    read_only: bool = false,
     heading_level: HeadingLevel = .none,
     live: Live = .off,
     href: ?[]const u8 = null,

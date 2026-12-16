@@ -184,8 +184,8 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#1a1a1aff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#1a1a1aff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -197,7 +197,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -206,7 +206,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk"
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk"
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -226,8 +226,8 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#1a1a1aff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#1a1a1aff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -239,7 +239,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -248,7 +248,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk"
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk"
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -268,8 +268,8 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#1a1a1aff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#1a1a1aff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -281,7 +281,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -290,7 +290,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk"
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk"
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -310,8 +310,8 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#1a1a1aff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#1a1a1aff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -323,7 +323,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -332,7 +332,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk"
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk"
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -352,8 +352,8 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#1a1a1aff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#1a1a1aff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -365,7 +365,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -374,7 +374,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk"
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk"
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -394,8 +394,8 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#1a1a1aff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#1a1a1aff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -407,7 +407,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -416,7 +416,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk"
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk"
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -435,13 +435,13 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#1a1a1aff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#1a1a1aff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   quad (24.00 233.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 250.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=4 (64.00 251.00 33.00 11.50) color=#1a1a1aff hash=69080a2f clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 251.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=4 (62.00 251.00 33.00 11.50) color=#1a1a1aff hash=fec9e5a7 clip=(24.00 173.60 432.00 314.40)
   quad (385.40 243.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 252.00 40.00 10.00) color=#ffffffff hash=04ae2e4a clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=e57cabf0
@@ -453,9 +453,9 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
-  hit (34.00 250.60 18.00 18.00) click focus
+  hit (34.00 243.60 16.00 32.00) click focus
   hit (385.40 243.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -464,9 +464,9 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk"
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk"
   button (385.40 183.60 60.60 32.00) name="Delete"
-  checkbox (34.00 250.60 18.00 18.00) name="café"
+  checkbox (34.00 243.60 16.00 32.00) name="café"
   button (385.40 243.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -485,14 +485,14 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  svg (36.50 193.00 12.60 12.60) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#999999ff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #1e66f5ff radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  svg (36.00 194.00 11.20 11.20) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#999999ff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   quad (24.00 233.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 250.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=4 (64.00 251.00 33.00 11.50) color=#1a1a1aff hash=69080a2f clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 251.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=4 (62.00 251.00 33.00 11.50) color=#1a1a1aff hash=fec9e5a7 clip=(24.00 173.60 432.00 314.40)
   quad (385.40 243.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 252.00 40.00 10.00) color=#ffffffff hash=04ae2e4a clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -504,9 +504,9 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
-  hit (34.00 250.60 18.00 18.00) click focus
+  hit (34.00 243.60 16.00 32.00) click focus
   hit (385.40 243.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -515,9 +515,9 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk" focused checked
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk" focused checked
   button (385.40 183.60 60.60 32.00) name="Delete"
-  checkbox (34.00 250.60 18.00 18.00) name="café"
+  checkbox (34.00 243.60 16.00 32.00) name="café"
   button (385.40 243.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -536,8 +536,8 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=4 (64.00 191.00 33.00 11.50) color=#1a1a1aff hash=662b19cf clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=4 (62.00 191.00 33.00 11.50) color=#1a1a1aff hash=9236dac7 clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 40.00 10.00) color=#ffffffff hash=0ffdfccc clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -549,7 +549,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -558,7 +558,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active" focused
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="café"
+  checkbox (34.00 183.60 16.00 32.00) name="café"
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -577,9 +577,9 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#1c5ee1ff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#ffffffff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  svg (36.50 193.00 12.60 12.60) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#999999ff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #1e66f5ff radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  svg (36.00 194.00 11.20 11.20) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#999999ff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -591,7 +591,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -600,7 +600,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done" focused
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk" checked
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk" checked
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -619,14 +619,14 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  svg (36.50 193.00 12.60 12.60) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#999999ff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #1e66f5ff radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  svg (36.00 194.00 11.20 11.20) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#999999ff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   quad (24.00 233.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 250.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=4 (64.00 251.00 33.00 11.50) color=#1a1a1aff hash=69080a2f clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 251.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=4 (62.00 251.00 33.00 11.50) color=#1a1a1aff hash=fec9e5a7 clip=(24.00 173.60 432.00 314.40)
   quad (385.40 243.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 252.00 40.00 10.00) color=#ffffffff hash=04ae2e4a clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -638,9 +638,9 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
-  hit (34.00 250.60 18.00 18.00) click focus
+  hit (34.00 243.60 16.00 32.00) click focus
   hit (385.40 243.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -649,9 +649,9 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All" focused
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk" checked
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk" checked
   button (385.40 183.60 60.60 32.00) name="Delete"
-  checkbox (34.00 250.60 18.00 18.00) name="café"
+  checkbox (34.00 243.60 16.00 32.00) name="café"
   button (385.40 243.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -670,14 +670,14 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  svg (36.50 193.00 12.60 12.60) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#999999ff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #1e66f5ff radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  svg (36.00 194.00 11.20 11.20) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#999999ff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   quad (24.00 233.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 250.60 18.00 18.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=4 (64.00 251.00 33.00 11.50) color=#1a1a1aff hash=69080a2f clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 251.60 16.00 16.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=4 (62.00 251.00 33.00 11.50) color=#1a1a1aff hash=fec9e5a7 clip=(24.00 173.60 432.00 314.40)
   quad (385.40 243.60 60.60 32.00) fill=#c03838ff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 252.00 40.00 10.00) color=#ffffffff hash=04ae2e4a clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=24310c8f
@@ -689,9 +689,9 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
-  hit (34.00 250.60 18.00 18.00) click focus
+  hit (34.00 243.60 16.00 32.00) click focus
   hit (385.40 243.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -700,9 +700,9 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All" focused
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk" checked
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk" checked
   button (385.40 183.60 60.60 32.00) name="Delete"
-  checkbox (34.00 250.60 18.00 18.00) name="café"
+  checkbox (34.00 243.60 16.00 32.00) name="café"
   button (385.40 243.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 
@@ -721,9 +721,9 @@ packed 960x1120@2.00 clear=#eff1f5ff
   quad (136.70 125.60 50.10 32.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00
   glyphs n=4 (146.50 134.00 29.00 10.00) color=#4c4f69ff hash=12ec5183
   quad (24.00 173.60 432.00 52.00) fill=#ffffffff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
-  quad (34.00 190.60 18.00 18.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
-  svg (36.50 193.00 12.60 12.60) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
-  glyphs n=8 (64.00 191.00 55.00 11.50) color=#999999ff hash=be7af8b7 clip=(24.00 173.60 432.00 314.40)
+  quad (34.00 191.60 16.00 16.00) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #1e66f5ff radius=4.00,4.00,4.00,4.00 clip=(24.00 173.60 432.00 314.40)
+  svg (36.00 194.00 11.20 11.20) fill=#ffffffff stroke=#00000000 clip=(24.00 173.60 432.00 314.40)
+  glyphs n=8 (62.00 191.00 55.00 11.50) color=#999999ff hash=54a1ee6a clip=(24.00 173.60 432.00 314.40)
   quad (385.40 183.60 60.60 32.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (395.00 192.00 39.50 10.00) color=#ffffffff hash=856ee6de clip=(24.00 173.60 432.00 314.40)
   glyphs n=6 (24.00 512.50 34.50 10.00) color=#666673ff hash=bd138d92
@@ -735,7 +735,7 @@ hits
   hit (24.00 125.60 36.10 32.00) click focus
   hit (68.10 125.60 60.60 32.00) click focus
   hit (136.70 125.60 50.10 32.00) click focus
-  hit (34.00 190.60 18.00 18.00) click focus
+  hit (34.00 183.60 16.00 32.00) click focus
   hit (385.40 183.60 60.60 32.00) click focus
   hit (83.70 504.00 120.80 32.00) click focus
 a11y
@@ -744,7 +744,7 @@ a11y
   button (24.00 125.60 36.10 32.00) name="All"
   button (68.10 125.60 60.60 32.00) name="Active"
   button (136.70 125.60 50.10 32.00) name="Done"
-  checkbox (34.00 190.60 18.00 18.00) name="buy milk" checked
+  checkbox (34.00 183.60 16.00 32.00) name="buy milk" checked
   button (385.40 183.60 60.60 32.00) name="Delete"
   button (83.70 504.00 120.80 32.00) name="Clear completed"
 

@@ -192,6 +192,40 @@ pub const Cx = opaque {
         };
     }
 
+    /// Sets a scroll box's target during the build, as `Effects.scrollTo` does from a
+    /// handler. Call it before the box with id `container` is built this frame; the box
+    /// may not exist yet, so its first frame can already open at the target. It claims
+    /// the box's one retained scroll slot, which the box's own build reuses.
+    pub fn scrollTo(self: *Cx, container: ElementId, target: element.ScrollTarget) void {
+        assert(container.isKeyed());
+        const window = windowOf(self);
+        window.assertPhase(.build);
+        if (target == .offset) {
+            assert(std.math.isFinite(target.offset.x));
+            assert(std.math.isFinite(target.offset.y));
+        }
+        const ScrollState = window_mod.ScrollState;
+        const handle = window.retained.retain(
+            ScrollState,
+            container,
+            .frame,
+            ScrollState.init,
+            window.frame_number,
+        );
+        const scroll_state = window.retained.get(ScrollState, handle);
+        scroll_state.target = switch (target) {
+            .start => .start,
+            .end => .end,
+            .offset => |offset| .{ .offset = offset },
+            .child => |child| .{ .child = .{
+                .id = container.child(child.key),
+                .index = if (child.key == .index) child.key.index else null,
+                .alignment = child.alignment,
+            } },
+        };
+        assert(scroll_state.target != null);
+    }
+
     pub fn focused(self: *const Cx, target: ElementId) bool {
         return windowOf(self).isFocused(target);
     }
@@ -925,6 +959,7 @@ fn copyA11y(
         .checked = a11y.checked,
         .selected = a11y.selected,
         .disabled = a11y.disabled,
+        .read_only = a11y.read_only,
         .expanded = a11y.expanded,
         .has_popup = a11y.has_popup,
         .heading_level = a11y.heading_level,
