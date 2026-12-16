@@ -579,8 +579,11 @@ fn appendRing(frame: *records.Frame, bounds: Rect, corners: records.Corners, col
 
 fn blockEarlierHits(frame: *records.Frame) void {
     assert(frame.modal_hit_start <= frame.hit_count);
+    assert(frame.modal_a11y_start <= frame.a11y_count);
     frame.modal_hit_start = frame.hit_count;
+    frame.modal_a11y_start = frame.a11y_count;
     assert(frame.hit_count <= frame.hits.len);
+    assert(frame.a11y_count <= frame.a11y.len);
 }
 
 fn subtreeEnd(nodes: []const Node, index: u32) u32 {
