@@ -341,6 +341,12 @@ fn pinExact() void {
             "safeArea",       "id",           "beginBox",        "endBox",
             "fmt",            "frame_number", "pressed",
         });
+    }
+}
+
+/// Leaf namespaces: text, accessibility, input, animation, actions and keymaps.
+fn pinExactLeaves() void {
+    comptime {
         expectDecls(gooey.text, "gooey.text", &.{
             "Metrics",        "FontWeight",     "FontFamily",              "FontVariant",
             "TextDecoration", "codepointCount", "run_codepoint_count_max",
@@ -404,5 +410,6 @@ test "public API surface compiles" {
         pinNamespaces();
         pinCx();
         pinExact();
+        pinExactLeaves();
     }
 }

@@ -67,15 +67,7 @@ pub const Select = struct {
         const menu_key = state.options.update(&self.options, frame, id);
         state.labels = selection.option_labels(&self.options);
         state.expireSearch(cx, open);
-        // The menu's first build opens centered on the selection, however it was opened.
-        const opening = open and !state.shown;
-        state.shown = open;
-        if (opening) {
-            if (self.selected) |index| cx.scrollTo(state.options.parent, .{ .child = .{
-                .key = .{ .index = index },
-                .alignment = .center,
-            } });
-        }
+        state.revealOnOpen(cx, open, self.selected);
         const metrics = theme.controlMetrics(self.size);
         const trigger_height = if (self.padding) |padding|
             @as(f32, @floatFromInt(metrics.font_size)) + padding * 2 + 4
@@ -175,6 +167,20 @@ const SelectState = struct {
 
     fn init(self: *SelectState) void {
         self.* = .{ .root = .root, .open = false };
+    }
+
+    /// The menu's first build opens centered on the selection, however it was opened.
+    fn revealOnOpen(self: *SelectState, cx: *Cx, open: bool, selected: ?usize) void {
+        if (selected) |index| assert(index < self.labels.len);
+        const opening = open and !self.shown;
+        self.shown = open;
+        if (!opening) return;
+        assert(self.options.parent.isKeyed());
+        const index = selected orelse return;
+        cx.scrollTo(self.options.parent, .{ .child = .{
+            .key = .{ .index = index },
+            .alignment = .center,
+        } });
     }
 
     /// Handlers have no clock, so the first build after a key stamps the prefix and
