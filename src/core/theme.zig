@@ -31,6 +31,160 @@ pub const Theme = struct {
     radius_md: f32 = 8,
     radius_lg: f32 = 16,
     font_size_base: u16 = 16,
+    /// Optional static overrides. Omitted states continue to resolve from this theme.
+    control_palette: ?*const ControlPalette = null,
+    control_focus_fallback: ?*const ControlFocusFallback = null,
+
+    const ControlFocusFallback = struct {
+        original_border: Color,
+        ring: Color,
+    };
+
+    pub const ControlSize = enum { small, medium, large };
+    pub const ControlRole = enum { primary, secondary, danger, outline, ghost, input };
+    pub const ControlState = enum { rest, hovered, pressed, disabled };
+
+    pub const ControlMetrics = struct {
+        min_height: f32,
+        font_size: u16,
+        padding_x: f32,
+        gap: f32,
+        radius: f32,
+    };
+
+    pub const ControlColors = struct {
+        background: Color,
+        foreground: Color,
+        border: ?Color = null,
+    };
+
+    pub const ControlPalette = struct {
+        primary: States = .{},
+        secondary: States = .{},
+        danger: States = .{},
+        outline: States = .{},
+        ghost: States = .{},
+        input: States = .{},
+        focus: ?Color = null,
+
+        pub const States = struct {
+            rest: ?ControlColors = null,
+            hovered: ?ControlColors = null,
+            pressed: ?ControlColors = null,
+            disabled: ?ControlColors = null,
+        };
+    };
+
+    /// Logical pixel metrics shared by buttons, fields and select triggers.
+    pub fn controlMetrics(self: *const Theme, size: ControlSize) ControlMetrics {
+        const base = self.font_size_base;
+        assert(base > 2);
+        assert(base <= std.math.maxInt(u16) - 2);
+        assert(self.radius_md >= 0);
+        const scale = @as(f32, @floatFromInt(base)) / 16;
+        const row: struct { height: f32, font: u16, padding: f32, gap: f32 } = switch (size) {
+            .small => .{ .height = 32, .font = base - 2, .padding = 10, .gap = 6 },
+            .medium => .{ .height = 36, .font = base, .padding = 12, .gap = 8 },
+            .large => .{ .height = 40, .font = base + 2, .padding = 16, .gap = 10 },
+        };
+        return .{
+            .min_height = row.height * scale,
+            .font_size = row.font,
+            .padding_x = row.padding * scale,
+            .gap = row.gap * scale,
+            .radius = self.radius_md,
+        };
+    }
+
+    /// The input role also styles select triggers. Use foreground for readable placeholders.
+    /// The caller supplies the effective state: disabled wins over pressed, then hovered.
+    pub fn controlColors(self: *const Theme, role: ControlRole, state: ControlState) ControlColors {
+        if (self.control_palette) |palette| {
+            const states = switch (role) {
+                inline else => |tag| &@field(palette, @tagName(tag)),
+            };
+            const override = switch (state) {
+                inline else => |tag| @field(states, @tagName(tag)),
+            };
+            if (override) |colors| return colors;
+        }
+
+        var colors: ControlColors = switch (role) {
+            .primary => .{ .background = self.primary, .foreground = self.on_primary },
+            .secondary => .{ .background = self.secondary, .foreground = self.text },
+            .danger => .{ .background = self.danger, .foreground = self.on_danger },
+            .outline, .ghost => .{
+                .background = .transparent,
+                .foreground = self.text,
+                .border = if (role == .outline) self.border else null,
+            },
+            .input => .{
+                .background = self.surface,
+                .foreground = self.text,
+                .border = self.border,
+            },
+        };
+        switch (state) {
+            .rest => {},
+            .hovered, .pressed => {
+                const pressed = state == .pressed;
+                switch (role) {
+                    .outline, .ghost, .input => colors.background = if (pressed)
+                        self.secondary
+                    else
+                        mix(self.surface, self.secondary, 0.5),
+                    .primary, .secondary, .danger => {
+                        shadeControl(&colors, if (pressed) 0.16 else 0.08);
+                    },
+                }
+            },
+            .disabled => {
+                colors.background.a *= if (role == .input) 0.6 else 0.5;
+                colors.foreground.a *= if (role == .input) 0.6 else 0.7;
+            },
+        }
+        return colors;
+    }
+
+    /// An outer keyboard focus ring can coexist with any enabled pointer state.
+    pub fn controlFocusColor(self: *const Theme) Color {
+        if (self.control_palette) |palette| {
+            if (palette.focus) |focus| return focus;
+        }
+        if (self.control_focus_fallback) |fallback| {
+            if (std.meta.eql(self.border_focus, fallback.original_border)) return fallback.ring;
+        }
+        return self.border_focus;
+    }
+
+    fn shadeControl(colors: *ControlColors, weight: f32) void {
+        const background = colors.background;
+        const toward: Color = if (luma(background) < luma(colors.foreground)) .black else .white;
+        if (background.r != toward.r or background.g != toward.g or background.b != toward.b) {
+            // Moving away from the label preserves contrast without fading the fill.
+            colors.background = mix(background, toward, weight);
+            return;
+        }
+        // An endpoint can only move inward. Check contrast before keeping a custom label.
+        const opposite: Color = if (toward.r == 0) .white else .black;
+        colors.background = mix(background, opposite, weight);
+        if (background.a == 1 and colors.foreground.a == 1) {
+            if (contrastRatio(colors.foreground, colors.background) < contrast_text_min) {
+                colors.foreground = opposite;
+            }
+        }
+    }
+
+    fn mix(source: Color, target: Color, weight: f32) Color {
+        assert(weight > 0);
+        assert(weight < 1);
+        return Color.rgba(
+            source.r + (target.r - source.r) * weight,
+            source.g + (target.g - source.g) * weight,
+            source.b + (target.b - source.b) * weight,
+            source.a,
+        );
+    }
 
     pub const light = Theme{
         .bg = Color.rgb(0.937, 0.945, 0.961),
@@ -90,7 +244,15 @@ pub const Theme = struct {
 
     pub const catppuccin_macchiato = catppuccin(&macchiato_palette);
 
-    pub const catppuccin_latte = catppuccin(&latte_palette);
+    pub const catppuccin_latte = blk: {
+        var theme = catppuccin(&latte_palette);
+        // Lavender stays available for unrelated UI; blue reads against the control canvas.
+        theme.control_focus_fallback = &.{
+            .original_border = theme.border_focus,
+            .ring = Color.hex(latte_palette.blue),
+        };
+        break :blk theme;
+    };
 
     comptime {
         assert(catppuccin_macchiato.isDark());
@@ -312,4 +474,139 @@ test "Theme light and dark are different" {
     try testing.expect(light.bg.g != dark.bg.g);
     try testing.expect(light.bg.b != dark.bg.b);
     try testing.expect(light.text.r != dark.text.r);
+}
+
+test "Theme control sizes share row heights and honor font scale and radius" {
+    const base = Theme.light;
+    try testing.expectEqual(Theme.ControlMetrics{
+        .min_height = 32,
+        .font_size = 14,
+        .padding_x = 10,
+        .gap = 6,
+        .radius = 8,
+    }, base.controlMetrics(.small));
+    try testing.expectEqual(@as(f32, 36), base.controlMetrics(.medium).min_height);
+    try testing.expectEqual(@as(f32, 40), base.controlMetrics(.large).min_height);
+
+    var scaled = base;
+    scaled.font_size_base = 20;
+    scaled.radius_md = 11;
+    try testing.expectEqual(Theme.ControlMetrics{
+        .min_height = 50,
+        .font_size = 22,
+        .padding_x = 20,
+        .gap = 12.5,
+        .radius = 11,
+    }, scaled.controlMetrics(.large));
+}
+
+test "Theme enabled controls meet AA text contrast in every built-in theme" {
+    for (Theme.built_in) |theme| {
+        for (std.enums.values(Theme.ControlRole)) |role| {
+            for ([_]Theme.ControlState{ .rest, .hovered, .pressed }) |state| {
+                const colors = theme.controlColors(role, state);
+                // The resting outline and ghost must stay legible on either default canvas.
+                const transparent = (role == .outline or role == .ghost) and state == .rest;
+                try testing.expectEqual(@as(f32, if (transparent) 0 else 1), colors.background.a);
+                try testing.expectEqual(@as(f32, 1), colors.foreground.a);
+                for ([_]Color{ theme.bg, theme.surface }) |canvas| {
+                    const background = if (transparent) canvas else colors.background;
+                    const ratio = Theme.contrastRatio(colors.foreground, background);
+                    if (ratio < Theme.contrast_text_min) {
+                        std.debug.print("{t} {t} has text contrast {d:.2}\n", .{
+                            role, state, ratio,
+                        });
+                        return error.TestUnexpectedResult;
+                    }
+                }
+            }
+            const rest = theme.controlColors(role, .rest);
+            const hovered = theme.controlColors(role, .hovered);
+            const pressed = theme.controlColors(role, .pressed);
+            const disabled = theme.controlColors(role, .disabled);
+            for ([_]Color{ theme.bg, theme.surface }) |canvas| {
+                const rest_fill = if (rest.background.a == 0) canvas else rest.background;
+                try testing.expect(!std.meta.eql(rest_fill, hovered.background));
+            }
+            try testing.expect(!std.meta.eql(hovered.background, pressed.background));
+            try testing.expect(disabled.foreground.a < rest.foreground.a);
+        }
+        const focus = theme.controlFocusColor();
+        try testing.expect(Theme.contrastRatio(focus, theme.bg) >= 3);
+        try testing.expect(Theme.contrastRatio(focus, theme.surface) >= 3);
+    }
+}
+
+test "Theme control overrides leave unconfigured states and base colors alone" {
+    const hovered: Theme.ControlColors = .{
+        .background = Color.hex(0x781557),
+        .foreground = Color.white,
+        .border = Color.hex(0x48123c),
+    };
+    var theme = Theme.dark;
+    theme.primary = Color.hex(0x6dd7af);
+    theme.border_focus = Color.hex(0xeed077);
+    try testing.expectEqual(theme.border_focus, theme.controlFocusColor());
+    try testing.expectEqual(theme.primary, theme.controlColors(.primary, .rest).background);
+    try testing.expectEqual(theme.border, theme.controlColors(.outline, .rest).border.?);
+    try testing.expectEqual(null, theme.controlColors(.ghost, .rest).border);
+
+    const palette: Theme.ControlPalette = .{
+        .primary = .{ .hovered = hovered },
+        .focus = Color.hex(0xcdcaee),
+    };
+    const pressed = theme.controlColors(.primary, .pressed);
+    const input = theme.controlColors(.input, .hovered);
+    theme.control_palette = &palette;
+    try testing.expectEqual(hovered, theme.controlColors(.primary, .hovered));
+    try testing.expectEqual(pressed, theme.controlColors(.primary, .pressed));
+    try testing.expectEqual(input, theme.controlColors(.input, .hovered));
+    try testing.expectEqual(palette.focus.?, theme.controlFocusColor());
+    try testing.expectEqual(Color.hex(0xeed077), theme.border_focus);
+}
+
+test "Theme Latte keeps a safe focus ring under partial overrides and honors border_focus" {
+    // A partial app palette must not drop the preset's contrast-safe ring.
+    var theme = Theme.catppuccin_latte;
+    const palette: Theme.ControlPalette = .{ .primary = .{ .hovered = .{
+        .background = Color.black,
+        .foreground = Color.white,
+    } } };
+    theme.control_palette = &palette;
+    const focus = theme.controlFocusColor();
+    try testing.expectEqual(Color.hex(0x1e66f5), focus);
+    try testing.expect(Theme.contrastRatio(focus, theme.bg) >= 3);
+    try testing.expect(Theme.contrastRatio(focus, theme.surface) >= 3);
+
+    // An explicit border_focus customization replaces the preset ring.
+    theme.border_focus = Color.hex(0x40a02b);
+    try testing.expectEqual(Color.hex(0x40a02b), theme.controlFocusColor());
+}
+
+test "Theme black and white fills still give hover and press feedback with readable labels" {
+    // Mixing an endpoint toward itself is a no-op, so each pair must still change and stay AA.
+    const pairs = [_][2]Color{
+        .{ Color.black, Color.white },
+        .{ Color.white, Color.black },
+        .{ Color.black, Color.hex(0x202020) },
+        .{ Color.white, Color.hex(0xe0e0e0) },
+    };
+    for (pairs) |pair| {
+        var theme = Theme.light;
+        theme.primary = pair[0];
+        theme.on_primary = pair[1];
+        const rest = theme.controlColors(.primary, .rest);
+        const hovered = theme.controlColors(.primary, .hovered);
+        const pressed = theme.controlColors(.primary, .pressed);
+        const disabled = theme.controlColors(.primary, .disabled);
+        try testing.expect(!std.meta.eql(rest.background, hovered.background));
+        try testing.expect(!std.meta.eql(hovered.background, pressed.background));
+        // Rest is the app's own pair; only resolved states must restore AA.
+        for ([_]Theme.ControlColors{ hovered, pressed }) |colors| {
+            const ratio = Theme.contrastRatio(colors.foreground, colors.background);
+            try testing.expect(ratio >= Theme.contrast_text_min);
+        }
+        try testing.expect(disabled.background.a < rest.background.a);
+        try testing.expect(disabled.foreground.a < rest.foreground.a);
+    }
 }

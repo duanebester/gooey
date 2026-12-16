@@ -543,7 +543,7 @@ fn emitFocusRing(window: *Window, ring: *const FocusRing, paint_depth: u32) void
         checkClipDepth(window, paint_depth);
         frame.appendPaint(.{ .clip_push = clip });
     }
-    const color = window.theme.border_focus;
+    const color = window.theme.controlFocusColor();
     if (ring.segment_count == 0) {
         appendRing(frame, ring.bounds, ring.corners, color);
     } else {
