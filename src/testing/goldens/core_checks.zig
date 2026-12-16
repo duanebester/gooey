@@ -8835,6 +8835,29 @@ test "a finger taps, drags, and cancels a capture as the left button would, with
     try testing.expectEqual(@as(u32, 1), app.state.box_clicks);
 }
 
+test "touch_cancelled while a mouse capture is active preserves the mouse capture" {
+    const app = try testing.allocator.create(CaptureApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    app.tick(now);
+
+    scrollMouse(app, &now, .{ .mouse_down = mouse(20, 20) });
+    const captured = app.window.capture.id;
+    try testing.expect(captured != .root);
+    try testing.expectEqual(internals.touch.Mode.idle, app.window.touch.mode);
+
+    scrollMouse(app, &now, .touch_cancelled);
+    try testing.expectEqual(captured, app.window.capture.id);
+    try testing.expectEqual(internals.touch.Mode.idle, app.window.touch.mode);
+
+    scrollMouse(app, &now, dragged(23, 20));
+    scrollMouse(app, &now, .{ .mouse_up = mouse(23, 20) });
+    try app.state.expectPhases(&.{ .begin, .move, .end });
+    try testing.expectEqual(gooey.ElementId.root, app.window.capture.id);
+}
+
 test "a finger drags a drag source onto its drop target, and a cancel drops nothing" {
     const app = try testing.allocator.create(DropProbeApp);
     defer testing.allocator.destroy(app);
