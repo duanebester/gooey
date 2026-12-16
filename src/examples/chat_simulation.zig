@@ -26,7 +26,8 @@ fn replay(comptime seed: u64, comptime expected_focus: bool) !void {
         .{ .click = .{ .x = 100, .y = 645 } },
         .{ .text = "Wind tonight?" },
         .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = true } },
-        .{ .click = .{ .x = 640, .y = 645 } },
+        // The fixed 800 by 720 replay clicks the center of the rendered Clear button.
+        .{ .click = .{ .x = 676, .y = 648 } },
         .{ .expect = .{ .role = .dialog } },
         .{ .key = .@"return" },
         .{ .expect = .{ .role = .dialog } },

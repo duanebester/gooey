@@ -51,6 +51,7 @@ const apple_examples = [_]ExampleDefinition{
     .{ .name = "virtual-list", .source = "src/examples/virtual_list_example.zig" },
     .{ .name = "data-table", .source = "src/examples/data_table_example.zig" },
     .{ .name = "accessible-form", .source = "src/examples/accessible_form.zig" },
+    .{ .name = "components", .source = "src/examples/components.zig" },
     .{ .name = "lucide-demo", .source = "src/examples/lucide_demo.zig" },
     .{ .name = "code-editor", .source = "src/examples/code_editor.zig" },
     .{ .name = "dashboard", .source = "src/examples/dashboard.zig" },
@@ -566,6 +567,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "nested-overlay", .source = "src/examples/nested_overlay.zig" },
             .{ .name = "images", .source = "src/examples/images.zig" },
             .{ .name = "accessible-form", .source = "src/examples/accessible_form.zig" },
+            .{ .name = "components", .source = "src/examples/components.zig" },
             .{ .name = "virtual-list", .source = "src/examples/virtual_list_example.zig" },
             .{ .name = "data-table", .source = "src/examples/data_table_example.zig" },
             .{ .name = "dashboard", .source = "src/examples/dashboard.zig" },
@@ -899,6 +901,7 @@ fn addWindowsBuilds(
         .{ .name = "actions", .source = "src/examples/actions.zig" },
         .{ .name = "nested-overlay", .source = "src/examples/nested_overlay.zig" },
         .{ .name = "accessible-form", .source = "src/examples/accessible_form.zig" },
+        .{ .name = "components", .source = "src/examples/components.zig" },
         .{ .name = "virtual-list", .source = "src/examples/virtual_list_example.zig" },
         .{ .name = "data-table", .source = "src/examples/data_table_example.zig" },
         .{ .name = "images", .source = "src/examples/images.zig" },
@@ -1676,6 +1679,12 @@ fn addWasmBuilds(b: *std.Build, frame_trace: FrameTraceChoice) void {
         .description = "Build the counter example for web",
         .source = "src/examples/counter.zig",
         .output_dir = "web/counter",
+    });
+    addWasmExample(b, modules, wasm_target, .{
+        .step_name = "wasm-components",
+        .description = "Build the interactive components gallery for web",
+        .source = "src/examples/components.zig",
+        .output_dir = "web/components",
     });
     const example_source = b.option(
         []const u8,

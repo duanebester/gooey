@@ -1,0 +1,329 @@
+const std = @import("std");
+const gooey = @import("gooey");
+const components = @import("gooey-components");
+
+const ui = gooey.ui;
+const Cx = gooey.Cx;
+const Effects = gooey.Effects;
+const Theme = gooey.Theme;
+const assert = std.debug.assert;
+
+pub const App = gooey.App(State, render, .{
+    .title = "Components · Gooey",
+    .width = 760,
+    .height = 540,
+    .limits = limits,
+    .keymap = gooey.keymaps.text_default,
+    .fonts = .{ .mono = .{ .system = .monospace } },
+});
+
+pub const main = App.main;
+
+// One input and three fixed menus share the small profile. Even with all menus open,
+// the gallery has under 128 elements, fewer than 48 static text runs, and no image,
+// network, or disk work. Input and preedit each cap at 256 bytes, leaving room for
+// gallery text in the 4,096-glyph paint budget. Both font families load at startup.
+const limits: gooey.ResourceLimits = blk: {
+    var profile: gooey.ResourceLimits = .small;
+    profile.text.fonts.mono_variants = &.{ .regular, .semibold };
+    profile.text.input.bytes_max = 256;
+    break :blk profile;
+};
+
+const custom_theme: Theme = blk: {
+    var theme = Theme.light;
+    theme.primary = ui.Color.hex(0x06684f);
+    theme.accent = ui.Color.hex(0x007f60);
+    theme.border_focus = theme.accent;
+    theme.link = theme.accent;
+    theme.font_size_base = 18;
+    theme.radius_sm = 10;
+    theme.radius_md = 18;
+    theme.radius_lg = 24;
+    break :blk theme;
+};
+
+const Palette = enum {
+    light,
+    dark,
+    latte,
+    macchiato,
+    custom,
+
+    const labels = &.{ "Light", "Dark", "Catppuccin Latte", "Catppuccin Macchiato", "Custom Mint" };
+
+    fn theme(self: Palette) *const Theme {
+        return switch (self) {
+            .light => &Theme.light,
+            .dark => &Theme.dark,
+            .latte => &Theme.catppuccin_latte,
+            .macchiato => &Theme.catppuccin_macchiato,
+            .custom => &custom_theme,
+        };
+    }
+};
+
+const Availability = enum {
+    all,
+    enabled,
+    disabled,
+
+    const labels = &.{ "All states", "Enabled", "Disabled" };
+};
+
+const Sample = enum {
+    primary,
+    secondary,
+    outline,
+    ghost,
+    danger,
+    disabled,
+
+    const values = std.enums.values(Sample);
+
+    fn label(self: Sample) []const u8 {
+        return switch (self) {
+            .primary => "Primary",
+            .secondary => "Secondary",
+            .outline => "Outline",
+            .ghost => "Ghost",
+            .danger => "Danger",
+            .disabled => "Disabled",
+        };
+    }
+};
+
+const State = struct {
+    palette: Palette = .light,
+    size: Theme.ControlSize = .medium,
+    query: []const u8 = "",
+    availability: Availability = .all,
+    visible: std.EnumSet(Sample) = .full,
+    last_pressed: ?Sample = null,
+
+    fn select_palette(self: *State, palette: Palette, effects: *Effects) void {
+        self.palette = palette;
+        effects.setTheme(palette.theme());
+    }
+
+    fn select_size(self: *State, size: Theme.ControlSize) void {
+        self.size = size;
+    }
+
+    fn select_availability(self: *State, availability: Availability) void {
+        self.availability = availability;
+    }
+
+    fn apply_filters(self: *State, effects: *Effects) void {
+        const query = std.mem.trim(u8, self.query, " \t");
+        var visible: std.EnumSet(Sample) = .empty;
+        for (Sample.values) |sample| {
+            const available = switch (self.availability) {
+                .all => true,
+                .enabled => sample != .disabled,
+                .disabled => sample == .disabled,
+            };
+            if (!available) continue;
+            if (query.len > sample.label().len) continue;
+            if (std.ascii.findIgnoreCase(sample.label(), query) != null) visible.insert(sample);
+        }
+        self.visible = visible;
+        self.last_pressed = null;
+        const message = if (visible.count() == 0) "No matching buttons" else "Filters applied";
+        effects.announce(message, .polite);
+    }
+
+    fn press_sample(self: *State, sample: Sample, effects: *Effects) void {
+        assert(sample != .disabled);
+        if (!self.visible.contains(sample)) return;
+        self.last_pressed = sample;
+        effects.announce(sample.label(), .polite);
+    }
+};
+
+const controls_row: ui.Style = .{
+    .direction = .row,
+    .width = .fill,
+    .wrap = true,
+    .gap = 8,
+    .alignment = .center_cross,
+};
+
+fn render(cx: *Cx) void {
+    cx.render(ui.box(.{
+        .key = .{ .name = "gallery" },
+        .style = .{
+            .width = .fill,
+            .height = .fill,
+            .background = .bg,
+            .scroll = .{},
+            .alignment = .center_cross,
+            .padding = .all(24),
+        },
+    }, .{ui.box(.{ .style = .{ .width = .fill, .width_max = 680, .gap = 16 } }, .{
+        Header{},
+        Toolbar{},
+        ButtonGallery{},
+    })}));
+}
+
+const Header = struct {
+    pub fn render(_: Header, cx: *Cx) void {
+        const state = cx.state(State);
+        const family: @FieldType(ui.Text, "family") = if (state.palette == .custom) .mono else .app;
+        const title = "Component gallery";
+        cx.render(ui.box(.{ .style = .{ .width = .fill, .gap = 8 } }, .{
+            ui.text("GOOEY / PLAYGROUND", .{
+                .size = 12,
+                .weight = .semibold,
+                .color = .link,
+                .family = family,
+            }),
+            ui.box(.{ .style = controls_row }, .{
+                ui.box(.{
+                    .style = .{ .width = .fill, .width_min = 262 },
+                    .a11y = .{ .role = .heading, .label = title, .heading_level = .h1 },
+                }, .{ui.text(title, .{ .size = 29, .weight = .semibold, .family = family })}),
+                components.Select{
+                    .key = "theme",
+                    .accessible_name = "Theme",
+                    .options = components.choices(Palette.labels, State.select_palette),
+                    .selected = @backingInt(state.palette),
+                    .width = 236,
+                },
+                components.Select{
+                    .key = "size",
+                    .accessible_name = "Control size",
+                    .options = components.choices(
+                        &.{ "Small", "Medium", "Large" },
+                        State.select_size,
+                    ),
+                    .selected = @backingInt(state.size),
+                    .width = 116,
+                },
+            }),
+            ui.text("Compare controls across themes and sizes.", .{
+                .size = 14,
+                .color = .subtext,
+                .wrap = .words,
+                .family = family,
+            }),
+        }));
+    }
+};
+
+const Toolbar = struct {
+    pub fn render(_: Toolbar, cx: *Cx) void {
+        const state = cx.state(State);
+        cx.render(ui.box(panel(cx.theme(), "Filter buttons"), .{
+            ui.text("Filter buttons", .{ .weight = .semibold }),
+            ui.box(.{ .style = controls_row }, .{
+                // A minimum width makes the field wrap onto its own row on narrow
+                // windows instead of clipping its placeholder.
+                ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .width_min = 220 } }, .{
+                    components.TextInput{
+                        .key = "query",
+                        .bind = &state.query,
+                        .placeholder = "Search by label…",
+                        .accessible_name = "Button label",
+                        .width = null,
+                        .size = state.size,
+                    },
+                }),
+                components.Select{
+                    .key = "availability",
+                    .accessible_name = "Button state",
+                    .options = components.choices(Availability.labels, State.select_availability),
+                    .selected = @backingInt(state.availability),
+                    .width = 152,
+                    .size = state.size,
+                },
+                components.Button{
+                    .label = "Apply filters",
+                    .size = state.size,
+                    .on_click = cx.on(State.apply_filters, .{}),
+                },
+            }),
+        }));
+    }
+};
+
+const ButtonGallery = struct {
+    pub fn render(_: ButtonGallery, cx: *Cx) void {
+        const state = cx.state(State);
+        const has_matches = state.visible.count() > 0;
+        cx.render(ui.box(panel(cx.theme(), "Button examples"), .{
+            ui.text("Buttons", .{ .weight = .semibold }),
+            if (!has_matches)
+                ui.text("No buttons match. Change your filters and apply again.", .{
+                    .size = 14,
+                    .color = .subtext,
+                    .wrap = .words,
+                })
+            else
+                null,
+            if (has_matches) ui.box(.{ .style = controls_row }, .{ButtonSamples{}}) else null,
+            if (has_matches) ui.box(.{ .style = .{
+                .width = .fill,
+                .height = .{ .fixed = 1 },
+                .background = .border,
+            } }, .{}) else null,
+            if (has_matches) ButtonStatus{} else null,
+        }));
+    }
+};
+
+const ButtonSamples = struct {
+    pub fn render(_: ButtonSamples, cx: *Cx) void {
+        const state = cx.state(State);
+        for (Sample.values) |sample| {
+            if (!state.visible.contains(sample)) continue;
+            cx.render(components.Button{
+                .label = sample.label(),
+                .size = state.size,
+                .variant = switch (sample) {
+                    .primary, .disabled => .primary,
+                    .secondary => .secondary,
+                    .outline => .outline,
+                    .ghost => .ghost,
+                    .danger => .danger,
+                },
+                .disabled = sample == .disabled,
+                .on_click = cx.on(State.press_sample, .{ .arg = sample }),
+            });
+        }
+    }
+};
+
+const ButtonStatus = struct {
+    pub fn render(_: ButtonStatus, cx: *Cx) void {
+        const state = cx.state(State);
+        const style: ui.Text = .{ .size = 13, .color = .subtext, .wrap = .words };
+        if (state.last_pressed) |sample| {
+            cx.render(ui.rich(&.{
+                .{ .text = "Last pressed: " },
+                .{ .text = sample.label(), .color = .text, .weight = .semibold },
+            }, style));
+        } else {
+            cx.render(ui.text(if (state.visible.count() == 1 and state.visible.contains(.disabled))
+                "The disabled button cannot be activated."
+            else
+                "Press a button to try it.", style));
+        }
+    }
+};
+
+fn panel(theme: *const Theme, label: []const u8) ui.Box {
+    assert(label.len > 0);
+    assert(theme.radius_lg >= theme.radius_md);
+    return .{
+        .style = .{
+            .width = .fill,
+            .padding = .all(16),
+            .gap = 12,
+            .corner_radius = .all(theme.radius_lg),
+            .border = .{ .width = 1, .color = .border },
+        },
+        .a11y = .{ .role = .group, .label = label },
+    };
+}

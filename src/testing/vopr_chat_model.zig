@@ -17,9 +17,13 @@ const frame = @import("vopr_frame.zig");
 const assert = std.debug.assert;
 const Window = gooey.internals.window.Window;
 const ScrollState = gooey.internals.window.ScrollState;
+const Frame = gooey.internals.records.Frame;
+const Rect = gooey.internals.records.Rect;
 const Action = vopr.Action;
 const stations = [_][]const u8{ "Summit station", "North ridge", "Lake basin" };
 const log = gooey.ElementId.root.child(.{ .name = "log" });
+const composer_row = log.child(.{ .name = "composer" });
+const send_button = composer_row.child(.{ .name = "Send" });
 const interval_ns = 160 * std.time.ns_per_ms;
 const recording =
     \\```openui
@@ -129,32 +133,44 @@ pub const ChatModel = struct {
     }
 
     fn composer(self: *const ChatModel) gooey.ElementId {
-        return log.child(.{ .name = "composer" }).child(.{ .name = stations[self.selected] });
+        return composer_row.child(.{ .name = stations[self.selected] });
     }
 
     // Target real controls after a flip. No app state or handler result determines intent.
     pub fn generateSettled(self: *ChatModel, smith: *std.testing.Smith, win: *Window) Action {
         self.checkSettled(win);
         assert(self.pending == null);
+        const view = win.rendered();
         const roll = vopr.choose(smith, 100, "chat transition");
         self.intent = self.nextIntent(roll);
         return switch (self.intent) {
-            .compose => click(500, 645),
+            .compose => blk: {
+                const bounds = hit_bounds(view, self.composer());
+                // Click past the short draft so subsequent typing appends to it.
+                break :blk click(bounds.x + bounds.width * 0.75, bounds.y + bounds.height / 2);
+            },
             .type_text => blk: {
                 const words = [_][]const u8{ "Wind?", "cold", " sky", "9", "  ", "Lake" };
                 break :blk .{ .text = words[vopr.choose(smith, words.len, "chat draft")] };
             },
-            .clear => click(640, 645),
+            .clear => click_center(hit_bounds(view, composer_row.child(.{ .name = "Clear" }))),
             .enter => .{ .key = .{ .key = .@"return", .modifiers = .{} } },
-            .keep => button(win, "Keep editing"),
-            .discard => button(win, "Discard"),
-            .backdrop => if (roll % 2 == 0) click(100, 200) else click(730, 645),
+            .keep, .discard => blk: {
+                assert(view.modal_hit_start > 0);
+                const name = if (self.intent == .keep) "Keep editing" else "Discard";
+                break :blk click_control(view, .button, name);
+            },
+            // Exercise both empty backdrop and backdrop over the underlying Send button.
+            .backdrop => if (roll % 2 == 0)
+                click(100, 200)
+            else
+                click_center(hit_bounds(view, send_button)),
             .open => blk: {
                 self.target = (self.selected + 1 + vopr.choose(smith, 2, "chat station")) % 3;
-                break :blk click(650, 44);
+                break :blk click_control(view, .combobox, "Conversation");
             },
-            .select => click(650, @as(f32, @floatFromInt(self.target.?)) * 33 + 90),
-            .send => click(730, 645),
+            .select => click_control(view, .option, stations[self.target.?]),
+            .send => click_center(hit_bounds(view, send_button)),
             .scroll => .{ .scroll = .{
                 .x = 400,
                 .y = 360,
@@ -409,16 +425,15 @@ pub const ChatModel = struct {
         self.checkHistory(win);
     }
 
-    fn check_send(self: *const ChatModel, view: *const gooey.internals.records.Frame) void {
+    fn check_send(self: *const ChatModel, view: *const Frame) void {
         const room = &self.rooms[self.selected];
         const enabled = !self.streaming() and room.sent < 16 and
             std.mem.trim(u8, room.draft(), " ").len != 0;
-        const id = log.child(.{ .name = "composer" }).child(.{ .name = "Send" });
-        const node = frame.findA11y(view, id) orelse @panic("chat: missing Send button");
+        const node = frame.findA11y(view, send_button) orelse @panic("chat: missing Send button");
         if (node.role != .button or node.state.disabled == enabled) {
             @panic("chat: Send accessibility state mismatch");
         }
-        const index = frame.findHit(view, id) orelse @panic("chat: missing Send hit");
+        const index = frame.findHit(view, send_button) orelse @panic("chat: missing Send hit");
         const hit = &view.hits[index];
         if (hit.focusable != enabled) @panic("chat: Send focusability mismatch");
         const clickable = view.handlerAt(hit.on_click) != null;
@@ -533,14 +548,27 @@ fn click(x: f32, y: f32) Action {
     } };
 }
 
-fn button(win: *Window, name: []const u8) Action {
-    const view = win.rendered();
-    assert(view.modal_hit_start > 0);
+fn hit_bounds(view: *const Frame, id: gooey.ElementId) Rect {
+    const index = frame.findHit(view, id) orelse @panic("chat: missing control hit");
+    const bounds = view.hits[index].bounds;
+    assert(bounds.width > 0);
+    assert(bounds.height > 0);
+    return bounds;
+}
+
+fn click_center(bounds: Rect) Action {
+    assert(bounds.width > 0);
+    assert(bounds.height > 0);
+    return click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+}
+
+fn click_control(view: *const Frame, role: gooey.accessibility.Role, name: []const u8) Action {
+    assert(view.a11y_count <= view.a11y.len);
+    assert(name.len > 0);
     for (view.a11y[0..view.a11y_count]) |*node| {
-        if (node.role != .button) continue;
+        if (node.role != role) continue;
         if (!std.mem.eql(u8, view.text(node.name) orelse "", name)) continue;
-        const bounds = node.bounds;
-        return click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        return click_center(node.bounds);
     }
-    std.debug.panic("chat: missing dialog button {s}", .{name});
+    std.debug.panic("chat: missing {t} {s}", .{ role, name });
 }

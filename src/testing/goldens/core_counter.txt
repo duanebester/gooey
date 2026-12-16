@@ -3,419 +3,397 @@ trace counter 580x350@2.00
 == step 0: initial frame
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#24273aff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#cad3f5ff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#24273aff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#cad3f5ff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=a1c9cb7d
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+"
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 1: click +
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#24273aff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#cad3f5ff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#24273aff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#cad3f5ff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=a0c9c9ea
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#cba8f7ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+" focused
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+" focused
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 2: click + again
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#24273aff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#cad3f5ff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#24273aff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#cad3f5ff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=9fc9c857
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#cba8f7ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+" focused
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+" focused
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 3: click -
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#24273aff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#cad3f5ff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#24273aff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#cad3f5ff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=a0c9c9ea
-  quad (367.40 150.20 70.30 49.60) fill=#494d64d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#43475cff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-" focused
-  button (449.70 150.20 70.30 49.60) name="+"
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-" focused
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 4: click step 5
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#cad3f5ff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#c6a0f6d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#24273aff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#cad3f5ff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#cba8f7ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#24273aff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=a0c9c9ea
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5" focused
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+"
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5" focused
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 5: click + with step 5
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#cad3f5ff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#24273aff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#cad3f5ff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#24273aff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=9bc9c20b
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#cba8f7ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+" focused
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+" focused
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 6: hover Reset
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#cad3f5ff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#24273aff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#cad3f5ff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#24273aff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=9bc9c20b
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#43475cff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+" focused
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+" focused
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 7: click Reset
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#cad3f5ff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#24273aff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#cad3f5ff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#cad3f5ff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#24273aff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#cad3f5ff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=a1c9cb7d
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
-  glyphs n=14 (460.00 260.50 87.00 9.50) color=#a6da95ff hash=995be832
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#43475cff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
+  glyphs n=14 (460.00 262.50 87.00 9.50) color=#a6da95ff hash=034919e4
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+"
-  button (32.00 253.40 61.10 28.80) name="Reset" focused
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset" focused
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 8: click step 10
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#cad3f5ff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#cad3f5ff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#c6a0f6d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#24273aff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#cad3f5ff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#cad3f5ff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#cba8f7ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#24273aff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=a1c9cb7d
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10" focused
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+"
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10" focused
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 9: click - into negative
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#cad3f5ff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#cad3f5ff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#24273aff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#cad3f5ff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#cad3f5ff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#24273aff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=3 (60.00 142.50 86.00 45.00) color=#ed8796ff hash=56762220
-  quad (367.40 150.20 70.30 49.60) fill=#494d64d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
+  quad (431.40 155.00 38.30 40.00) fill=#43475cff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ed8796ff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-" focused
-  button (449.70 150.20 70.30 49.60) name="+"
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-" focused
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
 
 == step 10: click Reset & Blur
 packed 1160x700@2.00 clear=#24273aff
   quad (0.00 0.00 580.00 350.00) fill=#24273aff
-  glyphs n=7 (32.00 71.00 78.00 15.50) color=#cad3f5ff hash=dd1bfe11
-  glyphs n=4 (393.00 75.00 27.00 9.50) color=#b8c0e0ff hash=0b7e88be
-  quad (429.20 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (441.00 74.50 6.50 10.00) color=#cad3f5ff hash=82a3c924
-  quad (468.90 67.80 31.70 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (480.50 74.50 6.50 10.00) color=#cad3f5ff hash=d01ee035
-  quad (508.60 67.80 39.40 28.80) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=2 (520.50 74.50 14.00 10.00) color=#24273aff hash=9e27d765
+  glyphs n=7 (32.00 69.00 78.00 15.50) color=#cad3f5ff hash=73d8d756
+  glyphs n=4 (405.00 73.50 27.00 9.50) color=#b8c0e0ff hash=a422d640
+  quad (441.20 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (451.00 73.00 6.50 10.00) color=#cad3f5ff hash=972d0983
+  quad (476.90 64.60 27.70 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=1 (486.50 73.00 6.50 10.00) color=#cad3f5ff hash=797fc207
+  quad (512.60 64.60 35.40 32.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  glyphs n=2 (522.50 73.00 14.00 10.00) color=#24273aff hash=a911bab7
   quad (32.00 116.60 516.00 116.80) fill=#1e2030ff border=1.00,1.00,1.00,1.00 #5b6078ff radius=16.00,16.00,16.00,16.00
   glyphs n=1 (60.00 142.50 28.50 45.00) color=#cad3f5ff hash=a1c9cb7d
-  quad (367.40 150.20 70.30 49.60) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (399.00 165.50 5.50 13.00) color=#cad3f5ff hash=4425e864
-  quad (449.70 150.20 70.30 49.60) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
-  glyphs n=1 (481.50 165.50 5.50 13.00) color=#24273aff hash=9c926e23
-  quad (32.00 253.40 61.10 28.80) fill=#494d64ff radius=8.00,8.00,8.00,8.00
-  glyphs n=5 (44.00 260.50 36.00 10.00) color=#cad3f5ff hash=27e3f2d0
-  quad (101.10 253.40 99.60 28.80) fill=#ed8796d9 radius=8.00,8.00,8.00,8.00
-  glyphs n=12 (113.00 260.50 74.50 10.00) color=#24273aff hash=bd941977
-  glyphs n=18 (440.50 260.50 106.50 9.50) color=#a6da95ff hash=682052e7
+  quad (431.40 155.00 38.30 40.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  quad (481.70 155.00 38.30 40.00) fill=#c6a0f6ff radius=8.00,8.00,8.00,8.00
+  quad (32.00 253.40 57.10 32.00) fill=#494d64ff radius=8.00,8.00,8.00,8.00
+  glyphs n=5 (42.00 262.00 36.00 10.00) color=#cad3f5ff hash=78f573fd
+  quad (97.10 253.40 95.60 32.00) fill=#ee919eff radius=8.00,8.00,8.00,8.00
+  glyphs n=12 (107.00 262.00 74.50 10.00) color=#24273aff hash=0bef8ad5
+  glyphs n=18 (440.50 262.50 106.50 9.50) color=#a6da95ff hash=2570b5bd
 hits
-  hit (429.20 67.80 31.70 28.80) click focus
-  hit (468.90 67.80 31.70 28.80) click focus
-  hit (508.60 67.80 39.40 28.80) click focus
-  hit (367.40 150.20 70.30 49.60) click focus
-  hit (449.70 150.20 70.30 49.60) click focus
-  hit (32.00 253.40 61.10 28.80) click focus
-  hit (101.10 253.40 99.60 28.80) click focus
+  hit (441.20 64.60 27.70 32.00) click focus
+  hit (476.90 64.60 27.70 32.00) click focus
+  hit (512.60 64.60 35.40 32.00) click focus
+  hit (431.40 155.00 38.30 40.00) click focus
+  hit (481.70 155.00 38.30 40.00) click focus
+  hit (32.00 253.40 57.10 32.00) click focus
+  hit (97.10 253.40 95.60 32.00) click focus
 a11y
-  button (429.20 67.80 31.70 28.80) name="1"
-  button (468.90 67.80 31.70 28.80) name="5"
-  button (508.60 67.80 39.40 28.80) name="10"
-  button (367.40 150.20 70.30 49.60) name="-"
-  button (449.70 150.20 70.30 49.60) name="+"
-  button (32.00 253.40 61.10 28.80) name="Reset"
-  button (101.10 253.40 99.60 28.80) name="Reset & Blur"
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
