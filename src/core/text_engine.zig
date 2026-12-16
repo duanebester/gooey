@@ -270,9 +270,19 @@ pub fn Engine(comptime kind: Kind) type {
         }
 
         pub fn setText(self: *Self, value: []const u8) void {
-            assert(value.len == 0 or @intFromPtr(value.ptr) != @intFromPtr(self.bytes.ptr));
             const kept = clipboard_mod.prefixFitting(value, self.bytes.len);
-            @memcpy(self.bytes[0..kept], value[0..kept]);
+            if (kept > 0) {
+                const dst_addr = @intFromPtr(self.bytes.ptr);
+                const src_addr = @intFromPtr(value.ptr);
+                if (src_addr == dst_addr) {
+                    // Bytes are already in place (e.g. remounted into a recycled pool slot).
+                } else if (src_addr > dst_addr and src_addr < dst_addr + self.bytes.len) {
+                    std.mem.copyForwards(u8, self.bytes[0..kept], value[0..kept]);
+                } else {
+                    assert(src_addr + kept <= dst_addr or src_addr >= dst_addr + self.bytes.len);
+                    @memcpy(self.bytes[0..kept], value[0..kept]);
+                }
+            }
             self.len = @intCast(kept);
             self.revision +%= 1;
             self.cursor = self.len;
