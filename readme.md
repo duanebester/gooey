@@ -4,6 +4,8 @@ A GPU-accelerated UI library for Zig. It targets macOS (Metal), Linux (Wayland w
 Vulkan or a CPU renderer, or the kernel framebuffer), Windows (Win32 with Vulkan or
 Direct3D 11), and the browser (WASM with WebGPU). iOS (Metal) is in progress.
 
+Try the [interactive components gallery](https://duanebester.github.io/gooey/components/) in your browser (WebGPU).
+
 Join the [Gooey discord](https://discord.gg/bmzAZnZJyw)
 
 <img src="https://github.com/duanebester/gooey/blob/main/assets/gooey-logo-final.png"

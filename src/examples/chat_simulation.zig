@@ -2,7 +2,7 @@ const std = @import("std");
 const gooey = @import("gooey");
 const chat = @import("chat.zig");
 
-test "Return leaves Clear open and dismissal preserves the Summit draft" {
+test "Return keeps the Summit draft and dismissal preserves it" {
     if (@import("simulation_options").seed) |seed| return replay(seed, seed % 2 == 0);
     try replay(42, true);
     try replay(43, false);
@@ -16,7 +16,7 @@ test "a full simulation script accepts 63 named keys and one expectation" {
     if (@import("simulation_options").seed != null) return;
     const Step = gooey.testing.SimulationStep;
     const keys: [63]Step = @splat(.{ .key = .page_down });
-    const script = keys ++ [_]Step{.{ .absent = .dialog }};
+    const script = keys ++ [_]Step{.{ .absent = .alertdialog }};
     try gooey.testing.simulate(chat.App, 42, &script);
 }
 
@@ -28,11 +28,15 @@ fn replay(comptime seed: u64, comptime expected_focus: bool) !void {
         .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = true } },
         // The fixed 800 by 720 replay clicks the center of the rendered Clear button.
         .{ .click = .{ .x = 676, .y = 648 } },
-        .{ .expect = .{ .role = .dialog } },
+        .{ .expect = .{ .role = .alertdialog, .name = "Clear draft?" } },
+        // Opening focuses Cancel; Return closes only by pressing it, keeping the draft.
         .{ .key = .@"return" },
-        .{ .expect = .{ .role = .dialog } },
-        .{ .click = if (keep_editing) .{ .x = 210, .y = 400 } else .{ .x = 100, .y = 200 } },
+        .{ .absent = .alertdialog },
+        .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = true } },
+        .{ .click = .{ .x = 676, .y = 648 } },
+        .{ .expect = .{ .role = .alertdialog } },
+        if (keep_editing) .{ .key = .escape } else .{ .click = .{ .x = 100, .y = 200 } },
         .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = expected_focus } },
-        .{ .absent = .dialog },
+        .{ .absent = .alertdialog },
     });
 }

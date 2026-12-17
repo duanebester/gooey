@@ -110,3 +110,13 @@ pub const truncation = trace.Trace{
         .{ .label = "move over the sidebar", .step = .{ .move = .{ .x = 120, .y = 90 } } },
     },
 };
+
+pub const components = trace.Trace{
+    .name = "components",
+    .width = 760,
+    .height = 540,
+    .scale_factor = 2,
+    .steps = &.{
+        .{ .label = "hover the gallery", .step = .{ .move = .{ .x = 380, .y = 400 } } },
+    },
+};

@@ -228,7 +228,7 @@ const ComboboxState = struct {
     fn option(self: *const ComboboxState, index: u16) ElementId {
         assert(self.options.parent.isKeyed());
         assert(index < self.labels.len);
-        return self.options.parent.child(.{ .index = index });
+        return self.options.parent.child(.{ .index = index }).child(.{ .name = "row" });
     }
 
     fn close(self: *ComboboxState, effects: *Effects) void {
@@ -307,15 +307,13 @@ const ComboboxMenu = struct {
         assert(self.offset_y > 0);
         const theme = cx.theme();
         const metrics = theme.controlMetrics(combobox.size);
-        var box = select.popup_box(theme, .{
+        const box = select.popup_box(theme, .{
             .key = self.key,
             .offset_y = self.offset_y,
             .width = combobox.width,
             .height_max = select.menu_height_max(null, metrics),
             .label = combobox.accessible_name orelse combobox.placeholder,
         });
-        // A row click runs the option's handler, then bubbles here to close the list.
-        box.on_click = cx.on(ComboboxState.close, .{ .entity = self.keys });
         if (self.state.match_count == 0) {
             cx.render(ui.box(box, .{ui.box(.{ .style = .{
                 .padding = .symmetric(metrics.gap, metrics.gap),
@@ -324,7 +322,11 @@ const ComboboxMenu = struct {
                 .color = .{ .rgba = theme.muted },
             })})}));
         } else {
-            cx.render(ui.box(box, .{ComboboxRows{ .combobox = combobox, .state = self.state }}));
+            cx.render(ui.box(box, .{ComboboxRows{
+                .combobox = combobox,
+                .state = self.state,
+                .keys = self.keys,
+            }}));
         }
     }
 };
@@ -332,6 +334,7 @@ const ComboboxMenu = struct {
 const ComboboxRows = struct {
     combobox: *const Combobox,
     state: *const ComboboxState,
+    keys: gooey.Handle(ComboboxState),
 
     pub fn render(self: ComboboxRows, cx: *Cx) void {
         const state = self.state;
@@ -344,19 +347,23 @@ const ComboboxRows = struct {
                 .position = @intCast(position),
                 .active = position == state.active,
                 .set_size = state.match_count,
+                .keys = self.keys,
             });
         }
     }
 };
 
 /// One match: keyed by its option index, so a press that spans a filter change still
-/// lands on the option it started on.
+/// lands on the option it started on. The keyed wrapper closes the list and the row it
+/// exactly covers runs the option's handler, so a row click runs both while the listbox's
+/// padding and gaps stay inert, and every clickable record keeps an option node.
 const ComboboxOption = struct {
     combobox: *const Combobox,
     index: u16,
     position: u16,
     active: bool,
     set_size: u16,
+    keys: gooey.Handle(ComboboxState),
 
     pub fn render(self: ComboboxOption, cx: *Cx) void {
         const combobox = self.combobox;
@@ -375,6 +382,10 @@ const ComboboxOption = struct {
         const chosen = combobox.selected == self.index;
         cx.render(ui.box(.{
             .key = key,
+            .style = .{ .width = .fill },
+            .on_click = cx.on(ComboboxState.close, .{ .entity = self.keys }),
+        }, .{ui.box(.{
+            .key = .{ .name = "row" },
             .style = select.option_row_style(theme, .{
                 .size = combobox.size,
                 .padding = null,
@@ -402,7 +413,7 @@ const ComboboxOption = struct {
                 .height = .{ .fixed = 16 },
                 .alignment = .center,
             } }, .{if (chosen) select.option_check(state) else null}),
-        }));
+        })}));
     }
 };
 

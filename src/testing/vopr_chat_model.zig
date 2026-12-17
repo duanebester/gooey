@@ -24,6 +24,10 @@ const stations = [_][]const u8{ "Summit station", "North ridge", "Lake basin" };
 const log = gooey.ElementId.root.child(.{ .name = "log" });
 const composer_row = log.child(.{ .name = "composer" });
 const send_button = composer_row.child(.{ .name = "Send" });
+// ConfirmDialog.focus_target: opening the dialog focuses its Cancel ("Keep editing") press.
+const keep_button = log.child(.{ .name = "clear" }).child(.{ .name = "panel" })
+    .child(.{ .name = "body" }).child(.{ .name = "actions" }).child(.{ .name = "cancel" })
+    .child(.{ .name = "press" });
 const interval_ns = 160 * std.time.ns_per_ms;
 const recording =
     \\```openui
@@ -277,17 +281,16 @@ pub const ChatModel = struct {
             },
             .clear => {
                 self.modal = true;
-                self.focus = null;
+                self.focus = keep_button;
             },
-            .enter => {
-                assert(self.modal);
-                self.counts.blocked_returns += 1;
-            },
-            .keep, .discard, .backdrop => {
+            // Return presses the focused Cancel: the draft stays and nothing is sent.
+            .enter, .keep, .discard, .backdrop => {
                 assert(self.modal);
                 self.modal = false;
+                // Choices return focus to the composer; a backdrop press then blurs it.
                 self.focus = if (self.intent == .backdrop) .root else self.composer();
                 switch (self.intent) {
+                    .enter => self.counts.blocked_returns += 1,
                     .keep => self.counts.kept += 1,
                     .discard => {
                         room.lengths[room.sent] = 0;

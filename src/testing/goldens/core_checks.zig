@@ -5850,7 +5850,8 @@ test "todo keeps its header, footer, and Add in view at 20 items and narrow widt
 
     var first_top: f32 = 0;
     _ = todoRowCount(app, &first_top);
-    const all = todoButton(app, "All").?;
+    // The filter is a SegmentedControl, so its All segment is a radio.
+    const all = nodeNamed(&app.window, .radio, "All").?.bounds;
     try testing.expect(first_top > all.y + all.height);
     const direction: f32 = if (internals.window.wheel_delta_inverted) -1 else 1;
     app.window.queue.push(.{ .input = .{ .scroll = .{
@@ -5863,7 +5864,7 @@ test "todo keeps its header, footer, and Add in view at 20 items and narrow widt
     var scrolled_top: f32 = 0;
     _ = todoRowCount(app, &scrolled_top);
     try testing.expect(scrolled_top < first_top);
-    try testing.expectEqual(all, todoButton(app, "All").?);
+    try testing.expectEqual(all, nodeNamed(&app.window, .radio, "All").?.bounds);
     try testing.expectApproxEqAbs(clear_before.y, todoButton(app, "Clear completed").?.y, 0.01);
 
     todoResize(app, &now, 360, 560);
@@ -6074,7 +6075,8 @@ test "focus revealed at a scroll box's end settles instead of trading an ulp" {
     app.window.render_requested = true;
     now += 1;
     app.tick(now);
-    for (0..5 + row_count * 2) |_| pressKey(app, &now, .tab, .{});
+    // The segmented filter is one tab stop, as one radio group.
+    for (0..3 + row_count * 2) |_| pressKey(app, &now, .tab, .{});
     const focused = focusedNode(&app.window).?;
     try testing.expectEqual(.button, focused.role);
     const settle_frame_max: u32 = 4;
@@ -6846,7 +6848,8 @@ test "focus on an element that leaves passes to its combobox or the next tab sto
     }
     now = 0;
     app.tick(now);
-    for (0..10) |_| pressKey(app, &now, .tab, .{});
+    // Input, Add, the one filter stop, then three rows of checkbox and Delete.
+    for (0..8) |_| pressKey(app, &now, .tab, .{});
     try expectFocused(&app.window, .checkbox, "c");
     pressKey(app, &now, .tab, .{});
     try expectFocused(&app.window, .button, "Delete");

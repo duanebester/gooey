@@ -103,6 +103,7 @@ fn WorkloadApp(comptime workload: Workload) type {
         .animation => animation_model.App,
         .scroll_axes => scroll_axes.App,
         .chat => @import("chat_example").App,
+        .components => @import("vopr_components_model.zig").App,
     };
 }
 
@@ -126,6 +127,7 @@ fn WorkloadModel(comptime workload: Workload) type {
         .animation => animation_model.AnimationModel,
         .scroll_axes => scroll_axes.Model,
         .chat => @import("vopr_chat_model.zig").ChatModel,
+        .components => @import("vopr_components_model.zig").ComponentsModel,
     };
 }
 
@@ -134,7 +136,8 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
             "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation|" ++
-            "scroll_axes|chat] [seed] [--steps 0..12000] [--verbose] [--require-coverage]\n" ++
+            "scroll_axes|chat|components] [seed] [--steps 0..12000] [--verbose] " ++
+            "[--require-coverage]\n" ++
             "       vopr --reduce [--app NAME] SEED [--steps 0..12000]\n", .{});
         return error.InvalidArguments;
     };
@@ -541,6 +544,9 @@ pub const Action = union(enum) {
         key: input.KeyCode,
         modifiers: input.Modifiers,
         phase: enum { tap, down, repeat, up } = .tap,
+        /// The text a layout produces, for listeners such as typeahead that read it.
+        /// Static bytes only; generated keys leave it null as before.
+        characters: ?[]const u8 = null,
     };
 
     pub const Scroll = struct {
@@ -1920,8 +1926,8 @@ fn keyEvent(chord: Action.Chord) input.KeyEvent {
     const event: input.KeyEvent = .{
         .key = chord.key,
         .modifiers = chord.modifiers,
-        .characters = null,
-        .characters_ignoring_modifiers = null,
+        .characters = chord.characters,
+        .characters_ignoring_modifiers = chord.characters,
         .is_repeat = chord.phase == .repeat,
     };
     assert(!internals.debugger.isToggle(&event));

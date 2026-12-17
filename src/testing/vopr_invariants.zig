@@ -73,12 +73,13 @@ fn checkA11yHits(frame: *const records.Frame) void {
 fn checkHandlerRoles(window: *const Window, frame: *const records.Frame) void {
     assert(frame.hit_count <= frame.hits.len);
     const drag_fragment = dragFragment(window, frame);
-    for (frame.hits[0..frame.hit_count]) |*record| {
+    for (frame.hits[0..frame.hit_count], 0..) |*record, index| {
         const handled = record.on_click != index_none or record.on_key != index_none;
         if (!handled) continue;
         if (drag_fragment) |fragment| {
             if (record.fragment == fragment) continue;
         }
+        if (delegatesToDescendant(frame, @intCast(index))) continue;
         const node = findA11y(frame, record.id) orelse ownerNode(frame, record) orelse
             std.debug.panic(
                 "vopr: frame {d}: hit record {x} has a {s} handler but no accessibility node",
@@ -198,7 +199,11 @@ fn checkModalAnchor(frame: *const records.Frame, modal_index: u32) void {
         assert(step < frame.modal_hit_start);
         assert(index < frame.modal_hit_start);
         const record = &frame.hits[index];
-        if (deliveredName(record)) |name| {
+        // The router stops wheel and touch scrolls at the modal floor, so a scroll box
+        // behind the modal may still be the modal's build-tree ancestor.
+        var behind = record.*;
+        behind.scroll = false;
+        if (deliveredName(&behind)) |name| {
             std.debug.panic("vopr: frame {d}: hit record {d} ({x}) is behind the modal " ++
                 "start {d}, but takes {s} bubbled from modal record {d} ({x})", .{
                 frame.frame_number,                      index, @backingInt(record.id),
@@ -225,6 +230,44 @@ fn deliveredName(record: *const records.HitRecord) ?[]const u8 {
     if (record.drag_type != 0) return "drag starts";
     if (record.scroll) return "wheel scrolls";
     return null;
+}
+
+/// A record that takes no focus may hand its events to an accessible descendant instead
+/// of carrying a node itself:
+/// - A key handler receives only keys that bubble from a focused descendant, such as
+///   Escape from a search field to its wrapper.
+/// - A click handler that a clickable descendant covers exactly is never the pointer's
+///   target; the descendant forwards its press, as a confirm dialog's buttons do.
+fn delegatesToDescendant(frame: *const records.Frame, wrapper: u32) bool {
+    assert(wrapper < frame.hit_count);
+    const record = &frame.hits[wrapper];
+    if (record.focusable) return false;
+    const clicks = record.on_click != index_none;
+    // Children follow their parent, so only later records can descend from the wrapper.
+    for (frame.hits[wrapper + 1 .. frame.hit_count]) |*descendant| {
+        const node = findA11y(frame, descendant.id) orelse continue;
+        if (!interactive(node)) continue;
+        if (clicks) {
+            if (descendant.on_click == index_none) continue;
+            if (!std.meta.eql(descendant.bounds, record.bounds)) continue;
+        } else {
+            if (!descendant.focusable) continue;
+        }
+        if (descends(frame, descendant, wrapper)) return true;
+    }
+    return false;
+}
+
+fn descends(frame: *const records.Frame, record: *const records.HitRecord, ancestor: u32) bool {
+    assert(ancestor < frame.hit_count);
+    var index = record.parent;
+    var depth: u32 = 0;
+    while (index != index_none) : (depth += 1) {
+        assert(depth < frame.hit_count);
+        if (index == ancestor) return true;
+        index = frame.hits[index].parent;
+    }
+    return false;
 }
 
 fn ownerNode(
