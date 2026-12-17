@@ -1170,6 +1170,128 @@ fn benchGlyphRasterWarmBatch(
     };
 }
 
+/// A screen of text: `frame_line_count` lines of `frame_line_codepoint_count` codepoints,
+/// each line a window into a pool, so lines share most glyphs the way prose does.
+const frame_line_count: u32 = 30;
+const frame_line_codepoint_count: u32 = 20;
+/// No consumer holds this key: a headless frame only advances the upload frame counter.
+const frame_consumer_key: usize = 1;
+
+const FRAME_POOL_CJK: []const u8 =
+    "聖誕節行銷方案需要在下週一之前完成，請各部門主管確認預算與時程。" ++
+    "我們預計在十二月推出新產品，並同步更新官方網站與社群媒體的內容。" ++
+    "如果有任何問題，請直接聯絡專案負責人，或在週會上提出討論事項。" ++
+    "本季營收較去年同期成長百分之二十，主要來自海外市場的訂單增加。";
+
+const FRAME_POOL_ASCII: []const u8 =
+    "Pack my box with five dozen liquor jugs and the quick brown fox " ++
+    "jumps over the lazy dog while vexingly quick daft zebras jump high.";
+
+/// The lines of a screen drawn from `pool`, whose codepoints are all `codepoint_bytes` long.
+fn frameLines(
+    comptime pool: []const u8,
+    comptime codepoint_bytes: u32,
+) [frame_line_count][]const u8 {
+    const line_bytes = frame_line_codepoint_count * codepoint_bytes;
+    const pool_codepoint_count = @divExact(pool.len, codepoint_bytes);
+    comptime std.debug.assert(pool_codepoint_count >= frame_line_codepoint_count + 3 * 30);
+    var lines: [frame_line_count][]const u8 = undefined;
+    for (&lines, 0..) |*line, index| {
+        const start = (index * 3 % (pool_codepoint_count - frame_line_codepoint_count)) *
+            codepoint_bytes;
+        line.* = pool[start..][0..line_bytes];
+    }
+    return lines;
+}
+
+const FrameSink = struct {
+    glyph_count: u32,
+
+    pub fn glyph(self: *FrameSink, placed: text.render.PlacedGlyph) void {
+        std.debug.assert(placed.width > 0);
+        std.debug.assert(placed.height > 0);
+        self.glyph_count += 1;
+    }
+};
+
+/// Draws one screen of `lines` per iteration, the way a frame re-lays out visible text:
+/// shape (or hit the shaped-run cache), then resolve every glyph in the glyph cache. One
+/// operation is one frame. Reports the glyph cache's entry count after the run, which
+/// stays flat once every glyph is cached.
+fn benchFrame(
+    text_sys: *TextSystem,
+    comptime name: []const u8,
+    lines: []const []const u8,
+) BenchmarkResult {
+    std.debug.assert(lines.len > 0);
+    std.debug.assert(text_sys.getMetrics() != null);
+    const uploads = text_sys.cache.grayscale_atlas.uploads;
+    const line_height = text_sys.getMetrics().?.line_height;
+
+    var total_time_ns: u64 = 0;
+    var iterations: u32 = 0;
+    var samples = IterationSamples.init();
+    var sink: FrameSink = .{ .glyph_count = 0 };
+    const min_iters = getMinSampleIterations(1);
+    const warmup_frames: u32 = 3;
+
+    while (total_time_ns < MIN_SAMPLE_TIME_NS or iterations < min_iters + warmup_frames) {
+        const start = time.Instant.now();
+        _ = uploads.beginFrame(frame_consumer_key);
+        for (lines, 0..) |line, index| {
+            const baseline = line_height * @as(f32, @floatFromInt(index + 1));
+            _ = text.render.placeText(
+                text_sys,
+                line,
+                0,
+                baseline,
+                2.0,
+                BENCH_FONT_SIZE,
+                .app,
+                .regular,
+                &sink,
+            ) catch |err| bench.fail(name, err);
+        }
+        const end = time.Instant.now();
+        iterations += 1;
+        if (iterations <= warmup_frames) continue;
+        const elapsed = end.since(start);
+        total_time_ns += elapsed;
+        samples.record(elapsed);
+    }
+
+    std.debug.assert(sink.glyph_count > 0);
+    std.debug.print("  ({s}: glyph cache holds {d} entries after {d} frames)\n", .{
+        name,
+        text_sys.cache.entry_count,
+        iterations,
+    });
+    const percentiles = samples.computePercentiles(1);
+    return .{
+        .name = name,
+        .operation_count = 1,
+        .total_time_ns = total_time_ns,
+        .iterations = iterations - warmup_frames,
+        .min_per_op_ns = percentiles.min_per_op_ns,
+        .p50_per_op_ns = percentiles.p50_per_op_ns,
+        .p99_per_op_ns = percentiles.p99_per_op_ns,
+    };
+}
+
+fn printFrameBenchmarks(text_sys: *TextSystem, reporter: *bench.Reporter) void {
+    std.debug.assert(text_sys.getMetrics() != null);
+    const ascii_lines = comptime frameLines(FRAME_POOL_ASCII, 1);
+    const cjk_lines = comptime frameLines(FRAME_POOL_CJK, 3);
+
+    printSectionHeader("Gooey Text Benchmarks \u{2014} One frame: place a screen of text " ++
+        "(30 lines x 20 codepoints, scale 2)");
+    text_sys.clearGlyphCache();
+    collect(reporter, benchFrame(text_sys, "frame_screen_ascii_30x20", &ascii_lines));
+    text_sys.clearGlyphCache();
+    collect(reporter, benchFrame(text_sys, "frame_screen_cjk_fallback_30x20", &cjk_lines));
+    std.debug.print(&@as([TABLE_WIDTH]u8, @splat('=')) ++ "\n", .{});
+}
+
 test "validate: atlas insert fills shelves without eviction" {
     const allocator = std.testing.allocator;
     const bench_atlas = try allocator.create(BenchAtlas);
@@ -1664,6 +1786,8 @@ fn runTextPipelineBenchmarks(gpa: std.mem.Allocator, reporter: *bench.Reporter) 
     });
     reporter.beginBenchmark();
     printGlyphBenchmarks(text_sys, unique_glyphs.ids[0..unique_glyphs.count], reporter);
+
+    printFrameBenchmarks(text_sys, reporter);
 
     printScalingBenchmarks(text_sys, reporter);
 
