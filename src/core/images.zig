@@ -190,6 +190,19 @@ pub const Loader = struct {
         return index;
     }
 
+    /// Decodes the oldest request on the calling thread and posts its completion, as the
+    /// worker would. A headless driver calls it between ticks so each decode lands at a
+    /// deterministic frame. False when no request waits or the last decode has not landed.
+    pub fn decodeStepped(self: *Loader) bool {
+        assert(self.mode == .stepped);
+        assert(supported);
+        const index = self.takeStepped() orelse return false;
+        const decoded = self.decode(index);
+        assert(decoded.entry == index);
+        self.completions.pushImage(decoded);
+        return true;
+    }
+
     pub fn stagingStepped(self: *Loader, pixel_bytes: u32) []u8 {
         assert(self.mode == .stepped);
         assert(self.stepped_staging_held);

@@ -9823,3 +9823,170 @@ test "beginBox opens boxes up to the last slot of box_depth_max" {
     try testing.expect(found);
     try testing.expectEqual(@as(u32, 0), app.window.open_depth);
 }
+
+// The `--tree` dump: capture paths, settle bounds, and file handling. The image apps paint a
+// 1x1 PNG written into a test temp dir, so atlas space never limits how many decodes land.
+
+const tree_dump = internals.tree_dump;
+
+const dot_png = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52" ++
+    "\x00\x00\x00\x01" ++
+    "\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54" ++
+    "\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99\x3d\x1d\x00\x00\x00\x00" ++
+    "\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+/// The directory holding `dot.png`, relative to the test's working directory. Tests run one at
+/// a time on one thread, and each sets it before building an app that reads it.
+var dot_dir_bytes: [64]u8 = undefined;
+var dot_dir_len: u32 = 0;
+
+fn writeDot(tmp: *const testing.TmpDir) !void {
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dot.png", .data = dot_png });
+    const dir = try std.fmt.bufPrint(&dot_dir_bytes, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    dot_dir_len = @intCast(dir.len);
+    assert(dot_dir_len > 0);
+    assert(std.mem.startsWith(u8, dir, ".zig-cache/tmp/"));
+}
+
+const DotState = struct {
+    path_bytes: [128]u8 = undefined,
+    path_len: u32 = 0,
+    build_count: u32 = 0,
+
+    fn path(self: *const DotState) []const u8 {
+        assert(self.path_len > 0);
+        assert(self.path_len <= self.path_bytes.len);
+        return self.path_bytes[0..self.path_len];
+    }
+};
+
+fn dotPaint(state: *const DotState, painter: *ui.Painter) void {
+    assert(painter.bounds.width > 0);
+    painter.image(state.path(), painter.bounds, .{ .fit = .contain });
+}
+
+fn dotBox(cx: *Cx, state: *const DotState) void {
+    assert(state.path_len > 0);
+    assert(std.mem.endsWith(u8, state.path(), "dot.png"));
+    cx.render(ui.paint(DotState, state, dotPaint, .{
+        .width = .{ .fixed = 10 },
+        .height = .{ .fixed = 10 },
+    }));
+}
+
+fn dotRender(cx: *Cx) void {
+    assert(dot_dir_len > 0);
+    const state = cx.state(DotState);
+    assert(state.build_count == 0);
+    const dir = dot_dir_bytes[0..dot_dir_len];
+    const path = std.fmt.bufPrint(&state.path_bytes, "{s}/dot.png", .{dir}) catch unreachable;
+    state.path_len = @intCast(path.len);
+    dotBox(cx, state);
+}
+
+/// Names the same file through one more `./` on every build, so each frame requests an image
+/// the loader has not seen and settling never runs out of decodes.
+fn churnRender(cx: *Cx) void {
+    const state = cx.state(DotState);
+    assert(dot_dir_len > 0);
+    state.build_count += 1;
+    assert(state.build_count < 32);
+    var writer: std.Io.Writer = .fixed(&state.path_bytes);
+    writer.print("{s}/", .{dot_dir_bytes[0..dot_dir_len]}) catch unreachable;
+    writer.splatBytesAll("./", state.build_count) catch unreachable;
+    writer.writeAll("dot.png") catch unreachable;
+    state.path_len = @intCast(writer.end);
+    dotBox(cx, state);
+}
+
+/// Asks for another render due at once on every build, so the window never settles.
+fn spinRender(cx: *Cx) void {
+    // A deadline of now + 0 is due at once only while the clock stands still, as in the dump.
+    assert(cx.now() == 0);
+    cx.requestRenderAfter(0);
+    cx.render(ui.text("spin", .{}));
+}
+
+const SpinState = struct {};
+
+fn treeTestConfig(comptime State: type) gooey.Config(State) {
+    return .{ .title = "Tree", .width = 100, .height = 100, .limits = .standard };
+}
+
+const DotApp = gooey.App(DotState, dotRender, treeTestConfig(DotState));
+const ChurnApp = gooey.App(DotState, churnRender, treeTestConfig(DotState));
+const SpinApp = gooey.App(SpinState, spinRender, treeTestConfig(SpinState));
+
+test "decodeStepped decodes one waiting image, then waits for it to land" {
+    // Two false returns cover both reasons: the staging is held, and no request waits.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeDot(&tmp);
+    const app = try testing.allocator.create(DotApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{
+        .scale_factor = 1,
+        .image_decodes = .stepped,
+        .job_runs = .stepped,
+    });
+    defer app.deinitHeadless();
+    app.tick(0);
+    const loader = &app.window.images;
+    try testing.expect(loader.decodeStepped());
+    try testing.expect(!loader.decodeStepped());
+    try testing.expectEqual(@as(u32, 0), loader.landed_count);
+    app.tick(0);
+    try testing.expectEqual(@as(u32, 1), loader.landed_count);
+    try testing.expect(!loader.decodeStepped());
+}
+
+test "--tree fails fast when the first frame keeps asking for work" {
+    // A render due now on every build exhausts quiescence_round_max; endless new images
+    // exhaust image_request_count_max + 1 decodes. Both return TreeNotSettled, not a hang.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeDot(&tmp);
+    var bytes: [4096]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&bytes);
+    const io = testing.io;
+    const spin = tree_dump.capture(SpinApp, testing.allocator, io, &.default(SpinApp), &writer);
+    try testing.expectError(error.TreeNotSettled, spin);
+    try testing.expectEqual(@as(usize, 0), writer.end);
+    const churn = tree_dump.capture(ChurnApp, testing.allocator, io, &.default(ChurnApp), &writer);
+    try testing.expectError(error.TreeNotSettled, churn);
+    try testing.expectEqual(@as(usize, 0), writer.end);
+}
+
+test "--tree output is byte-identical across runs once an image has landed" {
+    // The image changes the frame count, so a decode landing after the dump would differ.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeDot(&tmp);
+    var first: [4096]u8 = undefined;
+    var second: [4096]u8 = undefined;
+    var out_first = TextBuffer.init(&first, "first");
+    var out_second = TextBuffer.init(&second, "second");
+    const viewport: tree_dump.Viewport = .default(DotApp);
+    try core_driver.captureTree(DotApp, testing.allocator, testing.io, &viewport, &out_first);
+    try core_driver.captureTree(DotApp, testing.allocator, testing.io, &viewport, &out_second);
+    try testing.expectEqualStrings(out_first.slice(), out_second.slice());
+    try testing.expect(std.mem.startsWith(u8, out_first.slice(), "tree 100x100@2.00 frame=2 "));
+}
+
+test "--tree replaces an older file and removes a partial one on failure" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const stale: [8192]u8 = @splat('~');
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "tree.txt", .data = &stale });
+    const gpa = testing.allocator;
+    const io = testing.io;
+    try tree_dump.writeFile(counter.App, gpa, io, tmp.dir, "tree.txt", &.default(counter.App));
+    var bytes: [8192]u8 = undefined;
+    const written = try tmp.dir.readFile(io, "tree.txt", &bytes);
+    try testing.expect(std.mem.startsWith(u8, written, "tree 580x350@2.00 "));
+    try testing.expect(written.len < stale.len);
+    try testing.expect(std.mem.indexOfScalar(u8, written, '~') == null);
+    const failed = tree_dump.writeFile(SpinApp, gpa, io, tmp.dir, "spin.txt", &.default(SpinApp));
+    try testing.expectError(error.TreeNotSettled, failed);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "spin.txt", .{}));
+}

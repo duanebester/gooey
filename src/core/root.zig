@@ -21,6 +21,7 @@ pub const animation = @import("animation.zig");
 pub const jobs = @import("jobs.zig");
 pub const images = @import("images.zig");
 pub const debugger = @import("debugger.zig");
+pub const tree_dump = @import("tree_dump.zig");
 pub const actions = @import("actions.zig");
 pub const keymaps = @import("keymaps.zig");
 pub const keymap = @import("keymap.zig");
