@@ -25,12 +25,15 @@ pub fn Modal(comptime Child: type) type {
         },
         accessible_name: ?[]const u8 = null,
         accessible_description: ?[]const u8 = null,
+        /// `.alertdialog` marks a dialog that interrupts to ask for a decision.
+        role: ui.Role = .dialog,
 
         const Self = @This();
 
         pub fn render(self: Self, cx: *Cx) void {
             assert(self.key.len > 0);
             if (self.close_on_backdrop) assert(self.on_close != null);
+            assert(self.role == .dialog or self.role == .alertdialog);
             if (!self.open) return;
             const theme = cx.theme();
             const background = self.content_background orelse theme.surface;
@@ -44,7 +47,7 @@ pub fn Modal(comptime Child: type) type {
                     .alignment = .center,
                 },
                 .a11y = .{
-                    .role = .dialog,
+                    .role = self.role,
                     .label = self.accessible_name orelse self.key,
                     .description = self.accessible_description,
                 },
