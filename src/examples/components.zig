@@ -23,8 +23,12 @@ pub const main = App.main;
 // the gallery has under 128 elements, fewer than 48 static text runs, and no image,
 // network, or disk work. Input and preedit each cap at 256 bytes, leaving room for
 // gallery text in the 4,096-glyph paint budget. Both font families load at startup.
+// The published gallery fills the browser window, so it takes the large window budget:
+// a 16-inch MacBook's full window is 3456x2234 px at 2x, which exceeds the small
+// profile's 3840x2160 and forces a blurry fractional scale. 5120x2880 covers a 5K display.
 const limits: gooey.ResourceLimits = blk: {
     var profile: gooey.ResourceLimits = .small;
+    profile.window = gooey.ResourceLimits.large.window;
     profile.text.fonts.mono_variants = &.{ .regular, .semibold };
     profile.text.input.bytes_max = 256;
     break :blk profile;
