@@ -175,8 +175,10 @@ pub const ShapedRunCache = struct {
             return;
         }
 
-        for (run.glyphs) |g| {
-            if (g.font_ref != null) {
+        // Interned fallback fonts outlive every entry (`clearCaches` releases them only
+        // after clearing this cache), but a font the run owns dies with the run.
+        for (run.glyphs) |glyph| {
+            if (glyph.font_owned) {
                 return;
             }
         }
@@ -611,6 +613,12 @@ else if (is_windows)
 else
     backend.CoreTextShaper;
 
+/// Only CoreText substitutes fallback fonts into shaped runs; the other backends shape in
+/// the loaded faces alone and leave `ShapedGlyph.font_ref` null.
+const interns_fallback_fonts = !is_synthetic and !is_wasm and !is_linux and !is_windows;
+
+const FallbackFontTable = if (interns_fallback_fonts) backend.FallbackFontTable else void;
+
 pub const run_codepoint_count_max = @import("../core/limits.zig").run_codepoint_count_max;
 
 pub const FontFace = font_face_mod.FontFace;
@@ -644,6 +652,9 @@ pub const TextSystem = struct {
     shape_cache: ShapedRunCache,
     measure_cache: MeasureCache,
     text_size_cache: TextSizeCache,
+    /// The fallback fonts glyphs in shaped runs, the shaped-run cache and the glyph cache
+    /// name. They stay retained until `clearCaches` has emptied both caches.
+    fallback_fonts: FallbackFontTable,
     io: std.Io,
     shape_cache_mutex: std.Io.Mutex,
     glyph_cache_mutex: std.Io.Mutex,
@@ -710,6 +721,12 @@ pub const TextSystem = struct {
         self.measure_cache = try MeasureCache.init(text_limits.measure_slot_count_max);
         errdefer self.measure_cache.deinit();
         self.text_size_cache = try TextSizeCache.init(text_limits.text_size_slot_count_max);
+        errdefer self.text_size_cache.deinit();
+        if (interns_fallback_fonts) {
+            try self.fallback_fonts.init(text_limits.fallback_font_count_max);
+        } else {
+            self.fallback_fonts = {};
+        }
         self.shape_cache_mutex = .init;
         self.glyph_cache_mutex = .init;
 
@@ -742,6 +759,7 @@ pub const TextSystem = struct {
         self.shape_cache.deinit();
         self.measure_cache.deinit();
         self.text_size_cache.deinit();
+        if (interns_fallback_fonts) self.fallback_fonts.deinit();
         self.* = undefined;
     }
 
@@ -865,6 +883,9 @@ pub const TextSystem = struct {
         self.shape_cache.clear();
         self.measure_cache.clear();
         self.text_size_cache.clear();
+        // Fallback fonts depend on the faces just loaded. No cache names one any more, and
+        // fonts load only between frames, so no shaped run does either.
+        if (interns_fallback_fonts) self.fallback_fonts.releaseAll();
         self.shape_cache_mutex.unlock(self.io);
     }
 
@@ -994,7 +1015,10 @@ pub const TextSystem = struct {
         std.debug.assert(self.shaper != null);
 
         const start_ts = if (!is_wasm) std.Io.Timestamp.now(self.io, .awake) else std.Io.Timestamp.zero;
-        const result = try self.shaper.?.shape(face, text, self.run_allocator);
+        const result = if (interns_fallback_fonts)
+            try self.shaper.?.shape(face, text, self.run_allocator, &self.fallback_fonts)
+        else
+            try self.shaper.?.shape(face, text, self.run_allocator);
         const end_ts = if (!is_wasm) std.Io.Timestamp.now(self.io, .awake) else std.Io.Timestamp.zero;
 
         std.debug.assert(result.width >= 0);
@@ -1214,7 +1238,23 @@ pub const TextSystem = struct {
         const frame = self.cache.frameCurrent();
         for (0..glyphs.len) |i| {
             if (glyphs[i].font_ref) |fallback_font| {
-                out_cached[i] = try self.cache.getOrRenderFallback(fallback_font, glyphs[i].glyph_id, font_size, subpixel_xs[i], 0);
+                if (glyphs[i].font_owned) {
+                    out_cached[i] = try self.cache.renderFallbackUncached(
+                        fallback_font,
+                        glyphs[i].glyph_id,
+                        font_size,
+                        subpixel_xs[i],
+                        0,
+                    );
+                } else {
+                    out_cached[i] = try self.cache.getOrRenderFallback(
+                        fallback_font,
+                        glyphs[i].glyph_id,
+                        font_size,
+                        subpixel_xs[i],
+                        0,
+                    );
+                }
             } else {
                 var key = key_base;
                 key.glyph_id = glyphs[i].glyph_id;
@@ -1996,6 +2036,208 @@ test "glyph cache hits protect their shelf in every frame they are used" {
     var current: [128 * 128]u8 = undefined;
     const current_len = copyRegion(atlas, again.region, &current);
     try testing.expectEqualSlices(u8, saved[0..saved_len], current[0..current_len]);
+}
+
+/// A text system over a CPU atlas with one registered upload consumer, for tests that run
+/// frames the way a window does.
+const FallbackFixture = struct {
+    uploads: atlas_mod.AtlasUploads,
+    text_system: TextSystem,
+
+    const consumer: usize = 1;
+    const cjk_text = "聖誕節行銷方案";
+
+    fn init(self: *FallbackFixture, text_limits: *const TextLimits) !void {
+        const testing = std.testing;
+        try self.uploads.init(testing.allocator, testing.io, .{
+            .storage = .cpu_texture,
+            .upload_bytes_frame_max = 256 * 1024,
+            .consumer_count_max = 1,
+        });
+        errdefer self.uploads.deinit();
+        self.uploads.registerConsumer(consumer);
+        errdefer self.uploads.unregisterConsumer(consumer);
+        try self.text_system.initInPlace(testing.allocator, 2.0, testing.io, text_limits, .{
+            .size = 512,
+            .uploads = &self.uploads,
+        });
+        errdefer self.text_system.deinit();
+        try self.text_system.loadSystemFont(.sans_serif, 16);
+    }
+
+    fn deinit(self: *FallbackFixture) void {
+        self.text_system.deinit();
+        self.uploads.unregisterConsumer(consumer);
+        self.uploads.deinit();
+    }
+
+    /// One frame: shape `text` (or hit the shaped-run cache) and resolve its glyphs.
+    fn frame(self: *FallbackFixture, text: []const u8) !void {
+        _ = self.uploads.beginFrame(consumer);
+        var buffer: [ShapedRunCache.MAX_GLYPHS_PER_ENTRY]ShapedGlyph = undefined;
+        var run = try self.text_system.shapeTextInto(.app, text, .regular, null, &buffer);
+        defer if (run.owned) run.deinit(self.text_system.run_allocator);
+        try std.testing.expect(run.glyphs.len > 0);
+        var subpixels: [ShapedRunCache.MAX_GLYPHS_PER_ENTRY]u8 = @splat(0);
+        var resolved: [ShapedRunCache.MAX_GLYPHS_PER_ENTRY]CachedGlyph = undefined;
+        try self.text_system.resolveGlyphBatch(
+            .app,
+            run.glyphs,
+            .regular,
+            16,
+            subpixels[0..run.glyphs.len],
+            resolved[0..run.glyphs.len],
+        );
+        _ = self.uploads.consumeBegin(consumer);
+        self.uploads.consumeEnd(consumer);
+    }
+};
+
+test "shaping the same CJK text again names the same fallback font, and the run caches" {
+    if (interns_fallback_fonts) try testFallbackFontStable() else return error.SkipZigTest;
+}
+
+/// Shapes CJK text, drops the shaped-run cache so CoreText lays it out again (handing out
+/// new CTFont objects), and checks both runs name one interned font and the run is cached.
+fn testFallbackFontStable() !void {
+    const testing = std.testing;
+    const ct = backend.bindings;
+    const fixture = try testing.allocator.create(FallbackFixture);
+    defer testing.allocator.destroy(fixture);
+    try fixture.init(&TextLimits.standard);
+    defer fixture.deinit();
+    const text_system = &fixture.text_system;
+    const text = FallbackFixture.cjk_text;
+
+    var first = try text_system.shapeText(.app, text, .regular, null);
+    defer first.deinit(testing.allocator);
+    const font = first.glyphs[0].font_ref orelse return error.TestUnexpectedResult;
+    for (first.glyphs) |glyph| try testing.expectEqual(font, glyph.font_ref.?);
+    try testing.expect(!first.glyphs[0].font_owned);
+    try testing.expectEqual(@as(u32, 1), text_system.shape_cache.entry_count);
+    const retains = ct.CFGetRetainCount(font);
+
+    text_system.shape_cache.clear();
+    var second = try text_system.shapeText(.app, text, .regular, null);
+    for (second.glyphs) |glyph| try testing.expectEqual(font, glyph.font_ref.?);
+    second.deinit(testing.allocator);
+    try testing.expectEqual(retains, ct.CFGetRetainCount(font));
+    try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
+
+    const face = text_system.faceFor(.app, .regular);
+    const key = ShapedRunKey.init(text, @intFromPtr(face), face.metrics.point_size);
+    const cached = text_system.shape_cache.get(key) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(first.glyphs.len, cached.glyphs.len);
+    for (cached.glyphs) |glyph| try testing.expectEqual(font, glyph.font_ref.?);
+}
+
+test "frames of the same CJK text stop adding glyph cache entries after the first" {
+    if (interns_fallback_fonts) try testFallbackGlyphsCached() else return error.SkipZigTest;
+}
+
+/// Runs many frames over the same CJK text. The first frame rasterizes each fallback glyph;
+/// later frames must hit the glyph and shaped-run caches, so nothing grows.
+fn testFallbackGlyphsCached() !void {
+    const testing = std.testing;
+    const fixture = try testing.allocator.create(FallbackFixture);
+    defer testing.allocator.destroy(fixture);
+    try fixture.init(&TextLimits.standard);
+    defer fixture.deinit();
+    const text_system = &fixture.text_system;
+
+    try fixture.frame(FallbackFixture.cjk_text);
+    const glyph_entry_count = text_system.cache.entry_count;
+    const glyph_high_water = text_system.cache.entry_high_water;
+    try testing.expect(glyph_entry_count > 0);
+    try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
+
+    var frame_index: u32 = 0;
+    while (frame_index < 64) : (frame_index += 1) {
+        try fixture.frame(FallbackFixture.cjk_text);
+    }
+    try testing.expectEqual(glyph_entry_count, text_system.cache.entry_count);
+    try testing.expectEqual(glyph_high_water, text_system.cache.entry_high_water);
+    try testing.expectEqual(@as(u32, 1), text_system.shape_cache.entry_count);
+    try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
+}
+
+test "a full fallback font table draws further fonts uncached and balances their retains" {
+    if (interns_fallback_fonts) try testFallbackFontTableFull() else return error.SkipZigTest;
+}
+
+/// With room for one fallback font, CJK text interns it and emoji in the same run gets its
+/// own per-glyph references: the run is not cached, its glyphs add no glyph cache entries,
+/// and `deinit` releases exactly the references shaping took.
+fn testFallbackFontTableFull() !void {
+    const testing = std.testing;
+    const ct = backend.bindings;
+    var text_limits = TextLimits.standard;
+    text_limits.fallback_font_count_max = 1;
+    const fixture = try testing.allocator.create(FallbackFixture);
+    defer testing.allocator.destroy(fixture);
+    try fixture.init(&text_limits);
+    defer fixture.deinit();
+    const text_system = &fixture.text_system;
+    const text = "聖誕\u{1F600}\u{1F600}";
+
+    var run = try text_system.shapeText(.app, text, .regular, null);
+    var owned_count: u32 = 0;
+    var owned_font: ?*anyopaque = null;
+    for (run.glyphs) |glyph| {
+        if (!glyph.font_owned) continue;
+        owned_count += 1;
+        owned_font = glyph.font_ref.?;
+    }
+    try testing.expectEqual(@as(u32, 2), owned_count);
+    try testing.expect(!run.glyphs[0].font_owned);
+    try testing.expect(run.glyphs[0].font_ref != null);
+    try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
+    try testing.expect(text_system.fallback_fonts.full_reported);
+    try testing.expectEqual(@as(u32, 0), text_system.shape_cache.entry_count);
+
+    _ = ct.CFRetain(owned_font.?);
+    defer ct.CFRelease(owned_font.?);
+    const retains = ct.CFGetRetainCount(owned_font.?);
+    run.deinit(testing.allocator);
+    try testing.expectEqual(retains - owned_count, ct.CFGetRetainCount(owned_font.?));
+
+    try fixture.frame(text);
+    const glyph_entry_count = text_system.cache.entry_count;
+    try fixture.frame(text);
+    try fixture.frame(text);
+    try testing.expectEqual(glyph_entry_count, text_system.cache.entry_count);
+    try testing.expectEqual(@as(u32, 0), text_system.shape_cache.entry_count);
+}
+
+test "reloading the font releases interned fallback fonts with the caches naming them" {
+    if (interns_fallback_fonts) try testFallbackFontsReleased() else return error.SkipZigTest;
+}
+
+fn testFallbackFontsReleased() !void {
+    const testing = std.testing;
+    const ct = backend.bindings;
+    const fixture = try testing.allocator.create(FallbackFixture);
+    defer testing.allocator.destroy(fixture);
+    try fixture.init(&TextLimits.standard);
+    defer fixture.deinit();
+    const text_system = &fixture.text_system;
+
+    try fixture.frame(FallbackFixture.cjk_text);
+    try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
+    const font = text_system.fallback_fonts.fonts[0];
+    _ = ct.CFRetain(font);
+    defer ct.CFRelease(font);
+    const retains = ct.CFGetRetainCount(font);
+
+    try text_system.loadSystemFont(.sans_serif, 18);
+    try testing.expectEqual(@as(u32, 0), text_system.fallback_fonts.count);
+    try testing.expectEqual(retains - 1, ct.CFGetRetainCount(font));
+    try testing.expectEqual(@as(u32, 0), text_system.cache.entry_count);
+    try testing.expectEqual(@as(u32, 0), text_system.shape_cache.entry_count);
+
+    try fixture.frame(FallbackFixture.cjk_text);
+    try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
+    try testing.expect(!ct.CFEqual(font, text_system.fallback_fonts.fonts[0]));
 }
 
 fn copyRegion(atlas: *const Atlas, region: atlas_mod.Region, out: []u8) usize {

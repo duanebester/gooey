@@ -2,13 +2,11 @@ const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("../platform/mod.zig");
 const is_wasm = platform.is_wasm;
-/// CoreText owns the font references in shaped runs on every Apple platform.
+/// Font references in shaped runs are CoreText fonts on every Apple platform.
 const is_apple = builtin.os.tag.isDarwin();
 
 pub const SUBPIXEL_VARIANTS_X: u8 = 4;
 pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
-
-pub const MAX_FALLBACK_FONTS_PER_RUN: usize = 16;
 
 pub const SystemFont = enum {
     monospace,
@@ -192,7 +190,13 @@ pub const ShapedGlyph = struct {
     x_advance: f32,
     y_advance: f32,
     cluster: u32,
+    /// The fallback font the glyph is drawn in, null for the face that was shaped. The
+    /// CoreText shaper points it at a font interned in the text system's fallback font
+    /// table, which outlives every run and cache entry naming it.
     font_ref: ?*anyopaque = null,
+    /// Whether the run holds its own reference to `font_ref`, released by `ShapedRun.deinit`:
+    /// set only when the fallback font table was full. Such glyphs are never cached.
+    font_owned: bool = false,
     is_color: bool = false,
 };
 
@@ -212,39 +216,28 @@ pub const ShapedRun = struct {
 
     pub fn deinit(self: *ShapedRun, allocator: std.mem.Allocator) void {
         if (!self.owned) {
+            if (std.debug.runtime_safety) {
+                for (self.glyphs) |glyph| std.debug.assert(!glyph.font_owned);
+            }
             self.* = undefined;
             return;
         }
 
         if (self.glyphs.len > 0) {
-            if (is_apple) {
-                var released: [MAX_FALLBACK_FONTS_PER_RUN]usize = @splat(0);
-                var released_count: usize = 0;
-
-                for (self.glyphs) |glyph| {
-                    if (glyph.font_ref) |font_ptr| {
-                        const ptr_val = @intFromPtr(font_ptr);
-                        var already_released = false;
-                        for (released[0..released_count]) |r| {
-                            if (r == ptr_val) {
-                                already_released = true;
-                                break;
-                            }
-                        }
-                        if (!already_released) {
-                            std.debug.assert(released_count < MAX_FALLBACK_FONTS_PER_RUN);
-                            if (released_count < released.len) {
-                                CFRelease(font_ptr);
-                                released[released_count] = ptr_val;
-                                released_count += 1;
-                            }
-                        }
-                    }
-                }
-            }
+            if (is_apple) self.releaseOwnedFonts();
             allocator.free(self.glyphs);
         }
         self.* = undefined;
+    }
+
+    /// One release per glyph that took one reference: interned fonts are not the run's.
+    fn releaseOwnedFonts(self: *const ShapedRun) void {
+        std.debug.assert(self.owned);
+        for (self.glyphs) |glyph| {
+            if (glyph.font_owned) {
+                CFRelease(glyph.font_ref.?);
+            }
+        }
     }
 };
 

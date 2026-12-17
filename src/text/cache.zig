@@ -511,6 +511,29 @@ pub const GlyphCache = struct {
         return rendered.glyph;
     }
 
+    /// Draws a glyph of a fallback font the text system could not intern (its table was
+    /// full) into the atlas without a cache entry: the font's address is not stable, so a
+    /// key holding it could later name another font.
+    pub fn renderFallbackUncached(
+        self: *Self,
+        font_ptr: *anyopaque,
+        glyph_id: u16,
+        font_size: f32,
+        subpixel_x: u8,
+        subpixel_y: u8,
+    ) !CachedGlyph {
+        std.debug.assert(font_size > 0);
+        std.debug.assert(subpixel_x < SUBPIXEL_VARIANTS_X);
+        const rendered = try self.renderFallbackGlyph(
+            font_ptr,
+            glyph_id,
+            font_size,
+            subpixel_x,
+            subpixel_y,
+        );
+        return rendered.glyph;
+    }
+
     fn renderFallbackGlyph(
         self: *Self,
         font_ptr: *anyopaque,
