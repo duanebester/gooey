@@ -1548,6 +1548,11 @@ pub const TextKindLimits = struct {
 pub const TextLimits = struct {
     fonts: FontLimits,
     glyph_cache_count_max: u32,
+    /// Distinct fallback fonts (a font, size and matrix CoreText substitutes for text the
+    /// loaded faces cannot draw: CJK, emoji, symbols) kept alive so glyph and shaped-run
+    /// caches can key on them. Read only by the CoreText backend; past it, glyphs in further
+    /// fallback fonts render without caching.
+    fallback_font_count_max: u32,
     shaped_run_count_max: u32,
     measure_slot_count_max: u32,
     text_size_slot_count_max: u32,
@@ -1558,6 +1563,7 @@ pub const TextLimits = struct {
 
     const cache_field_names = .{
         "glyph_cache_count_max",
+        "fallback_font_count_max",
         "shaped_run_count_max",
         "measure_slot_count_max",
         "text_size_slot_count_max",
@@ -1567,6 +1573,7 @@ pub const TextLimits = struct {
     pub const nano: TextLimits = .{
         .fonts = FontLimits.nano,
         .glyph_cache_count_max = 512,
+        .fallback_font_count_max = 16,
         .shaped_run_count_max = 64,
         .measure_slot_count_max = 256,
         .text_size_slot_count_max = 256,
@@ -1583,6 +1590,7 @@ pub const TextLimits = struct {
     pub const small: TextLimits = .{
         .fonts = FontLimits.small,
         .glyph_cache_count_max = 1_024,
+        .fallback_font_count_max = 32,
         .shaped_run_count_max = 128,
         .measure_slot_count_max = 1_024,
         .text_size_slot_count_max = 1_024,
@@ -1594,6 +1602,7 @@ pub const TextLimits = struct {
     pub const standard: TextLimits = .{
         .fonts = FontLimits.standard,
         .glyph_cache_count_max = 4_096,
+        .fallback_font_count_max = 64,
         .shaped_run_count_max = 256,
         .measure_slot_count_max = 2_048,
         .text_size_slot_count_max = 4_096,
@@ -1605,6 +1614,7 @@ pub const TextLimits = struct {
     pub const large: TextLimits = .{
         .fonts = FontLimits.large,
         .glyph_cache_count_max = 8_192,
+        .fallback_font_count_max = 128,
         .shaped_run_count_max = 512,
         .measure_slot_count_max = 4_096,
         .text_size_slot_count_max = 8_192,
@@ -1616,6 +1626,7 @@ pub const TextLimits = struct {
     pub const ceiling: TextLimits = .{
         .fonts = FontLimits.ceiling,
         .glyph_cache_count_max = 16_384,
+        .fallback_font_count_max = 256,
         .shaped_run_count_max = 1_024,
         .measure_slot_count_max = 16_384,
         .text_size_slot_count_max = 65_536,
@@ -2358,6 +2369,7 @@ test "check bounds the menu budget by its ceilings, the app menu, and the item c
 test "check bounds each text cache field by its ceiling and its relationships" {
     inline for (.{
         "glyph_cache_count_max",
+        "fallback_font_count_max",
         "shaped_run_count_max",
         "measure_slot_count_max",
         "text_size_slot_count_max",

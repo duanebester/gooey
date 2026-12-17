@@ -288,7 +288,10 @@ bridge hold `a11y.element_count_max` nodes (128 at `nano` to 8,192 at `large`). 
 system's caches are `text.glyph_cache_count_max` glyphs, `text.shaped_run_count_max` shaped
 runs, `text.measure_slot_count_max` widths and `text.text_size_slot_count_max` sizes of
 measured texts; a frame that draws more distinct glyphs than
-its glyph cache holds panics and names the field. The SVG and image caches hold
+its glyph cache holds panics and names the field. On Apple platforms
+`text.fallback_font_count_max` fallback fonts (64 at `standard`) back CJK, emoji and symbol
+glyphs; glyphs in fonts past it still draw, uncached, and the first one logs the field.
+The SVG and image caches hold
 `atlas.svg_entry_count_max` icons and `atlas.image_entry_count_max` images, at least one
 frame's worth, and `atlas.svg_rasterization_count_frame_max` icons rasterize per frame
 (4 at most profiles, 16 at `large`); the rest fill in over later frames. At most
