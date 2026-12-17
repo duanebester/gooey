@@ -6,6 +6,7 @@ const actions = @import("actions_example");
 const grid_layout = @import("grid_layout_example");
 const text_truncation = @import("text_truncation_example");
 const shaders = @import("shaders_example");
+const components = @import("components_example");
 const trace_mod = @import("trace.zig");
 const traces = @import("traces.zig");
 
@@ -195,6 +196,10 @@ pub fn captureGrid(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer) !
 
 pub fn captureShaders(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer) !void {
     try capture(allocator, io, shaders.App, &traces.shaders, out);
+}
+
+pub fn captureComponents(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer) !void {
+    try capture(allocator, io, components.App, &traces.components, out);
 }
 
 pub fn captureTruncation(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer) !void {

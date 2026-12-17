@@ -20,4 +20,5 @@ pub const Workload = enum {
     animation,
     scroll_axes,
     chat,
+    components,
 };

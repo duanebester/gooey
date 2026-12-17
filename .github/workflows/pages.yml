@@ -1,9 +1,9 @@
 # =============================================================================
 # Gooey site (GitHub Pages)
 # =============================================================================
-# Builds the todo example for the browser (`zig build wasm`) into a Pages
-# artifact and reports its size. The showcase tutorial that was to take this
-# role is deferred.
+# Builds the todo example (`zig build wasm`, served at /) and the components
+# gallery (`zig build wasm-components`, served at /components/) into one Pages
+# artifact and reports their sizes.
 #
 # Deployment is off until the repository owner opts in:
 #   1. Settings -> Pages -> Source: GitHub Actions.
@@ -21,6 +21,8 @@ on:
       - "web/**"
       - "src/platform/web/**"
       - "src/examples/todo.zig"
+      - "src/examples/components.zig"
+      - "components/**"
       - "assets/**"
       - "build.zig"
       - ".github/workflows/pages.yml"
@@ -66,6 +68,9 @@ jobs:
       - name: Build browser todo
         run: zig build wasm -Dskip-shader-compile=true
 
+      - name: Build components gallery
+        run: zig build wasm-components -Dskip-shader-compile=true
+
       - name: Report site size
         run: |
           {
@@ -73,7 +78,7 @@ jobs:
             echo
             echo "| File | Raw bytes | gzip -9 bytes |"
             echo "| --- | ---: | ---: |"
-            for file in app.wasm index.html; do
+            for file in app.wasm index.html components/app.wasm components/index.html; do
               raw=$(stat --format=%s "zig-out/web/${file}")
               compressed=$(gzip -9 --stdout "zig-out/web/${file}" | wc --bytes)
               echo "| \`${file}\` | ${raw} | ${compressed} |"

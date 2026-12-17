@@ -357,10 +357,37 @@ pub const TodoModel = struct {
             return;
         }
         const plain = !chord.modifiers.ctrl and !chord.modifiers.alt and !chord.modifiers.cmd;
+        if (plain) {
+            if (radioStep(chord.key)) |step| {
+                return self.stepFilter(frame, focused, step);
+            }
+        }
         const activates = chord.key == .@"return" or chord.key == .space;
         if (plain and activates and frame.hits[focused].on_click != records.index_none) {
             self.activate(frame, frame.hits[focused].id);
         }
+    }
+
+    // Arrow keys on a focused segment select and focus its neighbor, wrapping at the ends.
+    fn stepFilter(self: *TodoModel, frame: *const records.Frame, focused: u32, step: i8) void {
+        assert(focused < frame.hit_count);
+        assert(step == 1 or step == -1);
+        const node = findA11y(frame, frame.hits[focused].id) orelse return;
+        if (node.role != .radio) return;
+        const count: u32 = @typeInfo(todo.Filter).@"enum".field_names.len;
+        const position = @backingInt(controlOf(frame, node.id).filter);
+        assert(position < count);
+        const target = if (step > 0) (position + 1) % count else (position + count - 1) % count;
+        self.filter = @fromBackingInt(@intCast(target));
+        const names = [_][]const u8{ "All", "Active", "Done" };
+        for (frame.a11y[0..frame.a11y_count]) |*other| {
+            if (other.role != .radio) continue;
+            const other_name = frame.text(other.name) orelse continue;
+            if (!std.mem.eql(u8, other_name, names[target])) continue;
+            self.focus = other.id;
+            return;
+        }
+        std.debug.panic("vopr model: no {s} segment to focus", .{names[target]});
     }
 
     fn edit(self: *TodoModel, chord: Action.Chord) void {
@@ -809,11 +836,14 @@ fn controlOf(frame: *const records.Frame, id: ElementId) TodoModel.Control {
     const name = frame.text(node.name) orelse "";
     switch (node.role) {
         .checkbox => return .{ .toggle = rowOf(frame, node, .checkbox, null) },
-        .button => {
-            if (std.mem.eql(u8, name, "Add")) return .add;
+        // Filter segments are radios that the rendered SegmentedControl names by label.
+        .radio => {
             if (std.mem.eql(u8, name, "All")) return .{ .filter = .all };
             if (std.mem.eql(u8, name, "Active")) return .{ .filter = .active };
             if (std.mem.eql(u8, name, "Done")) return .{ .filter = .done };
+        },
+        .button => {
+            if (std.mem.eql(u8, name, "Add")) return .add;
             if (std.mem.eql(u8, name, "Clear completed")) return .clear_completed;
             if (std.mem.eql(u8, name, "Delete")) {
                 return .{ .delete = rowOf(frame, node, .button, "Delete") };
@@ -822,6 +852,14 @@ fn controlOf(frame: *const records.Frame, id: ElementId) TodoModel.Control {
         else => {},
     }
     std.debug.panic("vopr model: clicked an unknown control: {t} \"{s}\"", .{ node.role, name });
+}
+
+fn radioStep(key_code: input.KeyCode) ?i8 {
+    return switch (key_code) {
+        .down, .right => 1,
+        .up, .left => -1,
+        else => null,
+    };
 }
 
 fn rowOf(

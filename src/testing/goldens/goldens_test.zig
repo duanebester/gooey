@@ -47,6 +47,11 @@ test "core shaders matches its golden" {
     try expectGolden("core_shaders", @embedFile("core_shaders.txt"), core.captureShaders);
 }
 
+test "core components matches its golden" {
+    const golden = @embedFile("core_components.txt");
+    try expectGolden("core_components", golden, core.captureComponents);
+}
+
 test "a replayed trace is byte-identical" {
     const first = try std.testing.allocator.alloc(u8, golden_bytes_max);
     defer std.testing.allocator.free(first);

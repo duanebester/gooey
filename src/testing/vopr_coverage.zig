@@ -59,6 +59,25 @@ const chat_minimum = .{
     .other_station_views = 1,
 };
 
+const components_minimum = .{
+    .theme_switches = 10,
+    .size_switches = 10,
+    .presses = 10,
+    .disabled_presses = 1,
+    .mid_press_disables = 5,
+    .focus_removals = 5,
+    .typeaheads = 10,
+    .combobox_filters = 10,
+    .option_reorders = 10,
+    .tab_switches = 10,
+    .dialogs_confirmed = 5,
+    .dialogs_cancelled = 5,
+    .toasts_full = 5,
+    .toast_refusals = 5,
+    .toast_expiries = 5,
+    .contrast_checks = 1000,
+};
+
 const scroll_axes_minimum = .{
     .touch_cancels = 10,
     .recoveries = 10,
@@ -97,6 +116,7 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
         },
         .todo => .{ .toggles = 1, .deletes = 1 },
         .chat => chat_minimum,
+        .components => components_minimum,
         .drag_drop => .{ .drags_completed = 10, .drags_cancelled = 10, .clicks = 10 },
         .virtual_list => .{ .tops = 1, .bottoms = 1, .jumps = 1, .frames_covered = 10 },
         .splitter => .{ .drags_moved = 10, .cancels = 10, .presses_during_capture = 1 },

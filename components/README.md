@@ -3,6 +3,9 @@
 Library controls (`components.Button`, `components.TextInput`, ...) and the
 Lucide icon set (`components.Lucide`).
 
+Try every control live in the [components gallery](https://duanebester.github.io/gooey/components/), built from
+`src/examples/components.zig` with `zig build wasm-components`.
+
 ```zig
 const gooey = @import("gooey");
 const components = @import("gooey-components");

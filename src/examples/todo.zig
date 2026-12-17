@@ -10,6 +10,7 @@ const Cx = gooey.Cx;
 const Button = components.Button;
 const Checkbox = components.Checkbox;
 const TextInput = components.TextInput;
+const SegmentedControl = components.SegmentedControl;
 
 const todo_count_max = 64;
 const todo_bytes_max = 128;
@@ -171,28 +172,17 @@ fn todoList(cx: *Cx) void {
     } }, .{TodoItems{}}));
 }
 
+const filter_labels = [_][]const u8{ "All", "Active", "Done" };
+
 const FilterBar = struct {
     pub fn render(_: FilterBar, cx: *Cx) void {
         const s = cx.state(State);
-        cx.render(ui.row(.{ .gap = 8 }, .{
-            FilterButton{ .label = "All", .filter = .all, .active = s.filter == .all },
-            FilterButton{ .label = "Active", .filter = .active, .active = s.filter == .active },
-            FilterButton{ .label = "Done", .filter = .done, .active = s.filter == .done },
-        }));
-    }
-};
-
-const FilterButton = struct {
-    label: []const u8,
-    filter: Filter,
-    active: bool,
-
-    pub fn render(self: FilterButton, cx: *Cx) void {
-        cx.render(Button{
-            .label = self.label,
+        cx.render(SegmentedControl{
+            .key = "filter",
+            .options = components.choices(&filter_labels, State.setFilter),
+            .selected = @backingInt(s.filter),
             .size = .small,
-            .variant = if (self.active) .primary else .secondary,
-            .on_click = cx.on(State.setFilter, .{ .arg = self.filter }),
+            .accessible_name = "Show",
         });
     }
 };

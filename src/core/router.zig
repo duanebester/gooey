@@ -113,7 +113,7 @@ pub const Query = struct {
                     if (state.scrollbarAt(point.x, point.y) != null) return true;
                 }
             }
-            index = record.parent;
+            index = modalParent(frame, record);
         }
         return false;
     }
@@ -403,7 +403,7 @@ fn startTouchScroll(window: *Window, touch: *const touch_mod.Touch) bool {
                 }
             }
         }
-        index = record.parent;
+        index = modalParent(frame, record);
     }
     return false;
 }
@@ -1289,8 +1289,30 @@ fn wheel(window: *Window, event: *const input.InputEvent, point: Point) void {
         if (record.scroll) {
             if (scrollBox(window, record.id, &event.scroll)) return;
         }
-        index = record.parent;
+        index = modalParent(frame, record);
     }
+}
+
+/// The record's parent for scrolling, or none when the parent lies behind the modal
+/// layer. A modal anchored to the window keeps its build-tree parent, so a wheel or finger
+/// over the modal must not scroll the content it covers.
+fn modalParent(frame: *const records.Frame, record: *const records.HitRecord) u32 {
+    assert(frame.modal_hit_start <= frame.hit_count);
+    const parent = record.parent;
+    if (parent == index_none) return index_none;
+    assert(parent < frame.hit_count);
+    if (parent < frame.modal_hit_start) {
+        if (frameIndexOf(frame, record) >= frame.modal_hit_start) return index_none;
+    }
+    return parent;
+}
+
+fn frameIndexOf(frame: *const records.Frame, record: *const records.HitRecord) u32 {
+    const base = @intFromPtr(frame.hits.ptr);
+    const offset = @intFromPtr(record) - base;
+    const index: u32 = @intCast(@divExact(offset, @sizeOf(records.HitRecord)));
+    assert(index < frame.hit_count);
+    return index;
 }
 
 fn scrollBox(window: *Window, id: ElementId, scroll: *const input.ScrollEvent) bool {

@@ -1,0 +1,336 @@
+trace components 760x540@2.00
+
+== step 0: initial frame
+packed 1520x1080@2.00 clear=#eff1f5ff
+  quad (0.00 0.00 760.00 540.00) fill=#eff1f5ff
+  glyphs n=18 (40.00 25.00 138.00 8.50) color=#1e66f5ff hash=33fbac32 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=17 (40.00 49.50 258.50 20.50) color=#4c4f69ff hash=e18132d0 clip=(0.00 0.00 760.00 540.00)
+  quad (360.00 46.40 236.00 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=5 (372.00 56.00 36.50 11.50) color=#4c4f69ff hash=f5f38156 clip=(0.00 0.00 760.00 540.00)
+  svg (568.00 56.00 16.00 16.00) fill=#00000000 stroke=#4c4f69a6 clip=(0.00 0.00 760.00 540.00)
+  quad (604.00 46.40 116.00 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=6 (616.00 56.00 52.00 11.50) color=#4c4f69ff hash=4feb2f8d clip=(0.00 0.00 760.00 540.00)
+  svg (692.00 56.00 16.00 16.00) fill=#00000000 stroke=#4c4f69a6 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=41 (40.00 91.50 270.00 10.00) color=#6c6f85ff hash=71db5362 clip=(0.00 0.00 760.00 540.00)
+  quad (40.00 123.20 680.00 99.20) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=14 (56.00 140.50 111.00 11.50) color=#4c4f69ff hash=b31a0122 clip=(0.00 0.00 760.00 540.00)
+  quad (56.00 170.40 365.60 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=16 (69.00 181.50 115.00 11.50) color=#4c4f69ff hash=28467879 clip=(69.00 178.40 339.60 20.00)
+  quad (429.60 170.40 152.00 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=10 (441.50 180.00 69.00 11.50) color=#4c4f69ff hash=a45a96c0 clip=(0.00 0.00 760.00 540.00)
+  svg (553.50 180.00 16.00 16.00) fill=#00000000 stroke=#4c4f69a6 clip=(0.00 0.00 760.00 540.00)
+  quad (589.60 170.40 114.40 36.00) fill=#1e66f5ff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=13 (601.50 180.00 89.00 11.50) color=#ffffffff hash=eb7edb01 clip=(0.00 0.00 760.00 540.00)
+  quad (40.00 238.40 680.00 139.80) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=7 (56.00 255.50 62.50 11.50) color=#4c4f69ff hash=957b5a30 clip=(0.00 0.00 760.00 540.00)
+  quad (56.00 285.60 83.20 36.00) fill=#1e66f5ff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=6 (68.00 295.00 49.50 11.50) color=#ffffffff hash=9b4b47bf clip=(0.00 0.00 760.00 540.00)
+  quad (147.20 285.60 98.40 36.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=9 (159.00 295.00 73.00 11.50) color=#4c4f69ff hash=bd0dbf18 clip=(0.00 0.00 760.00 540.00)
+  quad (253.60 285.60 74.40 36.00) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=7 (265.50 295.00 49.00 11.50) color=#4c4f69ff hash=146f63b1 clip=(0.00 0.00 760.00 540.00)
+  quad (336.00 285.60 66.40 36.00) fill=#00000000 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=5 (348.00 295.00 40.50 11.50) color=#4c4f69ff hash=d425bcff clip=(0.00 0.00 760.00 540.00)
+  quad (410.40 285.60 74.40 36.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=6 (422.00 295.00 49.00 11.50) color=#ffffffff hash=1a75a44d clip=(0.00 0.00 760.00 540.00)
+  quad (492.80 285.60 82.40 36.00) fill=#1e66f580 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=8 (504.50 295.00 57.00 11.50) color=#ffffffb3 hash=6250c896 clip=(0.00 0.00 760.00 540.00)
+  quad (56.00 333.60 648.00 1.00) fill=#9b9eb14d clip=(0.00 0.00 760.00 540.00)
+  glyphs n=25 (56.00 347.50 142.00 9.50) color=#6c6f85ff hash=861e128f clip=(0.00 0.00 760.00 540.00)
+  quad (40.00 394.20 680.00 99.20) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=16 (56.00 411.50 127.00 11.50) color=#4c4f69ff hash=626775cc clip=(0.00 0.00 760.00 540.00)
+  quad (56.00 441.40 36.00 36.00) fill=#00000000 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  svg (66.00 451.00 16.00 16.00) fill=#00000000 stroke=#4c4f69ff clip=(0.00 0.00 760.00 540.00)
+  quad (100.00 441.40 36.00 36.00) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  svg (110.00 451.00 16.00 16.00) fill=#00000000 stroke=#4c4f69ff clip=(0.00 0.00 760.00 540.00)
+  quad (144.00 441.40 36.00 36.00) fill=#d13d3d80 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  svg (154.00 451.00 16.00 16.00) fill=#00000000 stroke=#ffffffb3 clip=(0.00 0.00 760.00 540.00)
+  quad (212.00 450.20 39.40 18.40) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #1e66f5ff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=3 (220.00 453.00 21.50 8.50) color=#ffffffff hash=8606eaa8 clip=(0.00 0.00 760.00 540.00)
+  quad (259.40 450.20 47.80 18.40) fill=#ccd0daff border=1.00,1.00,1.00,1.00 #ccd0daff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=5 (267.00 453.00 31.00 8.50) color=#4c4f69ff hash=2eab64ff clip=(0.00 0.00 760.00 540.00)
+  quad (315.20 450.20 41.80 18.40) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=4 (323.00 453.00 25.00 8.50) color=#4c4f69ff hash=8502f0c3 clip=(0.00 0.00 760.00 540.00)
+  quad (365.00 450.20 47.80 18.40) fill=#d13d3dff border=1.00,1.00,1.00,1.00 #d13d3dff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=6 (373.00 453.00 30.50 8.50) color=#ffffffff hash=2f78bcba clip=(0.00 0.00 760.00 540.00)
+  quad (40.00 509.40 680.00 242.40) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 760.00 540.00)
+  glyphs n=26 (56.00 526.50 210.50 11.50) color=#4c4f69ff hash=23f92f44 clip=(0.00 0.00 760.00 540.00)
+  quad (750.00 2.00 8.00 536.00) fill=#0000000d radius=4.00,4.00,4.00,4.00
+  quad (750.00 2.00 8.00 143.13) fill=#0000004d radius=4.00,4.00,4.00,4.00
+hits
+  hit (360.00 46.40 236.00 36.00) focus key
+  hit (360.00 46.40 236.00 36.00) click
+  hit (604.00 46.40 116.00 36.00) focus key
+  hit (604.00 46.40 116.00 36.00) click
+  hit (56.00 170.40 365.60 36.00) focus key
+  hit (429.60 170.40 152.00 36.00) focus key
+  hit (429.60 170.40 152.00 36.00) click
+  hit (589.60 170.40 114.40 36.00) click focus
+  hit (56.00 285.60 83.20 36.00) click focus
+  hit (147.20 285.60 98.40 36.00) click focus
+  hit (253.60 285.60 74.40 36.00) click focus
+  hit (336.00 285.60 66.40 36.00) click focus
+  hit (410.40 285.60 74.40 36.00) click focus
+  hit (56.00 441.40 36.00 36.00) click focus
+  hit (100.00 441.40 36.00 36.00) focus
+  hit (56.00 556.60 0.00 0.00) click focus
+  hit (238.40 556.60 0.00 0.00) click focus
+  hit (56.00 627.80 0.00 0.00) click focus key
+  hit (56.00 663.80 0.00 0.00) click focus key
+  hit (56.00 699.80 0.00 0.00) click focus key
+  hit (59.00 840.80 0.00 0.00) click focus key
+  hit (120.40 840.80 0.00 0.00) click focus key
+  hit (173.80 840.80 0.00 0.00) click focus key
+  hit (59.00 1026.80 0.00 0.00) click focus key
+  hit (144.40 1026.80 0.00 0.00) click focus key
+  hit (242.60 1026.80 0.00 0.00) click focus key
+  hit (56.00 1162.60 0.00 0.00) focus key
+  hit (56.00 1325.40 0.00 0.00) focus key
+  hit (472.00 1317.40 0.00 0.00) focus key
+  hit (472.00 1317.40 0.00 0.00) click
+  hit (56.00 1432.60 0.00 0.00) key
+  hit (92.00 1432.60 0.00 0.00) focus key
+  hit (264.00 1432.60 0.00 0.00) key
+  hit (276.00 1432.60 0.00 0.00) focus key
+  hit (428.00 1434.60 0.00 0.00) click focus
+  hit (304.00 1831.00 0.00 0.00) click focus
+  hit (56.00 1946.20 0.00 0.00) click focus
+  hit (198.40 1946.20 0.00 0.00) click focus
+  hit (332.80 1946.20 0.00 0.00) click focus
+  hit (466.40 1946.20 0.00 0.00) click focus
+a11y
+  heading (40.00 47.00 312.00 34.80) name="Component gallery" h1
+  combobox (360.00 46.40 236.00 36.00) name="Theme" value="Light"
+  combobox (604.00 46.40 116.00 36.00) name="Control size" value="Medium"
+  group (40.00 123.20 680.00 99.20) name="Filter buttons"
+    textbox (56.00 170.40 365.60 36.00) name="Button label"
+    combobox (429.60 170.40 152.00 36.00) name="Button state" value="All states"
+    button (589.60 170.40 114.40 36.00) name="Apply filters"
+  group (40.00 238.40 680.00 139.80) name="Button examples"
+    button (56.00 285.60 83.20 36.00) name="Primary"
+    button (147.20 285.60 98.40 36.00) name="Secondary"
+    button (253.60 285.60 74.40 36.00) name="Outline"
+    button (336.00 285.60 66.40 36.00) name="Ghost"
+    button (410.40 285.60 74.40 36.00) name="Danger"
+    button (492.80 285.60 82.40 36.00) name="Disabled" disabled
+  group (40.00 394.20 680.00 99.20) name="Icon examples"
+    button (56.00 441.40 36.00 36.00) name="Star"
+    button (100.00 441.40 36.00 36.00) name="Settings"
+    button (144.00 441.40 36.00 36.00) name="Delete" disabled
+  group (40.00 509.40 680.00 242.40) name="Toggle examples"
+    checkbox (56.00 556.60 90.00 36.00) name="Email me" checked
+    checkbox (154.00 556.60 76.40 36.00) name="Locked" checked disabled
+    switch_ (238.40 556.60 123.20 36.00) name="Dark mode"
+    switch_ (369.60 556.60 126.40 36.00) name="Unavailable" disabled
+    group (56.00 604.60 92.40 131.20) name="Delivery"
+      radio (56.00 627.80 92.40 36.00) name="Standard" checked
+      radio (56.00 663.80 84.40 36.00) name="Express"
+      radio (56.00 699.80 72.40 36.00) name="Pickup"
+  group (40.00 767.80 680.00 192.80) name="Segmented control examples"
+    group (56.00 837.80 184.00 36.00) name="Plan"
+      radio (59.00 840.80 58.40 30.00) name="Free" checked
+      radio (120.40 840.80 50.40 30.00) name="Pro"
+      radio (173.80 840.80 63.20 30.00) name="Team"
+    group (56.00 908.60 184.00 36.00) name="Locked plan" disabled
+      radio (59.00 911.60 58.40 30.00) name="Free" checked disabled
+      radio (120.40 911.60 50.40 30.00) name="Pro" disabled
+      radio (173.80 911.60 63.20 30.00) name="Team" disabled
+  group (40.00 976.60 680.00 122.80) name="Tabs examples"
+    tablist (56.00 1023.80 256.00 36.00) name="Settings"
+      tab (59.00 1026.80 82.40 30.00) name="Account" selected
+      tab (144.40 1026.80 95.20 30.00) name="Password"
+      tab (242.60 1026.80 66.40 30.00) name="Billing"
+    tabpanel (56.00 1067.80 193.05 15.60) name="Account"
+  group (40.00 1115.40 680.00 138.80) name="Text area examples"
+    textarea (56.00 1162.60 320.00 75.60) name="Release notes" value="Release notes are locked.
+Select and copy them."
+    textarea (384.00 1162.60 320.00 75.60) name="Comments" value="Comments are closed." disabled
+  group (40.00 1270.20 680.00 99.20) name="Slider and long select examples"
+    slider (56.00 1325.40 200.00 20.00) name="Volume" value="40"
+    slider (264.00 1325.40 200.00 20.00) name="Locked volume" value="40" disabled
+    combobox (472.00 1317.40 180.00 36.00) name="Fruit" value="Raspberry"
+  group (40.00 1385.40 680.00 99.20) name="Search and combobox examples"
+    textbox (92.00 1432.60 160.00 36.00) name="Search docs..."
+    combobox (264.00 1432.60 200.00 36.00) name="Favorite fruit"
+      textbox (276.00 1432.60 144.00 36.00) name="Favorite fruit"
+      button (428.00 1434.60 32.00 32.00) name="Show options"
+  group (40.00 1500.60 680.00 382.40) name="Feedback examples"
+    status (56.00 1547.80 648.00 64.00) name="Heads up"
+    status (56.00 1623.80 648.00 64.00) name="Saved"
+    alert (56.00 1699.80 648.00 43.20) name="Storage almost full"
+    alert (56.00 1755.00 648.00 64.00) name="Upload failed"
+    progressbar (56.00 1845.00 240.00 8.00) name="Export" value="60%"
+    button (304.00 1831.00 123.20 36.00) name="Show activity"
+  group (40.00 1899.00 680.00 99.20) name="Dialog and toast examples"
+    button (56.00 1946.20 134.40 36.00) name="Archive project"
+    button (198.40 1946.20 126.40 36.00) name="Success toast"
+    button (332.80 1946.20 125.60 36.00) name="Warning toast"
+    button (466.40 1946.20 118.40 36.00) name="Danger toast"
+
+== step 1: hover the gallery
+packed 1520x1080@2.00 clear=#eff1f5ff
+  quad (0.00 0.00 760.00 540.00) fill=#eff1f5ff
+  glyphs n=18 (40.00 25.00 138.00 8.50) color=#1e66f5ff hash=33fbac32 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=17 (40.00 49.50 258.50 20.50) color=#4c4f69ff hash=e18132d0 clip=(0.00 0.00 750.00 540.00)
+  quad (360.00 46.40 236.00 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=5 (372.00 56.00 36.50 11.50) color=#4c4f69ff hash=f5f38156 clip=(0.00 0.00 750.00 540.00)
+  svg (568.00 56.00 16.00 16.00) fill=#00000000 stroke=#4c4f69a6 clip=(0.00 0.00 750.00 540.00)
+  quad (604.00 46.40 116.00 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=6 (616.00 56.00 52.00 11.50) color=#4c4f69ff hash=4feb2f8d clip=(0.00 0.00 750.00 540.00)
+  svg (692.00 56.00 16.00 16.00) fill=#00000000 stroke=#4c4f69a6 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=41 (40.00 91.50 270.00 10.00) color=#6c6f85ff hash=71db5362 clip=(0.00 0.00 750.00 540.00)
+  quad (40.00 123.20 680.00 99.20) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=14 (56.00 140.50 111.00 11.50) color=#4c4f69ff hash=b31a0122 clip=(0.00 0.00 750.00 540.00)
+  quad (56.00 170.40 365.60 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=16 (69.00 181.50 115.00 11.50) color=#4c4f69ff hash=28467879 clip=(69.00 178.40 339.60 20.00)
+  quad (429.60 170.40 152.00 36.00) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=10 (441.50 180.00 69.00 11.50) color=#4c4f69ff hash=a45a96c0 clip=(0.00 0.00 750.00 540.00)
+  svg (553.50 180.00 16.00 16.00) fill=#00000000 stroke=#4c4f69a6 clip=(0.00 0.00 750.00 540.00)
+  quad (589.60 170.40 114.40 36.00) fill=#1e66f5ff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=13 (601.50 180.00 89.00 11.50) color=#ffffffff hash=eb7edb01 clip=(0.00 0.00 750.00 540.00)
+  quad (40.00 238.40 680.00 139.80) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=7 (56.00 255.50 62.50 11.50) color=#4c4f69ff hash=957b5a30 clip=(0.00 0.00 750.00 540.00)
+  quad (56.00 285.60 83.20 36.00) fill=#1e66f5ff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=6 (68.00 295.00 49.50 11.50) color=#ffffffff hash=9b4b47bf clip=(0.00 0.00 750.00 540.00)
+  quad (147.20 285.60 98.40 36.00) fill=#ccd0daff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=9 (159.00 295.00 73.00 11.50) color=#4c4f69ff hash=bd0dbf18 clip=(0.00 0.00 750.00 540.00)
+  quad (253.60 285.60 74.40 36.00) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=7 (265.50 295.00 49.00 11.50) color=#4c4f69ff hash=146f63b1 clip=(0.00 0.00 750.00 540.00)
+  quad (336.00 285.60 66.40 36.00) fill=#00000000 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=5 (348.00 295.00 40.50 11.50) color=#4c4f69ff hash=d425bcff clip=(0.00 0.00 750.00 540.00)
+  quad (410.40 285.60 74.40 36.00) fill=#d13d3dff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=6 (422.00 295.00 49.00 11.50) color=#ffffffff hash=1a75a44d clip=(0.00 0.00 750.00 540.00)
+  quad (492.80 285.60 82.40 36.00) fill=#1e66f580 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=8 (504.50 295.00 57.00 11.50) color=#ffffffb3 hash=6250c896 clip=(0.00 0.00 750.00 540.00)
+  quad (56.00 333.60 648.00 1.00) fill=#9b9eb14d clip=(0.00 0.00 750.00 540.00)
+  glyphs n=25 (56.00 347.50 142.00 9.50) color=#6c6f85ff hash=861e128f clip=(0.00 0.00 750.00 540.00)
+  quad (40.00 394.20 680.00 99.20) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=16 (56.00 411.50 127.00 11.50) color=#4c4f69ff hash=626775cc clip=(0.00 0.00 750.00 540.00)
+  quad (56.00 441.40 36.00 36.00) fill=#00000000 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  svg (66.00 451.00 16.00 16.00) fill=#00000000 stroke=#4c4f69ff clip=(0.00 0.00 750.00 540.00)
+  quad (100.00 441.40 36.00 36.00) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  svg (110.00 451.00 16.00 16.00) fill=#00000000 stroke=#4c4f69ff clip=(0.00 0.00 750.00 540.00)
+  quad (144.00 441.40 36.00 36.00) fill=#d13d3d80 radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  svg (154.00 451.00 16.00 16.00) fill=#00000000 stroke=#ffffffb3 clip=(0.00 0.00 750.00 540.00)
+  svg (188.00 451.00 16.00 16.00) fill=#00000000 stroke=#40a02bff clip=(0.00 0.00 750.00 540.00)
+  quad (212.00 450.20 39.40 18.40) fill=#1e66f5ff border=1.00,1.00,1.00,1.00 #1e66f5ff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=3 (220.00 453.00 21.50 8.50) color=#ffffffff hash=8606eaa8 clip=(0.00 0.00 750.00 540.00)
+  quad (259.40 450.20 47.80 18.40) fill=#ccd0daff border=1.00,1.00,1.00,1.00 #ccd0daff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=5 (267.00 453.00 31.00 8.50) color=#4c4f69ff hash=2eab64ff clip=(0.00 0.00 750.00 540.00)
+  quad (315.20 450.20 41.80 18.40) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=4 (323.00 453.00 25.00 8.50) color=#4c4f69ff hash=8502f0c3 clip=(0.00 0.00 750.00 540.00)
+  quad (365.00 450.20 47.80 18.40) fill=#d13d3dff border=1.00,1.00,1.00,1.00 #d13d3dff radius=8.00,8.00,8.00,8.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=6 (373.00 453.00 30.50 8.50) color=#ffffffff hash=2f78bcba clip=(0.00 0.00 750.00 540.00)
+  quad (40.00 509.40 680.00 242.40) fill=#00000000 border=1.00,1.00,1.00,1.00 #9b9eb14d radius=16.00,16.00,16.00,16.00 clip=(0.00 0.00 750.00 540.00)
+  glyphs n=26 (56.00 526.50 210.50 11.50) color=#4c4f69ff hash=23f92f44 clip=(0.00 0.00 750.00 540.00)
+  quad (750.00 2.00 8.00 536.00) fill=#0000000d radius=4.00,4.00,4.00,4.00
+  quad (750.00 2.00 8.00 143.13) fill=#0000004d radius=4.00,4.00,4.00,4.00
+hits
+  hit (360.00 46.40 236.00 36.00) focus key
+  hit (360.00 46.40 236.00 36.00) click
+  hit (604.00 46.40 116.00 36.00) focus key
+  hit (604.00 46.40 116.00 36.00) click
+  hit (56.00 170.40 365.60 36.00) focus key
+  hit (429.60 170.40 152.00 36.00) focus key
+  hit (429.60 170.40 152.00 36.00) click
+  hit (589.60 170.40 114.40 36.00) click focus
+  hit (56.00 285.60 83.20 36.00) click focus
+  hit (147.20 285.60 98.40 36.00) click focus
+  hit (253.60 285.60 74.40 36.00) click focus
+  hit (336.00 285.60 66.40 36.00) click focus
+  hit (410.40 285.60 74.40 36.00) click focus
+  hit (56.00 441.40 36.00 36.00) click focus
+  hit (100.00 441.40 36.00 36.00) focus
+  hit (56.00 556.60 0.00 0.00) click focus
+  hit (238.40 556.60 0.00 0.00) click focus
+  hit (56.00 627.80 0.00 0.00) click focus key
+  hit (56.00 663.80 0.00 0.00) click focus key
+  hit (56.00 699.80 0.00 0.00) click focus key
+  hit (59.00 840.80 0.00 0.00) click focus key
+  hit (120.40 840.80 0.00 0.00) click focus key
+  hit (173.80 840.80 0.00 0.00) click focus key
+  hit (59.00 1026.80 0.00 0.00) click focus key
+  hit (144.40 1026.80 0.00 0.00) click focus key
+  hit (242.60 1026.80 0.00 0.00) click focus key
+  hit (56.00 1162.60 0.00 0.00) focus key
+  hit (56.00 1325.40 0.00 0.00) focus key
+  hit (472.00 1317.40 0.00 0.00) focus key
+  hit (472.00 1317.40 0.00 0.00) click
+  hit (56.00 1432.60 0.00 0.00) key
+  hit (92.00 1432.60 0.00 0.00) focus key
+  hit (264.00 1432.60 0.00 0.00) key
+  hit (276.00 1432.60 0.00 0.00) focus key
+  hit (428.00 1434.60 0.00 0.00) click focus
+  hit (304.00 1831.00 0.00 0.00) click focus
+  hit (56.00 1946.20 0.00 0.00) click focus
+  hit (198.40 1946.20 0.00 0.00) click focus
+  hit (332.80 1946.20 0.00 0.00) click focus
+  hit (466.40 1946.20 0.00 0.00) click focus
+a11y
+  heading (40.00 47.00 312.00 34.80) name="Component gallery" h1
+  combobox (360.00 46.40 236.00 36.00) name="Theme" value="Light"
+  combobox (604.00 46.40 116.00 36.00) name="Control size" value="Medium"
+  group (40.00 123.20 680.00 99.20) name="Filter buttons"
+    textbox (56.00 170.40 365.60 36.00) name="Button label"
+    combobox (429.60 170.40 152.00 36.00) name="Button state" value="All states"
+    button (589.60 170.40 114.40 36.00) name="Apply filters"
+  group (40.00 238.40 680.00 139.80) name="Button examples"
+    button (56.00 285.60 83.20 36.00) name="Primary"
+    button (147.20 285.60 98.40 36.00) name="Secondary"
+    button (253.60 285.60 74.40 36.00) name="Outline"
+    button (336.00 285.60 66.40 36.00) name="Ghost"
+    button (410.40 285.60 74.40 36.00) name="Danger"
+    button (492.80 285.60 82.40 36.00) name="Disabled" disabled
+  group (40.00 394.20 680.00 99.20) name="Icon examples"
+    button (56.00 441.40 36.00 36.00) name="Star"
+    button (100.00 441.40 36.00 36.00) name="Settings"
+    button (144.00 441.40 36.00 36.00) name="Delete" disabled
+  group (40.00 509.40 680.00 242.40) name="Toggle examples"
+    checkbox (56.00 556.60 90.00 36.00) name="Email me" checked
+    checkbox (154.00 556.60 76.40 36.00) name="Locked" checked disabled
+    switch_ (238.40 556.60 123.20 36.00) name="Dark mode"
+    switch_ (369.60 556.60 126.40 36.00) name="Unavailable" disabled
+    group (56.00 604.60 92.40 131.20) name="Delivery"
+      radio (56.00 627.80 92.40 36.00) name="Standard" checked
+      radio (56.00 663.80 84.40 36.00) name="Express"
+      radio (56.00 699.80 72.40 36.00) name="Pickup"
+  group (40.00 767.80 680.00 192.80) name="Segmented control examples"
+    group (56.00 837.80 184.00 36.00) name="Plan"
+      radio (59.00 840.80 58.40 30.00) name="Free" checked
+      radio (120.40 840.80 50.40 30.00) name="Pro"
+      radio (173.80 840.80 63.20 30.00) name="Team"
+    group (56.00 908.60 184.00 36.00) name="Locked plan" disabled
+      radio (59.00 911.60 58.40 30.00) name="Free" checked disabled
+      radio (120.40 911.60 50.40 30.00) name="Pro" disabled
+      radio (173.80 911.60 63.20 30.00) name="Team" disabled
+  group (40.00 976.60 680.00 122.80) name="Tabs examples"
+    tablist (56.00 1023.80 256.00 36.00) name="Settings"
+      tab (59.00 1026.80 82.40 30.00) name="Account" selected
+      tab (144.40 1026.80 95.20 30.00) name="Password"
+      tab (242.60 1026.80 66.40 30.00) name="Billing"
+    tabpanel (56.00 1067.80 193.05 15.60) name="Account"
+  group (40.00 1115.40 680.00 138.80) name="Text area examples"
+    textarea (56.00 1162.60 320.00 75.60) name="Release notes" value="Release notes are locked.
+Select and copy them."
+    textarea (384.00 1162.60 320.00 75.60) name="Comments" value="Comments are closed." disabled
+  group (40.00 1270.20 680.00 99.20) name="Slider and long select examples"
+    slider (56.00 1325.40 200.00 20.00) name="Volume" value="40"
+    slider (264.00 1325.40 200.00 20.00) name="Locked volume" value="40" disabled
+    combobox (472.00 1317.40 180.00 36.00) name="Fruit" value="Raspberry"
+  group (40.00 1385.40 680.00 99.20) name="Search and combobox examples"
+    textbox (92.00 1432.60 160.00 36.00) name="Search docs..."
+    combobox (264.00 1432.60 200.00 36.00) name="Favorite fruit"
+      textbox (276.00 1432.60 144.00 36.00) name="Favorite fruit"
+      button (428.00 1434.60 32.00 32.00) name="Show options"
+  group (40.00 1500.60 680.00 382.40) name="Feedback examples"
+    status (56.00 1547.80 648.00 64.00) name="Heads up"
+    status (56.00 1623.80 648.00 64.00) name="Saved"
+    alert (56.00 1699.80 648.00 43.20) name="Storage almost full"
+    alert (56.00 1755.00 648.00 64.00) name="Upload failed"
+    progressbar (56.00 1845.00 240.00 8.00) name="Export" value="60%"
+    button (304.00 1831.00 123.20 36.00) name="Show activity"
+  group (40.00 1899.00 680.00 99.20) name="Dialog and toast examples"
+    button (56.00 1946.20 134.40 36.00) name="Archive project"
+    button (198.40 1946.20 126.40 36.00) name="Success toast"
+    button (332.80 1946.20 125.60 36.00) name="Warning toast"
+    button (466.40 1946.20 118.40 36.00) name="Danger toast"

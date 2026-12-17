@@ -105,20 +105,22 @@ pub const State = struct {
         assert(self.draft.len <= limits.text.input.bytes_max);
     }
 
-    pub fn confirm(self: *State) void {
+    pub fn confirm(self: *State, dialog: gooey.ElementId, effects: *gooey.Effects) void {
+        assert(dialog.isKeyed());
         self.confirming = true;
+        effects.focus(components.ConfirmDialog.focus_target(dialog));
     }
 
-    pub fn dismiss(self: *State, input: gooey.ElementId, effects: *gooey.Effects) void {
-        assert(input.isKeyed());
+    // ConfirmDialog returns focus to the composer after either choice.
+    pub fn dismiss(self: *State) void {
+        assert(self.confirming);
         self.confirming = false;
-        effects.focus(input);
     }
 
-    pub fn discard(self: *State, input: gooey.ElementId, effects: *gooey.Effects) void {
-        if (!self.confirming) return;
+    pub fn discard(self: *State) void {
+        assert(self.confirming);
         self.draft = "";
-        self.dismiss(input, effects);
+        self.confirming = false;
     }
 
     fn can_send(self: *const State) bool {
@@ -227,7 +229,7 @@ pub fn render(cx: *Cx) void {
                 .label = "Clear",
                 .variant = .secondary,
                 .disabled = state.draft.len == 0,
-                .on_click = cx.on(State.confirm, .{}),
+                .on_click = cx.on(State.confirm, .{ .arg = log.child(.{ .name = "clear" }) }),
             },
             Button{
                 .label = "Send",
@@ -236,12 +238,17 @@ pub fn render(cx: *Cx) void {
             },
         }),
         ui.text(status(state), .{ .size = 13, .color = .subtext }),
-        components.Modal(Confirm){
+        components.ConfirmDialog{
             .key = "clear",
-            .accessible_name = "Clear draft?",
             .open = state.confirming,
-            .on_close = cx.on(State.dismiss, .{ .arg = input }),
-            .child = .{ .input = input },
+            .title = "Clear draft?",
+            .description = "This removes the unsent note for this station.",
+            .confirm_label = "Discard",
+            .cancel_label = "Keep editing",
+            .danger = true,
+            .on_confirm = cx.on(State.discard, .{}),
+            .on_cancel = cx.on(State.dismiss, .{}),
+            .return_focus = input,
         },
     }));
 }
@@ -255,29 +262,6 @@ fn status(state: *const State) []const u8 {
     if (state.conversations[state.selected].count == sends_max) return "Station log full.";
     return "Offline replay   /   Each message requests the same recorded weather report.";
 }
-
-const Confirm = struct {
-    input: gooey.ElementId,
-
-    pub fn render(self: Confirm, cx: *Cx) void {
-        assert(cx.state(State).confirming);
-        cx.render(ui.box(.{ .style = .{ .gap = 18 } }, .{
-            ui.text("Clear draft?", .{ .size = 21, .weight = .bold }),
-            ui.text("This removes the unsent note for this station.", .{ .size = 15 }),
-            ui.row(.{ .gap = 10 }, .{
-                Button{
-                    .label = "Keep editing",
-                    .on_click = cx.on(State.dismiss, .{ .arg = self.input }),
-                },
-                Button{
-                    .label = "Discard",
-                    .variant = .danger,
-                    .on_click = cx.on(State.discard, .{ .arg = self.input }),
-                },
-            }),
-        }));
-    }
-};
 
 const notes = [_][]const u8{
     "When should we start the exposure?",
@@ -354,12 +338,12 @@ test "drafts survive editor storage reuse and dismissal; discard stays local" {
     defer app.deinitHeadless();
 
     const state = &app.state;
-    const input = gooey.ElementId.root.child(.{ .name = "draft" });
-    var effects = gooey.Effects.init(null, input);
+    const dialog = gooey.ElementId.root.child(.{ .name = "clear" });
+    var effects = gooey.Effects.init(null, dialog);
     var editor: [256]u8 = @splat('a');
     state.draft = &editor;
-    state.confirm();
-    state.dismiss(input, &effects);
+    state.confirm(dialog, &effects);
+    state.dismiss();
     try testing.expect(!state.confirming);
     state.select(1);
     @memset(&editor, 'b');
@@ -368,8 +352,8 @@ test "drafts survive editor storage reuse and dismissal; discard stays local" {
     state.select(0);
     const expected: [256]u8 = @splat('a');
     try testing.expectEqualStrings(&expected, state.draft);
-    state.confirm();
-    state.discard(input, &effects);
+    state.confirm(dialog, &effects);
+    state.discard();
     try testing.expect(!state.can_send());
     state.select(1);
     try testing.expectEqualStrings("bbb", state.draft);
