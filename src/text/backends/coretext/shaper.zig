@@ -46,8 +46,7 @@ pub const CoreTextShaper = struct {
     }
 
     /// Shapes `text` in `face`. Glyphs CoreText draws from a fallback font name that font
-    /// as interned in `fallback_fonts`; when the table is full they hold their own reference
-    /// instead (`ShapedGlyph.font_owned`), released by `ShapedRun.deinit`.
+    /// as interned in `fallback_fonts`, so the run holds no font reference of its own.
     pub fn shape(
         self: *Self,
         face: *const CoreTextFace,
@@ -73,7 +72,6 @@ pub const CoreTextShaper = struct {
 
         var glyph_buffer: std.ArrayList(ShapedGlyph) = .empty;
         defer glyph_buffer.deinit(allocator);
-        errdefer releaseOwnedFonts(glyph_buffer.items);
 
         var total_width: f32 = 0;
         var run_idx: ct.CFIndex = 0;
@@ -207,8 +205,6 @@ pub const CoreTextShaper = struct {
             else
                 @floatCast(positions[i].x - positions[i - 1].x - advances[i - 1].width);
 
-            // An owned font takes one reference per glyph, released one per glyph.
-            if (font.owned) _ = ct.CFRetain(font.ref.?);
             options.glyphs.appendAssumeCapacity(.{
                 .glyph_id = glyphs[i],
                 .x_offset = x_offset,
@@ -217,7 +213,6 @@ pub const CoreTextShaper = struct {
                 .y_advance = @floatCast(advances[i].height),
                 .cluster = cluster,
                 .font_ref = font.ref,
-                .font_owned = font.owned,
                 .is_color = font.is_color,
             });
             width += @floatCast(advances[i].width);
@@ -227,15 +222,13 @@ pub const CoreTextShaper = struct {
 };
 
 const RunFont = struct {
-    /// Null for the shaped face itself.
+    /// Null for the shaped face itself; otherwise the interned fallback font.
     ref: ?ct.CTFontRef,
-    /// Whether each glyph must take its own reference to `ref` (the table was full).
-    owned: bool,
     is_color: bool,
 };
 
 /// The font a CoreText run draws in. A fallback font resolves to its interned copy, which
-/// glyph caches can key on; past the table's capacity it stays the run's own font.
+/// glyph caches can key on.
 fn runFont(
     run: ct.CTRunRef,
     face: *const CoreTextFace,
@@ -243,26 +236,16 @@ fn runFont(
 ) RunFont {
     const attributes = ct.CTRunGetAttributes(run);
     const value = ct.CFDictionaryGetValue(attributes, @ptrCast(ct.kCTFontAttributeName)) orelse
-        return .{ .ref = null, .owned = false, .is_color = false };
+        return .{ .ref = null, .is_color = false };
     const font: ct.CTFontRef = @constCast(value);
     const traits = ct.CTFontGetSymbolicTraits(font);
     const is_color = (traits & ct.kCTFontTraitColorGlyphs) != 0;
 
     if (font == face.ct_font) {
-        return .{ .ref = null, .owned = false, .is_color = is_color };
+        return .{ .ref = null, .is_color = is_color };
     } else {
-        if (fallback_fonts.intern(font)) |interned| {
-            if (std.debug.runtime_safety) std.debug.assert(ct.CFEqual(interned, font));
-            return .{ .ref = interned, .owned = false, .is_color = is_color };
-        } else {
-            return .{ .ref = font, .owned = true, .is_color = is_color };
-        }
-    }
-}
-
-/// Drops the references owned glyphs took when shaping fails before the run exists.
-fn releaseOwnedFonts(glyphs: []const ShapedGlyph) void {
-    for (glyphs) |glyph| {
-        if (glyph.font_owned) ct.CFRelease(glyph.font_ref.?);
+        const interned = fallback_fonts.intern(font);
+        if (std.debug.runtime_safety) std.debug.assert(ct.CFEqual(interned, font));
+        return .{ .ref = interned, .is_color = is_color };
     }
 }

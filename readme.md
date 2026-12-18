@@ -290,8 +290,8 @@ runs, `text.measure_slot_count_max` widths and `text.text_size_slot_count_max` s
 measured texts; a frame that draws more distinct glyphs than
 its glyph cache holds panics and names the field. On Apple platforms
 `text.fallback_font_count_max` fallback fonts (64 at `standard`) back CJK, emoji and symbol
-glyphs; glyphs in fonts past it still draw, uncached, and the first one logs the field.
-The SVG and image caches hold
+glyphs; text that needs one more distinct fallback font panics and names the field. The
+SVG and image caches hold
 `atlas.svg_entry_count_max` icons and `atlas.image_entry_count_max` images, at least one
 frame's worth, and `atlas.svg_rasterization_count_frame_max` icons rasterize per frame
 (4 at most profiles, 16 at `large`); the rest fill in over later frames. At most

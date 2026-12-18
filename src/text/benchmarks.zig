@@ -1194,7 +1194,8 @@ fn frameLines(
 ) [frame_line_count][]const u8 {
     const line_bytes = frame_line_codepoint_count * codepoint_bytes;
     const pool_codepoint_count = @divExact(pool.len, codepoint_bytes);
-    comptime std.debug.assert(pool_codepoint_count >= frame_line_codepoint_count + 3 * 30);
+    const window_codepoint_count = frame_line_codepoint_count + 3 * frame_line_count;
+    comptime std.debug.assert(pool_codepoint_count >= window_codepoint_count);
     var lines: [frame_line_count][]const u8 = undefined;
     for (&lines, 0..) |*line, index| {
         const start = (index * 3 % (pool_codepoint_count - frame_line_codepoint_count)) *

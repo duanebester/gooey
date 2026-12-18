@@ -175,13 +175,8 @@ pub const ShapedRunCache = struct {
             return;
         }
 
-        // Interned fallback fonts outlive every entry (`clearCaches` releases them only
-        // after clearing this cache), but a font the run owns dies with the run.
-        for (run.glyphs) |glyph| {
-            if (glyph.font_owned) {
-                return;
-            }
-        }
+        // Runs with fallback glyphs cache too: their fonts are interned and outlive every
+        // entry, because `clearCaches` releases them only after clearing this cache.
 
         const existing_idx = self.findEntryIndex(key);
         if (existing_idx) |idx| {
@@ -1238,23 +1233,13 @@ pub const TextSystem = struct {
         const frame = self.cache.frameCurrent();
         for (0..glyphs.len) |i| {
             if (glyphs[i].font_ref) |fallback_font| {
-                if (glyphs[i].font_owned) {
-                    out_cached[i] = try self.cache.renderFallbackUncached(
-                        fallback_font,
-                        glyphs[i].glyph_id,
-                        font_size,
-                        subpixel_xs[i],
-                        0,
-                    );
-                } else {
-                    out_cached[i] = try self.cache.getOrRenderFallback(
-                        fallback_font,
-                        glyphs[i].glyph_id,
-                        font_size,
-                        subpixel_xs[i],
-                        0,
-                    );
-                }
+                out_cached[i] = try self.cache.getOrRenderFallback(
+                    fallback_font,
+                    glyphs[i].glyph_id,
+                    font_size,
+                    subpixel_xs[i],
+                    0,
+                );
             } else {
                 var key = key_base;
                 key.glyph_id = glyphs[i].glyph_id;
@@ -2113,7 +2098,6 @@ fn testFallbackFontStable() !void {
     defer first.deinit(testing.allocator);
     const font = first.glyphs[0].font_ref orelse return error.TestUnexpectedResult;
     for (first.glyphs) |glyph| try testing.expectEqual(font, glyph.font_ref.?);
-    try testing.expect(!first.glyphs[0].font_owned);
     try testing.expectEqual(@as(u32, 1), text_system.shape_cache.entry_count);
     const retains = ct.CFGetRetainCount(font);
 
@@ -2161,16 +2145,15 @@ fn testFallbackGlyphsCached() !void {
     try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
 }
 
-test "a full fallback font table draws further fonts uncached and balances their retains" {
-    if (interns_fallback_fonts) try testFallbackFontTableFull() else return error.SkipZigTest;
+test "a fallback font table filled exactly keeps serving the font it holds" {
+    if (interns_fallback_fonts) try testFallbackFontTableExact() else return error.SkipZigTest;
 }
 
-/// With room for one fallback font, CJK text interns it and emoji in the same run gets its
-/// own per-glyph references: the run is not cached, its glyphs add no glyph cache entries,
-/// and `deinit` releases exactly the references shaping took.
-fn testFallbackFontTableFull() !void {
+/// With room for exactly one fallback font, CJK text fills the table. Later frames must
+/// find that font again (one more distinct font would panic), so the table, the shaped-run
+/// cache and the glyph cache all stay the same size.
+fn testFallbackFontTableExact() !void {
     const testing = std.testing;
-    const ct = backend.bindings;
     var text_limits = TextLimits.standard;
     text_limits.fallback_font_count_max = 1;
     const fixture = try testing.allocator.create(FallbackFixture);
@@ -2178,35 +2161,20 @@ fn testFallbackFontTableFull() !void {
     try fixture.init(&text_limits);
     defer fixture.deinit();
     const text_system = &fixture.text_system;
-    const text = "聖誕\u{1F600}\u{1F600}";
 
-    var run = try text_system.shapeText(.app, text, .regular, null);
-    var owned_count: u32 = 0;
-    var owned_font: ?*anyopaque = null;
-    for (run.glyphs) |glyph| {
-        if (!glyph.font_owned) continue;
-        owned_count += 1;
-        owned_font = glyph.font_ref.?;
-    }
-    try testing.expectEqual(@as(u32, 2), owned_count);
-    try testing.expect(!run.glyphs[0].font_owned);
-    try testing.expect(run.glyphs[0].font_ref != null);
+    try fixture.frame(FallbackFixture.cjk_text);
     try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
-    try testing.expect(text_system.fallback_fonts.full_reported);
-    try testing.expectEqual(@as(u32, 0), text_system.shape_cache.entry_count);
-
-    _ = ct.CFRetain(owned_font.?);
-    defer ct.CFRelease(owned_font.?);
-    const retains = ct.CFGetRetainCount(owned_font.?);
-    run.deinit(testing.allocator);
-    try testing.expectEqual(retains - owned_count, ct.CFGetRetainCount(owned_font.?));
-
-    try fixture.frame(text);
     const glyph_entry_count = text_system.cache.entry_count;
-    try fixture.frame(text);
-    try fixture.frame(text);
+    try testing.expect(glyph_entry_count > 0);
+
+    var frame_index: u32 = 0;
+    while (frame_index < 8) : (frame_index += 1) {
+        text_system.shape_cache.clear();
+        try fixture.frame(FallbackFixture.cjk_text);
+    }
+    try testing.expectEqual(@as(u32, 1), text_system.fallback_fonts.count);
     try testing.expectEqual(glyph_entry_count, text_system.cache.entry_count);
-    try testing.expectEqual(@as(u32, 0), text_system.shape_cache.entry_count);
+    try testing.expectEqual(@as(u32, 1), text_system.shape_cache.entry_count);
 }
 
 test "reloading the font releases interned fallback fonts with the caches naming them" {

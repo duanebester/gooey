@@ -1550,8 +1550,8 @@ pub const TextLimits = struct {
     glyph_cache_count_max: u32,
     /// Distinct fallback fonts (a font, size and matrix CoreText substitutes for text the
     /// loaded faces cannot draw: CJK, emoji, symbols) kept alive so glyph and shaped-run
-    /// caches can key on them. Read only by the CoreText backend; past it, glyphs in further
-    /// fallback fonts render without caching.
+    /// caches can key on them. Read only by the CoreText backend; one more distinct
+    /// fallback font panics and names this field.
     fallback_font_count_max: u32,
     shaped_run_count_max: u32,
     measure_slot_count_max: u32,

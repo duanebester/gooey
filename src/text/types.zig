@@ -1,9 +1,6 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const platform = @import("../platform/mod.zig");
 const is_wasm = platform.is_wasm;
-/// Font references in shaped runs are CoreText fonts on every Apple platform.
-const is_apple = builtin.os.tag.isDarwin();
 
 pub const SUBPIXEL_VARIANTS_X: u8 = 4;
 pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
@@ -192,11 +189,9 @@ pub const ShapedGlyph = struct {
     cluster: u32,
     /// The fallback font the glyph is drawn in, null for the face that was shaped. The
     /// CoreText shaper points it at a font interned in the text system's fallback font
-    /// table, which outlives every run and cache entry naming it.
+    /// table, which outlives every run and cache entry naming it, so the run holds no
+    /// reference of its own.
     font_ref: ?*anyopaque = null,
-    /// Whether the run holds its own reference to `font_ref`, released by `ShapedRun.deinit`:
-    /// set only when the fallback font table was full. Such glyphs are never cached.
-    font_owned: bool = false,
     is_color: bool = false,
 };
 
@@ -205,39 +200,16 @@ pub const ShapedRun = struct {
     width: f32,
     owned: bool = true,
 
-    const CFRelease = if (is_apple)
-        struct {
-            extern "c" fn CFRelease(cf: *anyopaque) void;
-        }.CFRelease
-    else
-        struct {
-            fn f(_: *anyopaque) void {}
-        }.f;
-
     pub fn deinit(self: *ShapedRun, allocator: std.mem.Allocator) void {
         if (!self.owned) {
-            if (std.debug.runtime_safety) {
-                for (self.glyphs) |glyph| std.debug.assert(!glyph.font_owned);
-            }
             self.* = undefined;
             return;
         }
 
         if (self.glyphs.len > 0) {
-            if (is_apple) self.releaseOwnedFonts();
             allocator.free(self.glyphs);
         }
         self.* = undefined;
-    }
-
-    /// One release per glyph that took one reference: interned fonts are not the run's.
-    fn releaseOwnedFonts(self: *const ShapedRun) void {
-        std.debug.assert(self.owned);
-        for (self.glyphs) |glyph| {
-            if (glyph.font_owned) {
-                CFRelease(glyph.font_ref.?);
-            }
-        }
     }
 };
 
