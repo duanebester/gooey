@@ -22,6 +22,8 @@ pub const texture_svg: u32 = 1;
 pub const texture_image: u32 = 2;
 pub const texture_plane_first: u32 = 3;
 pub const texture_plane_second: u32 = 4;
+pub const buffer_vertex_clip: u32 = 8;
+pub const buffer_order: u32 = 9;
 
 pub const triangle_draw_vertex_count: u32 = 21;
 pub const instance_vertex_count: u32 = 6;
@@ -40,6 +42,7 @@ comptime {
     assert(@offsetOf(packed_frame.Custom, "opacity") == 32);
     assert(@offsetOf(packed_frame.Custom, "params_index") == 36);
     assert(@sizeOf(ShadeFrame) == 16);
+    assert(@sizeOf(DrawOrder) == 16);
     assert(@sizeOf(packed_frame.TextureDraw) == 64);
     assert(@offsetOf(packed_frame.TextureDraw, "opacity") == 48);
     assert(@offsetOf(packed_frame.TextureDraw, "quarter_turns") == 56);
@@ -52,6 +55,16 @@ pub const ShadeFrame = extern struct {
     time_s: f32,
     scale: f32,
     _pad: [2]f32 = .{ 0, 0 },
+};
+
+/// Where a draw sits in the frame's paint order, for every vertex shader: an instance's
+/// sequence number is `instance_id + seq_offset`, a mesh's is `seq_offset`, and the opaque
+/// prepass reads instance `reverse_sum - instance_id` so it walks a draw front to back.
+pub const DrawOrder = extern struct {
+    seq_offset: i32,
+    seq_total: u32,
+    reverse_sum: u32,
+    _pad: u32 = 0,
 };
 
 pub const source = common ++ quad ++ sprite_text ++ sprite_svg ++ sprite_image ++ texture_slot ++
@@ -103,9 +116,41 @@ const common =
     \\// One logical pixel is at least one device pixel at every supported scale.
     \\constant float aa_fringe = 1.0;
     \\
-    \\float4 to_clip_space(float2 pos, float2 viewport) {
+    \\// shaders.DrawOrder (16 B). A primitive's sequence number is its position in
+    \\// paint order across the whole frame; later primitives get smaller depths.
+    \\struct DrawOrder {
+    \\    int seq_offset;
+    \\    uint seq_total;
+    \\    uint reverse_sum;
+    \\    uint _pad;
+    \\};
+    \\
+    \\// Depth of sequence number `seq` in (0, 1). The opaque prepass and the main
+    \\// pass evaluate this same expression, so a primitive gets the same depth in
+    \\// both and the main pass's strict less test skips exactly the pixels that
+    \\// the prepass already painted or that a later opaque interior hides.
+    \\float order_depth(uint seq, constant DrawOrder &order) {
+    \\    return float(order.seq_total - seq) / float(order.seq_total + 1u);
+    \\}
+    \\
+    \\float instance_depth(uint iid, constant DrawOrder &order) {
+    \\    return order_depth(uint(int(iid) + order.seq_offset), order);
+    \\}
+    \\
+    \\float4 to_clip_space(float2 pos, float2 viewport, float depth) {
     \\    float2 ndc = pos / viewport * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    \\    return float4(ndc, 0.0, 1.0);
+    \\    return float4(ndc, depth, 1.0);
+    \\}
+    \\
+    \\// Clamps a vertex of an axis-aligned rectangle into the draw's clip
+    \\// rectangle, so pixels well outside the clip are never rasterized; an
+    \\// empty intersection has zero area. outside_clip keeps edges inclusive,
+    \\// but rasterization excludes pixel centres on a right or bottom edge, so
+    \\// the clamp reaches half a logical pixel further and the fragment test
+    \\// still trims the margin exactly as before.
+    \\constant float clip_margin = 0.5;
+    \\float2 clip_point(float2 pos, float4 clip) {
+    \\    return clamp(pos, clip.xy - clip_margin, clip.xy + clip.zw + clip_margin);
     \\}
     \\
     \\// The draw's clip rectangle (x, y, width, height), edges inclusive.
@@ -170,10 +215,13 @@ const quad =
     \\    uint vid [[vertex_id]],
     \\    uint iid [[instance_id]],
     \\    device const Quad *quads [[buffer(0)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    float2 unit = unit_vertices[vid];
     \\    Quad q = quads[iid];
+    \\    float depth = instance_depth(iid, order);
     \\    QuadOut out;
     \\    out.is_shadow = q.blur > 0.0 ? 1u : 0u;
     \\    out.color = q.fill;
@@ -188,8 +236,8 @@ const quad =
     \\        // the rectangle only partly covers are rasterized; the fragment
     \\        // shader weights them by that coverage. Empty quads stay empty.
     \\        float fringe = (size.x > 0.0 && size.y > 0.0) ? 1.0 : 0.0;
-    \\        float2 pos = origin - fringe + unit * (size + 2.0 * fringe);
-    \\        out.position = to_clip_space(pos, viewport);
+    \\        float2 pos = clip_point(origin - fringe + unit * (size + 2.0 * fringe), clip);
+    \\        out.position = to_clip_space(pos, viewport, depth);
     \\        // Quad-local position in logical pixels; outside [0, size] in the fringe.
     \\        out.quad_coord = pos - origin;
     \\        out.quad_size = size;
@@ -201,15 +249,58 @@ const quad =
     \\        float2 offset = q.offset;
     \\        float2 shadow_origin = origin + offset - expand;
     \\        float2 shadow_size = size + expand * 2.0;
-    \\        float2 pos = shadow_origin + unit * shadow_size;
-    \\        out.position = to_clip_space(pos, viewport);
-    \\        out.quad_coord = unit;
+    \\        float2 pos = clip_point(shadow_origin + unit * shadow_size, clip);
+    \\        float2 local = pos - shadow_origin;
+    \\        out.position = to_clip_space(pos, viewport, depth);
+    \\        out.quad_coord = local / max(shadow_size, float2(1e-6));
     \\        out.quad_size = shadow_size;
     \\        out.screen_pos = pos;
     \\        out.content_size = size;
-    \\        out.local_pos = (unit * shadow_size) - (shadow_size / 2.0) - offset;
+    \\        out.local_pos = local - (shadow_size / 2.0) - offset;
     \\    }
     \\    return out;
+    \\}
+    \\
+    \\struct OpaqueOut {
+    \\    float4 position [[position]];
+    \\    float4 color [[flat]];
+    \\};
+    \\
+    \\// Opaque prepass, drawn front to back before everything else: each quad
+    \\// whose fill is fully opaque paints the part of its interior where
+    \\// quad_fragment would output exactly `fill` and writes its depth. The
+    \\// interior insets every side by that side's border, the largest corner
+    \\// radius and one logical pixel, so the outer and inner SDFs are at most -1
+    \\// there and the rectangle coverage is 1. Other quads collapse to a point.
+    \\vertex OpaqueOut quad_opaque_vertex(
+    \\    uint vid [[vertex_id]],
+    \\    uint iid [[instance_id]],
+    \\    device const Quad *quads [[buffer(0)]],
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
+    \\) {
+    \\    uint index = order.reverse_sum - iid;
+    \\    Quad q = quads[index];
+    \\    float4 r = q.corners;
+    \\    float radius = max(max(r.x, r.y), max(r.z, r.w));
+    \\    float4 bw = q.border_widths;
+    \\    float2 inner_min = q.bounds.xy + float2(bw.w, bw.x) + radius + 1.0;
+    \\    float2 inner_max = q.bounds.xy + q.bounds.zw - float2(bw.y, bw.z) - radius - 1.0;
+    \\    bool opaque = q.blur <= 0.0 && q.fill.a >= 1.0 &&
+    \\        inner_min.x < inner_max.x && inner_min.y < inner_max.y;
+    \\    // Exact intersection: this pass has no fragment clip test to trim a margin.
+    \\    float2 corner = mix(inner_min, inner_max, unit_vertices[vid]);
+    \\    float2 pos = clamp(corner, clip.xy, clip.xy + clip.zw);
+    \\    float depth = instance_depth(index, order);
+    \\    OpaqueOut out;
+    \\    out.position = opaque ? to_clip_space(pos, viewport, depth) : float4(0, 0, 0, 1);
+    \\    out.color = q.fill;
+    \\    return out;
+    \\}
+    \\
+    \\fragment float4 quad_opaque_fragment(OpaqueOut in [[stage_in]]) {
+    \\    return in.color;
     \\}
     \\
     \\float4 quad_color(QuadOut in, float2 pixel) {
@@ -286,14 +377,17 @@ const sprite_text =
     \\    uint vid [[vertex_id]],
     \\    uint iid [[instance_id]],
     \\    device const Sprite *sprites [[buffer(1)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
-    \\    float2 unit = unit_vertices[vid];
     \\    Sprite g = sprites[iid];
-    \\    float2 pos = g.bounds.xy + unit * g.bounds.zw;
+    \\    float2 pos = clip_point(g.bounds.xy + unit_vertices[vid] * g.bounds.zw, clip);
+    \\    float2 t = (pos - g.bounds.xy) / max(g.bounds.zw, float2(1e-6));
+    \\    float depth = instance_depth(iid, order);
     \\    TextOut out;
-    \\    out.position = to_clip_space(pos, viewport);
-    \\    out.tex_coord = float2(mix(g.uv.x, g.uv.z, unit.x), mix(g.uv.y, g.uv.w, unit.y));
+    \\    out.position = to_clip_space(pos, viewport, depth);
+    \\    out.tex_coord = float2(mix(g.uv.x, g.uv.z, t.x), mix(g.uv.y, g.uv.w, t.y));
     \\    out.color = g.tint;
     \\    out.screen_pos = pos;
     \\    return out;
@@ -329,7 +423,9 @@ const sprite_svg =
     \\    uint vid [[vertex_id]],
     \\    uint iid [[instance_id]],
     \\    device const Sprite *sprites [[buffer(1)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    float2 unit = unit_vertices[vid];
     \\    Sprite icon = sprites[iid];
@@ -340,11 +436,11 @@ const sprite_svg =
     \\    float2 origin = icon.bounds.xy;
     \\    float2 size = icon.bounds.zw;
     \\    float fringe = (size.x > 0.0 && size.y > 0.0) ? 1.0 : 0.0;
-    \\    float2 local = unit * (size + 2.0 * fringe) - fringe;
-    \\    float2 pos = origin + local;
+    \\    float2 pos = clip_point(origin + unit * (size + 2.0 * fringe) - fringe, clip);
+    \\    float2 local = pos - origin;
     \\    float2 t = local / max(size, float2(1e-6));
     \\    IconOut out;
-    \\    out.position = to_clip_space(pos, viewport);
+    \\    out.position = to_clip_space(pos, viewport, instance_depth(iid, order));
     \\    out.tex_coord = float2(mix(icon.uv.x, icon.uv.z, t.x), mix(icon.uv.y, icon.uv.w, t.y));
     \\    out.fill_color = icon.tint;
     \\    out.stroke_color = icon.secondary;
@@ -401,7 +497,9 @@ const sprite_image =
     \\    uint vid [[vertex_id]],
     \\    uint iid [[instance_id]],
     \\    device const Sprite *sprites [[buffer(1)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    float2 unit = unit_vertices[vid];
     \\    Sprite img = sprites[iid];
@@ -409,11 +507,11 @@ const sprite_image =
     \\    float2 origin = img.bounds.xy;
     \\    float2 size = img.bounds.zw;
     \\    float fringe = (size.x > 0.0 && size.y > 0.0) ? 1.0 : 0.0;
-    \\    float2 local = unit * (size + 2.0 * fringe) - fringe;
-    \\    float2 pos = origin + local;
+    \\    float2 pos = clip_point(origin + unit * (size + 2.0 * fringe) - fringe, clip);
+    \\    float2 local = pos - origin;
     \\    float2 t = local / max(size, float2(1e-6));
     \\    ImageOut out;
-    \\    out.position = to_clip_space(pos, viewport);
+    \\    out.position = to_clip_space(pos, viewport, instance_depth(iid, order));
     \\    out.tex_coord = float2(mix(img.uv.x, img.uv.z, t.x), mix(img.uv.y, img.uv.w, t.y));
     \\    out.tint_rgba = img.tint;
     \\    out.screen_pos = pos;
@@ -502,18 +600,20 @@ const texture_slot =
     \\    uint vid [[vertex_id]],
     \\    uint iid [[instance_id]],
     \\    device const TextureDraw *draws [[buffer(7)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    float2 unit = unit_vertices[vid];
     \\    TextureDraw draw = draws[iid];
     \\    float2 origin = draw.bounds.xy;
     \\    float2 size = draw.bounds.zw;
     \\    float fringe = (size.x > 0.0 && size.y > 0.0) ? 1.0 : 0.0;
-    \\    float2 local = unit * (size + 2.0 * fringe) - fringe;
-    \\    float2 pos = origin + local;
+    \\    float2 pos = clip_point(origin + unit * (size + 2.0 * fringe) - fringe, clip);
+    \\    float2 local = pos - origin;
     \\    float2 t = local / max(size, float2(1e-6));
     \\    TextureOut out;
-    \\    out.position = to_clip_space(pos, viewport);
+    \\    out.position = to_clip_space(pos, viewport, instance_depth(iid, order));
     \\    float2 uv = float2(mix(draw.uv.x, draw.uv.z, t.x), mix(draw.uv.y, draw.uv.w, t.y));
     \\    uint turns = draw.quarter_turns & 3u;
     \\    if (turns == 1u) uv = float2(uv.y, 1.0 - uv.x);
@@ -625,7 +725,9 @@ const triangles =
     \\    device const float2 *points [[buffer(2)]],
     \\    device const uint *edge_modes [[buffer(3)]],
     \\    constant Mesh &mesh [[buffer(4)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    uint triangle = vid / triangle_draw_vertex_count;
     \\    uint slot = vid - triangle * triangle_draw_vertex_count;
@@ -661,7 +763,7 @@ const triangles =
     \\        }
     \\    }
     \\    TriangleOut out;
-    \\    out.position = to_clip_space(pos, viewport);
+    \\    out.position = to_clip_space(pos, viewport, order_depth(uint(order.seq_offset), order));
     \\    out.fill_color = mesh.fill;
     \\    out.screen_pos = pos;
     \\    out.edge_distance = distances;
@@ -734,7 +836,9 @@ const polyline =
     \\    uint segment [[instance_id]],
     \\    device const float2 *points [[buffer(2)]],
     \\    constant Mesh &mesh [[buffer(4)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    float half_width = mesh.width * 0.5;
     \\    uint segment_count = mesh.count - 1;
@@ -758,7 +862,7 @@ const polyline =
     \\        distance + (cap_end ? aa_fringe : 0.0);
     \\    float2 pos = start + along_unit * along + across_unit * across;
     \\    LineOut out;
-    \\    out.position = to_clip_space(pos, viewport);
+    \\    out.position = to_clip_space(pos, viewport, order_depth(uint(order.seq_offset), order));
     \\    out.color = mesh.fill;
     \\    out.screen_pos = pos;
     \\    out.edge_distance = float4(half_width + across, half_width - across,
@@ -816,14 +920,16 @@ const point_cloud =
     \\    uint point [[instance_id]],
     \\    device const float2 *points [[buffer(2)]],
     \\    constant Mesh &mesh [[buffer(4)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    float radius = mesh.width;
     \\    float2 corner = point_corners[vid];
     \\    float extent = radius + 1.0;
     \\    float2 pos = points[mesh.first + point] + corner * extent;
     \\    PointOut out;
-    \\    out.position = to_clip_space(pos, viewport);
+    \\    out.position = to_clip_space(pos, viewport, order_depth(uint(order.seq_offset), order));
     \\    out.color = mesh.fill;
     \\    out.screen_pos = pos;
     \\    out.uv = corner * (extent / radius);
@@ -895,16 +1001,18 @@ pub const custom_prelude =
     \\    uint vid [[vertex_id]],
     \\    uint iid [[instance_id]],
     \\    device const CustomFill *customs [[buffer(6)]],
-    \\    constant float2 &viewport [[buffer(5)]]
+    \\    constant float2 &viewport [[buffer(5)]],
+    \\    constant float4 &clip [[buffer(8)]],
+    \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
     \\    float2 unit = unit_vertices[vid];
     \\    CustomFill c = customs[iid];
     \\    float2 origin = c.bounds.xy;
     \\    float2 size = c.bounds.zw;
     \\    float fringe = (size.x > 0.0 && size.y > 0.0) ? 1.0 : 0.0;
-    \\    float2 pos = origin - fringe + unit * (size + 2.0 * fringe);
+    \\    float2 pos = clip_point(origin - fringe + unit * (size + 2.0 * fringe), clip);
     \\    CustomOut out;
-    \\    out.position = to_clip_space(pos, viewport);
+    \\    out.position = to_clip_space(pos, viewport, instance_depth(iid, order));
     \\    out.local = pos - origin;
     \\    out.screen_pos = pos;
     \\    out.size = size;

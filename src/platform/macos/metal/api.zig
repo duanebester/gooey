@@ -15,6 +15,17 @@ pub const MTLStoreAction = enum(c_ulong) {
     custom_sample_depth_store = 5,
 };
 
+pub const MTLCompareFunction = enum(c_ulong) {
+    never = 0,
+    less = 1,
+    equal = 2,
+    less_equal = 3,
+    greater = 4,
+    not_equal = 5,
+    greater_equal = 6,
+    always = 7,
+};
+
 pub const MTLPrimitiveType = enum(c_ulong) {
     point = 0,
     line = 1,

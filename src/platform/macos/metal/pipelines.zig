@@ -20,7 +20,7 @@ pub const pipeline_count = packed_frame.builtin_pipeline_count;
 
 pub const custom_count_max = limits.MAX_SHADERS;
 
-const Blend = enum { straight, premultiplied };
+const Blend = enum { none, straight, premultiplied };
 
 const Spec = struct {
     vertex: [:0]const u8,
@@ -56,11 +56,26 @@ const texture_spec: Spec = .{
     .blend = .straight,
 };
 
+const opaque_spec: Spec = .{
+    .vertex = "quad_opaque_vertex",
+    .fragment = "quad_opaque_fragment",
+    .blend = .none,
+};
+
+/// Every pipeline renders with this depth attachment; see shaders.order_depth.
+pub const depth_format: mtl.MTLPixelFormat = .depth32float;
+
 pub const Options = custom_library.Options;
 
 pub const Pipelines = struct {
     states: [pipeline_count]objc.Object,
     texture_state: objc.Object,
+    /// The opaque prepass: quad interiors front to back, writing depth without blending.
+    opaque_state: objc.Object,
+    /// Depth test for the prepass: strict less, writes depth.
+    depth_prepass: objc.Object,
+    /// Depth test for the main pass: strict less, keeps the prepass depths.
+    depth_main: objc.Object,
     custom_states: [custom_count_max]objc.Object,
     custom_count: u32,
 
@@ -73,6 +88,9 @@ pub const Pipelines = struct {
         var result: Pipelines = .{
             .states = undefined,
             .texture_state = undefined,
+            .opaque_state = undefined,
+            .depth_prepass = undefined,
+            .depth_main = undefined,
             .custom_states = undefined,
             .custom_count = 0,
         };
@@ -84,6 +102,12 @@ pub const Pipelines = struct {
         }
         result.texture_state = try createState(device, library, texture_spec);
         errdefer result.texture_state.release();
+        result.opaque_state = try createState(device, library, opaque_spec);
+        errdefer result.opaque_state.release();
+        result.depth_prepass = try createDepthState(device, true);
+        errdefer result.depth_prepass.release();
+        result.depth_main = try createDepthState(device, false);
+        errdefer result.depth_main.release();
         errdefer for (result.custom_states[0..result.custom_count]) |state_| state_.release();
         for (options.shaders) |spec| {
             var name_buffer: [64]u8 = undefined;
@@ -104,6 +128,9 @@ pub const Pipelines = struct {
         assert(self.custom_count <= custom_count_max);
         for (self.states) |pipeline_state| pipeline_state.release();
         self.texture_state.release();
+        self.opaque_state.release();
+        self.depth_prepass.release();
+        self.depth_main.release();
         for (self.custom_states[0..self.custom_count]) |pipeline_state| pipeline_state.release();
         self.* = undefined;
     }
@@ -197,6 +224,7 @@ fn createState(device: objc.Object, library: objc.Object, spec: Spec) !objc.Obje
         @as(c_ulong, 0),
     });
     configureBlending(attachment, spec.blend);
+    descriptor.msgSend(void, "setDepthAttachmentPixelFormat:", .{@backingInt(depth_format)});
 
     const state_ptr = device.msgSend(?*anyopaque, "newRenderPipelineStateWithDescriptor:error:", .{
         descriptor.value,
@@ -211,14 +239,36 @@ fn createState(device: objc.Object, library: objc.Object, spec: Spec) !objc.Obje
     return objc.Object.fromId(state_ptr);
 }
 
+fn createDepthState(device: objc.Object, write: bool) !objc.Object {
+    assert(device.value != null);
+    const Descriptor = objc.getClass("MTLDepthStencilDescriptor") orelse
+        return error.ClassNotFound;
+    const descriptor = Descriptor.msgSend(objc.Object, "alloc", .{})
+        .msgSend(objc.Object, "init", .{});
+    defer descriptor.release();
+    const less = @backingInt(mtl.MTLCompareFunction.less);
+    descriptor.msgSend(void, "setDepthCompareFunction:", .{less});
+    descriptor.msgSend(void, "setDepthWriteEnabled:", .{write});
+    const state_ptr = device.msgSend(?*anyopaque, "newDepthStencilStateWithDescriptor:", .{
+        descriptor.value,
+    }) orelse return error.DepthStateCreationFailed;
+    const result = objc.Object.fromId(state_ptr);
+    assert(result.value != null);
+    return result;
+}
+
 fn configureBlending(attachment: objc.Object, blend: Blend) void {
     assert(attachment.value != null);
+    attachment.msgSend(void, "setPixelFormat:", .{@backingInt(mtl.MTLPixelFormat.bgra8unorm)});
     const source_rgb: mtl.MTLBlendFactor = switch (blend) {
+        .none => {
+            attachment.msgSend(void, "setBlendingEnabled:", .{false});
+            return;
+        },
         .straight => .source_alpha,
         .premultiplied => .one,
     };
     const one_minus_source_alpha = @backingInt(mtl.MTLBlendFactor.one_minus_source_alpha);
-    attachment.msgSend(void, "setPixelFormat:", .{@backingInt(mtl.MTLPixelFormat.bgra8unorm)});
     attachment.msgSend(void, "setBlendingEnabled:", .{true});
     attachment.msgSend(void, "setSourceRGBBlendFactor:", .{@backingInt(source_rgb)});
     attachment.msgSend(void, "setDestinationRGBBlendFactor:", .{one_minus_source_alpha});
