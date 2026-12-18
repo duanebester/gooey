@@ -659,3 +659,44 @@ test "GlyphKey wyhash distribution — printable ASCII × subpixel variants" {
 
     try testing.expectEqual(@as(u32, 95) * @as(u32, SUBPIXEL_VARIANTS_X), total_keys);
 }
+
+test "hash table: inserts and finds keys whose probe cluster is longer than 64 slots" {
+    // A cluster longer than the old 64-slot probe bound must still insert and find.
+    const testing = std.testing;
+    const glyph_count_max: u32 = 128;
+    var entries: [glyph_count_max]GlyphEntry = undefined;
+    var table: [GlyphCache.hashSlotCount(glyph_count_max)]u16 = @splat(0);
+    var cache: GlyphCache = undefined;
+    cache.entries = &entries;
+    cache.hash_table = &table;
+    cache.entry_count = 0;
+    cache.entry_high_water = 0;
+    cache.hash_written = false;
+
+    // Every key starts probing at slot 0: the worst cluster possible.
+    const mask = table.len - 1;
+    const font_ptr: usize = if (@sizeOf(usize) == 8) 0x7FFF_0000_1000 else 0x7FFF_1000;
+    var keys: [100]GlyphKey = undefined;
+    var found: usize = 0;
+    var glyph_id: u32 = 0;
+    while (found < keys.len) : (glyph_id += 1) {
+        assert(glyph_id <= std.math.maxInt(u16));
+        const key = GlyphKey.initWithFontPtr(font_ptr, @intCast(glyph_id), 14.0, 2.0, 0, 0);
+        if ((@as(usize, @truncate(key.hash())) & mask) != 0) continue;
+        keys[found] = key;
+        found += 1;
+    }
+    try testing.expect(keys.len > 64);
+
+    for (keys, 0..) |key, i| {
+        const idx: u16 = @intCast(i);
+        entries[idx] = .{ .key = key, .glyph = undefined, .shelf = 0, .generation = 0, .valid = true, .frame_verified = 0 };
+        cache.entry_high_water += 1;
+        cache.entry_count += 1;
+        cache.insertIntoHashTable(key, idx);
+    }
+    for (keys, 0..) |key, i| {
+        const entry = cache.findEntry(key) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(&entries[i], entry);
+    }
+}
