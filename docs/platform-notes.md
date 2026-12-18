@@ -52,14 +52,12 @@ redraw. Other hosts rebuild at display rate while a frame holds a pulse, as
 | --- | --- |
 | macOS (Metal) | Yes: the display link keeps running and `FramePresenter` redraws |
 | Web (WebGPU) | Yes: each animation frame redraws |
-| iOS (Metal) | No |
+| iOS (Metal) | Yes: as on macOS |
 | Linux (Vulkan, CPU, fbdev, EVE) | No |
 | Windows (Vulkan, DX11) | No |
 
 Remaining work:
 
-- [ ] iOS: pass the core clock to `FramePresenter.tick` and `.animating` to `updatePacing`,
-  as the macOS host does.
 - [ ] Linux and Windows: redraw the last packed frame on a vsync-paced timer while
   `packed_frame.pulse_count > 0`, then set `redraws_pulses`.
 - [ ] Move quads and sprites onto pulses, for loaders drawn as boxes or icons.
