@@ -27,6 +27,7 @@ pub fn pack(frame: *const records.Frame, packed_frame: *PackedFrame) void {
     debugger.checkAppPacked(packed_frame);
     packer.packRecords(frame.paint[app_paint_count..frame.paint_count]);
     writeEdgeModes(packed_frame);
+    packed_frame.animate(frame.shader_time_s);
     assert(packed_frame.triangle_count * 3 <= triangle_points);
 }
 
@@ -188,6 +189,16 @@ const Packer = struct {
             .width = mesh.width,
             .edge_first = edge_first,
         };
+        if (mesh.pulse.active()) {
+            mesh.pulse.check();
+            assert(target.pulse_count < target.pulses.len);
+            target.pulses[target.pulse_count] = .{
+                .pulse = mesh.pulse,
+                .mesh = target.mesh_count,
+                .alpha = mesh.fill.a,
+            };
+            target.pulse_count += 1;
+        }
         self.appendDraw(pipeline, 0, target.mesh_count);
         target.mesh_count += 1;
     }

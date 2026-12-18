@@ -1,4 +1,5 @@
 const std = @import("std");
+const shader_mod = @import("../../core/shader.zig");
 const imports = @import("imports.zig");
 const clipboard = @import("clipboard.zig");
 const io_mod = @import("io.zig");
@@ -175,6 +176,7 @@ pub const Host = struct {
             .scale_factor = @floatCast(self.scale_factor),
         });
         core.presenter = .{ .context = self, .draw = draw };
+        core.redraws_pulses = true;
         core.bindScreenReader(null, null);
         assert(core.media.count_max == self.video.count);
         core.media.service = self.video.service();
@@ -222,12 +224,16 @@ pub const Host = struct {
         if (!drew) {
             self.updated_mask = 0;
             const clear = self.last_clear orelse return;
-            const mask = self.core.packed_frame.texture_mask;
+            const packed_frame = &self.core.packed_frame;
+            const mask = packed_frame.texture_mask;
             if (mask != 0 and slots.demanded()) {
                 self.updated_mask = self.renderer.pullTextures(slots, mask);
-                if (self.updated_mask != 0) {
-                    self.renderer.draw(&self.core.packed_frame, self.viewport, clear);
-                }
+            }
+            // Pulsed meshes advance on every animation frame without a rebuild.
+            const animating = packed_frame.pulse_count > 0;
+            if (animating) packed_frame.animate(shader_mod.timeSeconds(self.now_ns));
+            if (self.updated_mask != 0 or animating) {
+                self.renderer.draw(packed_frame, self.viewport, clear);
             }
         }
         var index: u8 = 0;

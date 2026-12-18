@@ -7,6 +7,8 @@ const TextSelection = @import("../accessibility/element.zig").TextSelection;
 const CursorShape = @import("../platform/interface.zig").CursorShape;
 const debugger = @import("debugger.zig");
 
+pub const Pulse = @import("packed_frame.zig").Pulse;
+
 const assert = std.debug.assert;
 
 pub const ElementId = id_mod.ElementId;
@@ -132,6 +134,7 @@ pub const Mesh = struct {
     topology: Topology,
     fill: Color,
     width: f32,
+    pulse: Pulse = .none,
 
     pub const Topology = enum { triangles, strip_expanded, point_instanced };
 };

@@ -187,6 +187,10 @@ pub fn requireSources(comptime types: []const type, comptime backend: Backend) v
 
 pub const time_period_s: u32 = 3_600;
 
+comptime {
+    std.debug.assert(time_period_s == @import("packed_frame.zig").shader_time_period_s);
+}
+
 pub fn timeSeconds(now_ns: u64) f32 {
     const period_ns = @as(u64, time_period_s) * std.time.ns_per_s;
     const wrapped_ns = now_ns % period_ns;
