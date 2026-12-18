@@ -131,7 +131,10 @@ pub const GlyphCache = struct {
 
     const Self = @This();
 
-    const MAX_PROBE_LENGTH: usize = 64;
+    // Linear probing in a table at most half full (`hashSlotCount`): a probe always reaches
+    // an empty slot, so lookups and inserts walk until one, bounded by the table length.
+    // A fixed bound of 64 is not enough at that load: once a large cache fills up, a cluster
+    // longer than 64 slots is likely, and the insert then reached `unreachable`.
     const slot_empty: u16 = 0;
     const RENDER_BUFFER_SIZE: u32 = limits.MAX_GLYPH_SIZE;
 
@@ -262,7 +265,7 @@ pub const GlyphCache = struct {
         const mask = hash_table.len - 1;
         var probe: usize = @as(usize, @truncate(key.hash())) & mask;
 
-        for (0..MAX_PROBE_LENGTH) |_| {
+        for (0..hash_table.len) |_| {
             const stored = hash_table[probe];
             if (stored == slot_empty) return null;
 
@@ -350,8 +353,9 @@ pub const GlyphCache = struct {
         const mask = hash_table.len - 1;
         var probe: usize = @as(usize, @truncate(key.hash())) & mask;
         self.hash_written = true;
+        assert(self.entry_count * 2 <= hash_table.len);
 
-        for (0..MAX_PROBE_LENGTH) |_| {
+        for (0..hash_table.len) |_| {
             if (hash_table[probe] == slot_empty) {
                 hash_table[probe] = entry_idx + 1;
                 return;
@@ -359,7 +363,7 @@ pub const GlyphCache = struct {
             probe = (probe + 1) & mask;
         }
 
-        unreachable;
+        unreachable; // at most half full, so an empty slot exists
     }
 
     const Rendered = struct {
