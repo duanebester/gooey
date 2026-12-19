@@ -97,6 +97,9 @@ pub extern "c" fn CFStringCreateWithCString(
 
 pub extern "c" fn CFStringGetLength(theString: CFStringRef) CFIndex;
 pub extern "c" fn CFEqual(cf1: CFTypeRef, cf2: CFTypeRef) bool;
+pub const CFHashCode = c_ulong;
+pub extern "c" fn CFHash(cf: CFTypeRef) CFHashCode;
+pub extern "c" fn CFGetRetainCount(cf: CFTypeRef) CFIndex;
 
 pub const CFNumberType = CFIndex;
 pub const kCFNumberSInt32Type: CFNumberType = 3;

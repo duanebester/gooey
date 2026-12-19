@@ -115,8 +115,8 @@ fn pinFields() void {
         _ = @as(Cursor, .resize_up_down);
         const Text = @FieldType(gooey.ResourceLimits, "text");
         for ([_][]const u8{
-            "fonts",                  "glyph_cache_count_max", "shaped_run_count_max",
-            "measure_slot_count_max", "preedit_bytes_max",
+            "fonts",                "glyph_cache_count_max",  "fallback_font_count_max",
+            "shaped_run_count_max", "measure_slot_count_max", "preedit_bytes_max",
         }) |name| {
             _ = @FieldType(Text, name);
         }

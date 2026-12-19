@@ -2,6 +2,7 @@ const std = @import("std");
 const ct = @import("bindings.zig");
 const types = @import("../../types.zig");
 const CoreTextFace = @import("face.zig").CoreTextFace;
+const FallbackFontTable = @import("fallback_fonts.zig").FallbackFontTable;
 const limits = @import("../../../core/limits.zig");
 
 const ShapedGlyph = types.ShapedGlyph;
@@ -44,13 +45,60 @@ pub const CoreTextShaper = struct {
         self.* = undefined;
     }
 
-    pub fn shape(self: *Self, face: *const CoreTextFace, text: []const u8, allocator: std.mem.Allocator) !ShapedRun {
+    /// Shapes `text` in `face`. Glyphs CoreText draws from a fallback font name that font
+    /// as interned in `fallback_fonts`, so the run holds no font reference of its own.
+    pub fn shape(
+        self: *Self,
+        face: *const CoreTextFace,
+        text: []const u8,
+        allocator: std.mem.Allocator,
+        fallback_fonts: *FallbackFontTable,
+    ) !ShapedRun {
         if (text.len == 0) {
             return ShapedRun{ .glyphs = &[_]ShapedGlyph{}, .width = 0 };
         }
 
-        var cluster_count: usize = 0;
+        const utf16_len = try self.encodeUtf16(text);
+        std.debug.assert(utf16_len <= MAX_CLUSTER_MAP);
+        if (utf16_len == 0) {
+            return ShapedRun{ .glyphs = &[_]ShapedGlyph{}, .width = 0 };
+        }
 
+        const line = try self.createLine(face, utf16_len);
+        defer ct.release(line);
+
+        const runs = ct.CTLineGetGlyphRuns(line);
+        const run_count = ct.CFArrayGetCount(runs);
+
+        var glyph_buffer: std.ArrayList(ShapedGlyph) = .empty;
+        defer glyph_buffer.deinit(allocator);
+
+        var total_width: f32 = 0;
+        var run_idx: ct.CFIndex = 0;
+        while (run_idx < run_count) : (run_idx += 1) {
+            const run: ct.CTRunRef = @ptrCast(@constCast(ct.CFArrayGetValueAtIndex(runs, run_idx)));
+            total_width += try self.appendRunGlyphs(.{
+                .run = run,
+                .face = face,
+                .cluster_map = self.cluster_buf[0..utf16_len],
+                .fallback_fonts = fallback_fonts,
+                .glyphs = &glyph_buffer,
+                .allocator = allocator,
+            });
+        }
+
+        const result = try glyph_buffer.toOwnedSlice(allocator);
+        std.debug.assert(total_width >= 0);
+        return ShapedRun{
+            .glyphs = result,
+            .width = total_width,
+        };
+    }
+
+    /// Fills `utf16_buf` with `text` as UTF-16 and `cluster_buf` with the byte offset each
+    /// unit starts from, and returns the unit count.
+    fn encodeUtf16(self: *Self, text: []const u8) error{TextTooLong}!usize {
+        var cluster_count: usize = 0;
         var byte_idx: u32 = 0;
         var iter = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
         while (iter.nextCodepoint()) |cp| {
@@ -72,15 +120,16 @@ pub const CoreTextShaper = struct {
                 cluster_count += 2;
             }
         }
+        std.debug.assert(cluster_count <= MAX_CLUSTER_MAP);
+        std.debug.assert(byte_idx <= text.len);
+        return cluster_count;
+    }
 
-        const cluster_map = self.cluster_buf[0..cluster_count];
-
-        const utf16_len = cluster_count;
+    /// Lays out the first `utf16_len` units of `utf16_buf` in `face`. The caller releases
+    /// the line.
+    fn createLine(self: *Self, face: *const CoreTextFace, utf16_len: usize) !ct.CTLineRef {
+        std.debug.assert(utf16_len > 0);
         std.debug.assert(utf16_len <= MAX_CLUSTER_MAP);
-        if (utf16_len == 0) {
-            return ShapedRun{ .glyphs = &[_]ShapedGlyph{}, .width = 0 };
-        }
-
         const cf_string = blk: {
             const objc = @import("objc");
             const NSString = objc.getClass("NSString") orelse return error.ClassNotFound;
@@ -97,8 +146,12 @@ pub const CoreTextShaper = struct {
         };
         defer ct.release(cf_string);
 
-        const attrs = ct.CFDictionaryCreateMutable(null, 1, &ct.kCFTypeDictionaryKeyCallBacks, &ct.kCFTypeDictionaryValueCallBacks) orelse
-            return error.AllocationFailed;
+        const attrs = ct.CFDictionaryCreateMutable(
+            null,
+            1,
+            &ct.kCFTypeDictionaryKeyCallBacks,
+            &ct.kCFTypeDictionaryValueCallBacks,
+        ) orelse return error.AllocationFailed;
         defer ct.release(attrs);
 
         ct.CFDictionarySetValue(attrs, @ptrCast(ct.kCTFontAttributeName), @ptrCast(face.ct_font));
@@ -107,86 +160,92 @@ pub const CoreTextShaper = struct {
             return error.AllocationFailed;
         defer ct.release(attr_string);
 
-        const line = ct.CTLineCreateWithAttributedString(attr_string) orelse
-            return error.ShapingFailed;
-        defer ct.release(line);
+        return ct.CTLineCreateWithAttributedString(attr_string) orelse error.ShapingFailed;
+    }
 
-        const runs = ct.CTLineGetGlyphRuns(line);
-        const run_count = ct.CFArrayGetCount(runs);
+    const RunGlyphs = struct {
+        run: ct.CTRunRef,
+        face: *const CoreTextFace,
+        cluster_map: []const u32,
+        fallback_fonts: *FallbackFontTable,
+        glyphs: *std.ArrayList(ShapedGlyph),
+        allocator: std.mem.Allocator,
+    };
 
-        var glyph_buffer: std.ArrayList(ShapedGlyph) = .empty;
-        defer glyph_buffer.deinit(allocator);
+    /// Appends the glyphs of one CoreText run and returns their total advance.
+    fn appendRunGlyphs(self: *Self, options: RunGlyphs) !f32 {
+        const glyph_count = ct.CTRunGetGlyphCount(options.run);
+        if (glyph_count == 0) return 0;
+        if (glyph_count > MAX_GLYPHS_PER_RUN) return error.RunTooLong;
 
-        var total_width: f32 = 0;
+        const font = runFont(options.run, options.face, options.fallback_fonts);
+        const count: usize = @intCast(glyph_count);
+        const glyphs = self.glyph_buf[0..count];
+        const positions = self.position_buf[0..count];
+        const advances = self.advance_buf[0..count];
+        const indices = self.index_buf[0..count];
 
-        var run_idx: ct.CFIndex = 0;
-        while (run_idx < run_count) : (run_idx += 1) {
-            const run: ct.CTRunRef = @ptrCast(@constCast(ct.CFArrayGetValueAtIndex(runs, run_idx)));
-            const glyph_count = ct.CTRunGetGlyphCount(run);
+        const range = ct.CFRange.init(0, glyph_count);
+        ct.CTRunGetGlyphs(options.run, range, glyphs.ptr);
+        ct.CTRunGetPositions(options.run, range, positions.ptr);
+        ct.CTRunGetAdvances(options.run, range, advances.ptr);
+        ct.CTRunGetStringIndices(options.run, range, indices.ptr);
 
-            if (glyph_count == 0) continue;
-
-            if (glyph_count > MAX_GLYPHS_PER_RUN) return error.RunTooLong;
-
-            const run_attrs = ct.CTRunGetAttributes(run);
-            const run_font: ?ct.CTFontRef = if (ct.CFDictionaryGetValue(run_attrs, @ptrCast(ct.kCTFontAttributeName))) |f|
-                @ptrCast(@constCast(f))
+        try options.glyphs.ensureUnusedCapacity(options.allocator, count);
+        var width: f32 = 0;
+        for (0..count) |i| {
+            const index = indices[i];
+            const cluster = if (index >= 0 and index < options.cluster_map.len)
+                options.cluster_map[@intCast(index)]
             else
-                null;
+                0;
 
-            const is_fallback = if (run_font) |rf| @intFromPtr(rf) != @intFromPtr(face.ct_font) else false;
+            const x_offset: f32 = if (i == 0)
+                0
+            else
+                @floatCast(positions[i].x - positions[i - 1].x - advances[i - 1].width);
 
-            const is_color = if (run_font) |rf| blk: {
-                const traits = ct.CTFontGetSymbolicTraits(rf);
-                break :blk (traits & ct.kCTFontTraitColorGlyphs) != 0;
-            } else false;
-
-            const glyph_count_usize: usize = @intCast(glyph_count);
-            const glyphs = self.glyph_buf[0..glyph_count_usize];
-            const positions = self.position_buf[0..glyph_count_usize];
-            const advances = self.advance_buf[0..glyph_count_usize];
-            const indices = self.index_buf[0..glyph_count_usize];
-
-            const range = ct.CFRange.init(0, glyph_count);
-            ct.CTRunGetGlyphs(run, range, glyphs.ptr);
-            ct.CTRunGetPositions(run, range, positions.ptr);
-            ct.CTRunGetAdvances(run, range, advances.ptr);
-            ct.CTRunGetStringIndices(run, range, indices.ptr);
-
-            for (0..@intCast(glyph_count)) |i| {
-                const cluster = if (indices[i] >= 0 and indices[i] < cluster_map.len)
-                    cluster_map[@intCast(indices[i])]
-                else
-                    0;
-
-                const x_offset: f32 = if (i == 0)
-                    0
-                else
-                    @floatCast(positions[i].x - positions[i - 1].x - advances[i - 1].width);
-
-                try glyph_buffer.append(allocator, .{
-                    .glyph_id = glyphs[i],
-                    .x_offset = x_offset,
-                    .y_offset = @floatCast(positions[i].y),
-                    .x_advance = @floatCast(advances[i].width),
-                    .y_advance = @floatCast(advances[i].height),
-                    .cluster = cluster,
-                    .font_ref = if (is_fallback and run_font != null) blk: {
-                        _ = ct.CFRetain(@ptrCast(run_font.?));
-                        break :blk run_font;
-                    } else null,
-                    .is_color = is_color,
-                });
-
-                total_width += @floatCast(advances[i].width);
-            }
+            options.glyphs.appendAssumeCapacity(.{
+                .glyph_id = glyphs[i],
+                .x_offset = x_offset,
+                .y_offset = @floatCast(positions[i].y),
+                .x_advance = @floatCast(advances[i].width),
+                .y_advance = @floatCast(advances[i].height),
+                .cluster = cluster,
+                .font_ref = font.ref,
+                .is_color = font.is_color,
+            });
+            width += @floatCast(advances[i].width);
         }
-
-        const result = try glyph_buffer.toOwnedSlice(allocator);
-
-        return ShapedRun{
-            .glyphs = result,
-            .width = total_width,
-        };
+        return width;
     }
 };
+
+const RunFont = struct {
+    /// Null for the shaped face itself; otherwise the interned fallback font.
+    ref: ?ct.CTFontRef,
+    is_color: bool,
+};
+
+/// The font a CoreText run draws in. A fallback font resolves to its interned copy, which
+/// glyph caches can key on.
+fn runFont(
+    run: ct.CTRunRef,
+    face: *const CoreTextFace,
+    fallback_fonts: *FallbackFontTable,
+) RunFont {
+    const attributes = ct.CTRunGetAttributes(run);
+    const value = ct.CFDictionaryGetValue(attributes, @ptrCast(ct.kCTFontAttributeName)) orelse
+        return .{ .ref = null, .is_color = false };
+    const font: ct.CTFontRef = @constCast(value);
+    const traits = ct.CTFontGetSymbolicTraits(font);
+    const is_color = (traits & ct.kCTFontTraitColorGlyphs) != 0;
+
+    if (font == face.ct_font) {
+        return .{ .ref = null, .is_color = is_color };
+    } else {
+        const interned = fallback_fonts.intern(font);
+        if (std.debug.runtime_safety) std.debug.assert(ct.CFEqual(interned, font));
+        return .{ .ref = interned, .is_color = is_color };
+    }
+}
