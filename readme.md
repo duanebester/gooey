@@ -434,6 +434,7 @@ The `Cx` methods:
 | `cx.retain`, `cx.get`, `cx.release`  | Retained state and entity reads.                         |
 | `cx.drag(T)`                         | The drag in progress, if its payload is a `T`.           |
 | `cx.titleBarInset()`                 | Native button insets and client window control state.    |
+| `cx.windowControl(control)`          | A handler to minimize, maximize, restore, or close.      |
 
 `Cx` is opaque: these methods are all a render function or component can reach.
 
@@ -1276,8 +1277,21 @@ to the app instead.
 On Windows and Wayland, pair `.transparent` with `components.TitleBar` to draw the window
 buttons yourself. The component reserves 126 points for minimize, maximize or restore, and
 close. Drag empty space to move the window, double-click to maximize or restore, and drag
-an edge or corner to resize. If the Wayland compositor supplies its own decorations, the
-component omits the buttons. Leave `.standard` set to keep the platform's usual frame.
+an edge or corner to resize. Leave `.standard` set to keep the platform's usual frame. GNOME
+draws no frame for Wayland apps, so a `.standard` window has no title bar there; use
+`.transparent` with `components.TitleBar` to give it one.
+
+The Wayland compositor has the last word. Sway, for example, draws its own title bar on tiled
+windows; the component then omits its buttons and keeps your content. Sway also ignores
+maximize on floating windows. Sway users can drop its bar for Gooey apps with
+`for_window [app_id="gooey"] border pixel 2`. A fullscreen Wayland window shows no
+buttons either.
+
+To build your own bar instead, mark its box `.title_bar = true` so empty space drags the
+window, and read `cx.titleBarInset().controls`. It is `.none` when the platform draws the
+buttons or the window is fullscreen, and `.normal` or `.maximized` when the app must draw
+them. Bind each button's `on_click` to `cx.windowControl(.minimize)`, `.maximize`,
+`.restore`, or `.close`, and call it only while `controls` is not `.none`.
 
 `components.TitleBar` handles both insets and places ordinary children in a 34-point row
 that grows to fit a taller native strip. Put it first in a full-width column. Pass a title
