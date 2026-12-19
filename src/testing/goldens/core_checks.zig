@@ -9823,3 +9823,94 @@ test "beginBox opens boxes up to the last slot of box_depth_max" {
     try testing.expect(found);
     try testing.expectEqual(@as(u32, 0), app.window.open_depth);
 }
+
+const A11yModalState = struct {
+    modal_open: bool = true,
+    bg_clicks: u32 = 0,
+    modal_clicks: u32 = 0,
+
+    pub fn bgClick(self: *A11yModalState) void {
+        self.bg_clicks += 1;
+    }
+
+    pub fn modalClick(self: *A11yModalState) void {
+        self.modal_clicks += 1;
+    }
+};
+
+const A11yModalBody = struct {
+    pub fn render(_: A11yModalBody, cx: *Cx) void {
+        cx.render(ui.box(.{
+            .key = .{ .name = "modal-btn" },
+            .focusable = true,
+            .on_click = cx.on(A11yModalState.modalClick, .{}),
+            .a11y = .{ .role = .button, .label = "Modal Action" },
+            .style = .{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 32 } },
+        }, .{ui.text("Modal Action", .{})}));
+    }
+};
+
+const a11y_modal_root_id = gooey.ElementId.root.child(.{ .name = "a11y-modal-root" });
+const a11y_bg_btn_id = a11y_modal_root_id.child(.{ .name = "bg-btn" });
+
+fn a11yModalRender(cx: *Cx) void {
+    const state = cx.state(A11yModalState);
+    cx.render(ui.box(.{
+        .key = .{ .name = "a11y-modal-root" },
+        .style = .{ .width = .fill, .height = .fill },
+    }, .{
+        ui.box(.{
+            .key = .{ .name = "bg-btn" },
+            .focusable = true,
+            .on_click = cx.on(A11yModalState.bgClick, .{}),
+            .a11y = .{ .role = .button, .label = "Background Action" },
+            .style = .{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 32 } },
+        }, .{ui.text("Background", .{})}),
+        if (state.modal_open) components.Modal(A11yModalBody){
+            .key = "a11y-modal",
+            .open = true,
+            .close_on_backdrop = false,
+            .child = .{},
+        } else null,
+    }));
+}
+
+const A11yModalApp = gooey.App(A11yModalState, a11yModalRender, .{
+    .title = "A11y modal isolation",
+    .width = 400,
+    .height = 300,
+    .limits = .small,
+});
+
+test "accessibility press and focus actions cannot reach controls behind an open modal" {
+    const app = try testing.allocator.create(A11yModalApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const win = &app.window;
+
+    app.tick(0);
+    const frame = win.rendered();
+    try testing.expect(frame.modal_hit_start > 0);
+
+    // Find the modal button's ElementId from the rendered a11y nodes.
+    const modal_btn_id = for (frame.a11y[0..frame.a11y_count]) |*node| {
+        if (frame.text(node.name)) |label| {
+            if (std.mem.eql(u8, label, "Modal Action")) break node.id;
+        }
+    } else unreachable;
+
+    // Screen reader .press and .focus on the background button behind the modal must be ignored.
+    try testing.expect(win.completions.pushA11yAction(.{ .id = @backingInt(a11y_bg_btn_id), .action = .press }));
+    try testing.expect(win.completions.pushA11yAction(.{ .id = @backingInt(a11y_bg_btn_id), .action = .focus }));
+    app.tick(16 * std.time.ns_per_ms);
+    try testing.expectEqual(@as(u32, 0), app.state.bg_clicks);
+    try testing.expect(win.focus != a11y_bg_btn_id);
+
+    // Controls inside the open modal still respond to .focus and .press normally.
+    try testing.expect(win.completions.pushA11yAction(.{ .id = @backingInt(modal_btn_id), .action = .focus }));
+    try testing.expect(win.completions.pushA11yAction(.{ .id = @backingInt(modal_btn_id), .action = .press }));
+    app.tick(32 * std.time.ns_per_ms);
+    try testing.expectEqual(@as(u32, 1), app.state.modal_clicks);
+    try testing.expectEqual(modal_btn_id, win.focus);
+}

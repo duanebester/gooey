@@ -1580,7 +1580,10 @@ pub fn routeA11yAction(window: *Window, request: *const a11y_types.ActionRequest
     const id: ElementId = @fromBackingInt(request.id);
     const frame = window.rendered();
     const index = findRecord(frame, id);
-    if (index != index_none) assert(frame.hits[index].id == id);
+    if (index != index_none) {
+        assert(frame.hits[index].id == id);
+        if (index < frame.modal_hit_start) return;
+    }
     switch (request.action) {
         .press => {
             const node = findA11yNode(frame, id);
@@ -1604,8 +1607,9 @@ pub fn routeA11yAction(window: *Window, request: *const a11y_types.ActionRequest
 
 fn findA11yNode(frame: *const records.Frame, id: ElementId) ?*const records.A11yNode {
     assert(id != .root);
+    assert(frame.modal_a11y_start <= frame.a11y_count);
     assert(frame.a11y_count <= frame.a11y.len);
-    for (frame.a11y[0..frame.a11y_count]) |*node| {
+    for (frame.a11y[frame.modal_a11y_start..frame.a11y_count]) |*node| {
         if (node.id == id) return node;
     }
     return null;
