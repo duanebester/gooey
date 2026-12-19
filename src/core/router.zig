@@ -93,6 +93,13 @@ pub const Query = struct {
         return findAction(self.window, &key) != null;
     }
 
+    pub fn titleBarContains(self: *const Query, point: Point) bool {
+        assert(std.math.isFinite(point.x));
+        assert(std.math.isFinite(point.y));
+        const bar = self.window.rendered().title_bar orelse return false;
+        return bar.contains(point.x, point.y);
+    }
+
     pub fn pressClaims(self: *const Query, point: Point) bool {
         assert(self.window.phase != .build);
         assert(std.math.isFinite(point.x));
@@ -1703,6 +1710,7 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     window.handler_run_count +%= 1;
     if (effects.render_requested) window.render_requested = true;
     if (effects.quit_requested) window.quit_requested = true;
+    if (effects.window_action) |action| window.window_action = action;
     if (effects.window_open != 0) queueWindowOpen(window, effects.window_open);
     if (effects.close_window) {
         if (window.kind == window_mod.kind_main) {

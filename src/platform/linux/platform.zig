@@ -834,11 +834,14 @@ pub const LinuxPlatform = struct {
             if (self.active_window) |window| {
                 const handled = self.pointerButtonPressed(window, time, button, modifiers);
 
-                if (!handled and !window.has_server_decorations and button == wayland.BTN_LEFT) {
+                if (!window.custom_bar and !handled and !window.has_server_decorations and
+                    button == wayland.BTN_LEFT)
+                {
                     self.startPointerMoveOrResize(window);
                 }
             }
         } else {
+            if (button == wayland.BTN_LEFT and self.pointer_buttons & button_bit == 0) return;
             self.pointer_buttons &= ~button_bit;
 
             if (self.active_window) |window| {
@@ -877,6 +880,13 @@ pub const LinuxPlatform = struct {
             button,
         );
 
+        if (button == wayland.BTN_LEFT and window.controls != .none) {
+            if (self.captionPress(window, click_count)) {
+                // The compositor owns this press and may never send a matching release.
+                self.pointer_buttons &= ~pointerButtonBit(button);
+                return true;
+            }
+        }
         const event = linux_input.mouseDownEvent(
             self.pointer_x,
             self.pointer_y,
@@ -885,6 +895,37 @@ pub const LinuxPlatform = struct {
             modifiers,
         );
         return window.handleInput(event);
+    }
+
+    fn captionPress(self: *Self, window: *LinuxWindow, count: u32) bool {
+        std.debug.assert(!window.has_server_decorations);
+        std.debug.assert(count > 0);
+        const query = window.core.?.query;
+        const point = @import("../../core/router.zig").Point{
+            .x = @floatCast(self.pointer_x),
+            .y = @floatCast(self.pointer_y),
+        };
+        if (self.captionEdge(window)) |edge| {
+            window.startResize(edge);
+            return true;
+        }
+        if (!query.titleBarContains(point) or query.pressClaims(point)) return false;
+        if (count % 2 == 0) {
+            window.performAction(if (window.controls == .maximized) .restore else .maximize);
+        } else {
+            window.startMove();
+        }
+        return true;
+    }
+
+    pub fn captionEdge(self: *const Self, window: *const LinuxWindow) ?wayland.ResizeEdge {
+        if (window.controls != .normal) return null;
+        const edge = window.getResizeEdge(self.pointer_x, self.pointer_y, 6) orelse return null;
+        if (window.core.?.query.pressClaims(.{
+            .x = @floatCast(self.pointer_x),
+            .y = @floatCast(self.pointer_y),
+        })) return null;
+        return edge;
     }
 
     fn startPointerMoveOrResize(self: *Self, window: *LinuxWindow) void {

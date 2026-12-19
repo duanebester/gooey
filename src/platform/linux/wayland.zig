@@ -1502,6 +1502,50 @@ pub fn xdgToplevelSetMaxSize(toplevel: *XdgToplevel, width: i32, height: i32) vo
     );
 }
 
+pub const ToplevelMode = enum { normal, maximized, fullscreen };
+
+pub fn toplevelMode(states: *const Array) ToplevelMode {
+    // The 16-bit Wayland message length bounds the array, including future states.
+    assert(states.size <= std.math.maxInt(u16));
+    assert(states.size % @sizeOf(u32) == 0);
+    if (states.size == 0) return .normal;
+    const values: [*]const u32 = @ptrCast(@alignCast(states.data.?));
+    var mode: ToplevelMode = .normal;
+    for (values[0..@divExact(states.size, @sizeOf(u32))]) |state| {
+        switch (state) {
+            1 => mode = .maximized,
+            2 => return .fullscreen,
+            else => {},
+        }
+    }
+    return mode;
+}
+
+test "xdg fullscreen overrides maximized and unrelated states leave controls alone" {
+    var states = Array{ .size = 0, .alloc = 0, .data = null };
+    try std.testing.expectEqual(ToplevelMode.normal, toplevelMode(&states));
+    var values = [_]u32{ 4, 99, 1, 2 };
+    states.data = &values;
+    states.alloc = @sizeOf(@TypeOf(values));
+    states.size = 8;
+    try std.testing.expectEqual(ToplevelMode.normal, toplevelMode(&states));
+    states.size = 12;
+    try std.testing.expectEqual(ToplevelMode.maximized, toplevelMode(&states));
+    states.size = 16;
+    try std.testing.expectEqual(ToplevelMode.fullscreen, toplevelMode(&states));
+}
+
+pub fn xdgToplevelAction(toplevel: *XdgToplevel, request: XdgToplevelRequest) void {
+    assert(request == .set_maximized or request == .unset_maximized or request == .set_minimized);
+    _ = wl_proxy_marshal_flags(
+        @ptrCast(toplevel),
+        @backingInt(request),
+        null,
+        wl_proxy_get_version(@ptrCast(toplevel)),
+        0,
+    );
+}
+
 pub fn xdgToplevelMove(toplevel: *XdgToplevel, seat: *Seat, serial: u32) void {
     _ = wl_proxy_marshal_flags(
         @ptrCast(toplevel),

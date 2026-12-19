@@ -34,10 +34,11 @@ const window_style_extended: u32 = win32.WS_EX_APPWINDOW;
 const modal_turn_timer_id: usize = 1;
 const modal_turn_period_ms: u32 = 10;
 
-pub const input_burst_count_max: u32 = 2;
+// A native command can synchronously change the title controls alongside input.
+pub const input_burst_count_max: u32 = 3;
 
 comptime {
-    assert(input_burst_count_max >= windows_input.message_event_count_max);
+    assert(input_burst_count_max >= windows_input.message_event_count_max + 1);
 }
 
 pub const CoreBinding = struct {
@@ -65,6 +66,8 @@ pub const Window = struct {
     client_width_px: u32 = 0,
     client_height_px: u32 = 0,
     minimized: bool = false,
+    maximized: bool = false,
+    title_bar: core_events.TitleBar,
     min_size: ?geometry.Size(f64),
     max_size: ?geometry.Size(f64),
     window_limits: limits_mod.WindowLimits,
@@ -170,7 +173,7 @@ pub const Window = struct {
         plat: *WindowsPlatform,
         options: *const WindowOptions,
     ) void {
-        comptime assert(@typeInfo(Self).@"struct".field_names.len == 34);
+        comptime assert(@typeInfo(Self).@"struct".field_names.len == 36);
         self.allocator = allocator;
         self.platform = plat;
         self.window_id = .invalid;
@@ -180,6 +183,8 @@ pub const Window = struct {
         self.client_width_px = 0;
         self.client_height_px = 0;
         self.minimized = false;
+        self.maximized = false;
+        self.title_bar = options.title_bar;
         self.min_size = options.min_size;
         self.max_size = options.max_size;
         self.window_limits = options.limits.window;
@@ -284,7 +289,7 @@ pub const Window = struct {
         assert(options.width > 0);
         assert(options.height > 0);
         const requested = geometry.Size(f64){ .width = options.width, .height = options.height };
-        var outer = outerSize(requested, placement.dpi);
+        var outer = outerSize(requested, placement.dpi, self.title_bar);
         if (placement.work_area) |area| {
             outer.x = @min(outer.x, area.right - area.left);
             outer.y = @min(outer.y, area.bottom - area.top);
@@ -307,16 +312,16 @@ pub const Window = struct {
         var max = outerFromClient(.{
             .x = @intCast(@min(self.window_limits.framebuffer_width_max, client_px_max_u32)),
             .y = @intCast(@min(self.window_limits.framebuffer_height_max, client_px_max_u32)),
-        }, dpi);
+        }, dpi, self.title_bar);
         if (self.max_size) |max_size| {
-            const outer = outerSize(max_size, dpi);
+            const outer = outerSize(max_size, dpi, self.title_bar);
             if (std.math.isFinite(max_size.width)) max.x = @min(max.x, outer.x);
             if (std.math.isFinite(max_size.height)) max.y = @min(max.y, outer.y);
         }
         const min: ?win32.POINT = if (self.min_size) |min_size| blk: {
             assert(std.math.isFinite(min_size.width));
             assert(std.math.isFinite(min_size.height));
-            const outer = outerSize(min_size, dpi);
+            const outer = outerSize(min_size, dpi, self.title_bar);
             break :blk .{ .x = @min(outer.x, max.x), .y = @min(outer.y, max.y) };
         } else null;
         if (min) |value| assert(value.x <= max.x);
@@ -485,7 +490,17 @@ pub const Window = struct {
         assert(self.core == null);
         assert(self.renderer.initialized);
         self.core = binding;
+        self.publish_title_bar();
         assert(self.core != null);
+    }
+
+    fn publish_title_bar(self: *const Self) void {
+        if (self.title_bar != .transparent) return;
+        const binding = self.core orelse return;
+        binding.queue.push(.{ .window = .{ .title_bar = .{
+            .controls = if (self.maximized) .maximized else .normal,
+        } } });
+        binding.schedule_tick(binding.context);
     }
 
     pub fn setImeEnabled(self: *Self, enabled: bool) void {
@@ -702,6 +717,13 @@ pub const Window = struct {
             if (self.core) |binding| binding.schedule_tick(binding.context);
             return;
         }
+        if (wparam <= win32.SIZE_MAXIMIZED) {
+            const maximized = wparam == win32.SIZE_MAXIMIZED;
+            if (self.maximized != maximized) {
+                self.maximized = maximized;
+                self.publish_title_bar();
+            }
+        }
         const size_bits: usize = @bitCast(lparam);
         self.applyClientSize(.{
             .width_px = win32.loWord(size_bits),
@@ -738,6 +760,10 @@ pub const Window = struct {
     fn handleMinMaxInfo(self: *const Self, info: *win32.MINMAXINFO) void {
         assert(self.scale_factor > 0);
         assert(self.hwnd != null);
+        if (self.title_bar == .transparent) {
+            const monitor = win32.MonitorFromWindow(self.hwnd.?, win32.MONITOR_DEFAULTTONEAREST);
+            if (monitor_info(monitor)) |display| maximize_to_work_area(info, &display);
+        }
         const limits = self.trackLimits(dpiFromScale(self.scale_factor));
         if (limits.min) |min| info.ptMinTrackSize = min;
         info.ptMaxTrackSize.x = @min(info.ptMaxTrackSize.x, limits.max.x);
@@ -746,6 +772,34 @@ pub const Window = struct {
         info.ptMaxSize.y = @min(info.ptMaxSize.y, limits.max.y);
         assert(info.ptMaxTrackSize.x <= limits.max.x);
         assert(info.ptMaxSize.y <= limits.max.y);
+    }
+
+    fn hit_test(self: *const Self, lparam: win32.LPARAM) win32.LRESULT {
+        assert(self.title_bar == .transparent);
+        assert(self.scale_factor > 0);
+        var point = win32.POINT{
+            .x = win32.xFromLParam(lparam),
+            .y = win32.yFromLParam(lparam),
+        };
+        if (win32.ScreenToClient(self.hwnd.?, &point) == win32.FALSE) {
+            std.log.warn("windows: ScreenToClient failed (error {d})", .{win32.GetLastError()});
+            return win32.HTCLIENT;
+        }
+        const binding = self.core orelse return win32.HTCLIENT;
+        const logical = windows_input.logicalFromDevice(point, self.scale_factor);
+        const position = core_router.Point{
+            .x = @floatCast(logical.x),
+            .y = @floatCast(logical.y),
+        };
+        const edge = if (self.maximized) null else resize_edge(point, .{
+            .width_px = self.client_width_px,
+            .height_px = self.client_height_px,
+        }, resize_border(dpiFromScale(self.scale_factor)));
+        // Only a resize edge or the rendered bar warrants a bounded press-handler lookup.
+        if (edge == null and !binding.query.titleBarContains(position)) return win32.HTCLIENT;
+        if (binding.query.pressClaims(position)) return win32.HTCLIENT;
+        // DefWindowProc handles both caption dragging and nonclient double clicks.
+        return edge orelse win32.HTCAPTION;
     }
 
     fn handleGetObject(self: *Self, wparam: win32.WPARAM, lparam: win32.LPARAM) ?win32.LRESULT {
@@ -815,6 +869,20 @@ pub const Window = struct {
         assert(self.hwnd != null);
         assert(message.id != win32.WM_NCCREATE);
         switch (message.id) {
+            win32.WM_NCCALCSIZE => {
+                if (self.title_bar != .transparent) return null;
+                // Both forms begin with the proposed window RECT. Keep the full client
+                // except for any maximized frame overhang during a monitor or DPI change.
+                if (win32.IsZoomed(self.hwnd.?) != win32.FALSE) {
+                    const rect: *win32.RECT = @ptrFromInt(@as(usize, @bitCast(message.lparam)));
+                    const monitor = win32.MonitorFromRect(rect, win32.MONITOR_DEFAULTTONEAREST);
+                    if (monitor_info(monitor)) |display| clip_to_work_area(rect, display.rcWork);
+                }
+            },
+            win32.WM_NCHITTEST => {
+                if (self.title_bar != .transparent) return null;
+                return self.hit_test(message.lparam);
+            },
             win32.WM_CLOSE => self.close(),
             win32.WM_SIZE => self.handleSize(message.wparam, message.lparam),
             win32.WM_DPICHANGED => self.handleDpiChanged(message.wparam, message.lparam),
@@ -991,21 +1059,22 @@ fn clientPxFromLogical(logical: f64, scale: f64) i32 {
     return 1;
 }
 
-fn outerSize(size: geometry.Size(f64), dpi: u32) win32.POINT {
+fn outerSize(size: geometry.Size(f64), dpi: u32, title_bar: core_events.TitleBar) win32.POINT {
     assert(size.width > 0);
     assert(size.height > 0);
     const scale = scaleFromDpi(dpi);
     return outerFromClient(.{
         .x = clientPxFromLogical(size.width, scale),
         .y = clientPxFromLogical(size.height, scale),
-    }, dpi);
+    }, dpi, title_bar);
 }
 
-fn outerFromClient(client: win32.POINT, dpi: u32) win32.POINT {
+fn outerFromClient(client: win32.POINT, dpi: u32, title_bar: core_events.TitleBar) win32.POINT {
     assert(client.x > 0);
     assert(client.x <= client_px_max);
     assert(client.y > 0);
     assert(client.y <= client_px_max);
+    if (title_bar == .transparent) return client;
     var rect = win32.RECT{ .left = 0, .top = 0, .right = client.x, .bottom = client.y };
     const adjusted = win32.AdjustWindowRectExForDpi(
         &rect,
@@ -1035,22 +1104,77 @@ fn centeredOrigin(outer: win32.POINT, work_area: ?win32.RECT) win32.POINT {
     };
 }
 
+fn resize_border(dpi: u32) win32.POINT {
+    assert(dpi > 0);
+    const padding = win32.GetSystemMetricsForDpi(win32.SM_CXPADDEDBORDER, dpi);
+    assert(padding >= 0);
+    return .{
+        .x = win32.GetSystemMetricsForDpi(win32.SM_CXSIZEFRAME, dpi) + padding,
+        .y = win32.GetSystemMetricsForDpi(win32.SM_CYSIZEFRAME, dpi) + padding,
+    };
+}
+
+fn resize_edge(point: win32.POINT, size: ClientSize, border: win32.POINT) ?win32.LRESULT {
+    assert(border.x >= 0);
+    assert(border.y >= 0);
+    if (point.x < 0 or point.x >= size.width_px) return null;
+    if (point.y < 0 or point.y >= size.height_px) return null;
+    const left = point.x < border.x;
+    const right = point.x >= @as(i32, @intCast(size.width_px)) - border.x;
+    if (point.y < border.y) {
+        if (left) return win32.HTTOPLEFT;
+        if (right) return win32.HTTOPRIGHT;
+        return win32.HTTOP;
+    }
+    if (point.y >= @as(i32, @intCast(size.height_px)) - border.y) {
+        if (left) return win32.HTBOTTOMLEFT;
+        if (right) return win32.HTBOTTOMRIGHT;
+        return win32.HTBOTTOM;
+    }
+    if (left) return win32.HTLEFT;
+    if (right) return win32.HTRIGHT;
+    return null;
+}
+
+fn maximize_to_work_area(info: *win32.MINMAXINFO, display: *const win32.MONITORINFO) void {
+    const work = display.rcWork;
+    assert(work.right >= work.left);
+    assert(work.bottom >= work.top);
+    info.ptMaxPosition = .{
+        .x = work.left - display.rcMonitor.left,
+        .y = work.top - display.rcMonitor.top,
+    };
+    info.ptMaxSize = .{ .x = work.right - work.left, .y = work.bottom - work.top };
+}
+
+fn clip_to_work_area(rect: *win32.RECT, work: win32.RECT) void {
+    assert(work.right >= work.left);
+    assert(work.bottom >= work.top);
+    rect.left = @max(rect.left, work.left);
+    rect.top = @max(rect.top, work.top);
+    rect.right = @max(rect.left, @min(rect.right, work.right));
+    rect.bottom = @max(rect.top, @min(rect.bottom, work.bottom));
+}
+
+fn monitor_info(monitor: ?win32.HMONITOR) ?win32.MONITORINFO {
+    var info = win32.MONITORINFO{
+        .cbSize = @sizeOf(win32.MONITORINFO),
+        .rcMonitor = undefined,
+        .rcWork = undefined,
+        .dwFlags = 0,
+    };
+    if (win32.GetMonitorInfoW(monitor orelse return null, &info) == win32.FALSE) {
+        std.log.warn("windows: GetMonitorInfoW failed (error {d})", .{win32.GetLastError()});
+        return null;
+    }
+    return info;
+}
+
 fn workArea(hwnd: ?win32.HWND) ?win32.RECT {
     var area: win32.RECT = undefined;
     if (hwnd) |window| {
-        const monitor = win32.MonitorFromWindow(window, win32.MONITOR_DEFAULTTONEAREST) orelse
-            return null;
-        var info = win32.MONITORINFO{
-            .cbSize = @sizeOf(win32.MONITORINFO),
-            .rcMonitor = undefined,
-            .rcWork = undefined,
-            .dwFlags = 0,
-        };
-        if (win32.GetMonitorInfoW(monitor, &info) == win32.FALSE) {
-            std.log.warn("windows: GetMonitorInfoW failed (error {d})", .{win32.GetLastError()});
-            return null;
-        }
-        area = info.rcWork;
+        const monitor = win32.MonitorFromWindow(window, win32.MONITOR_DEFAULTTONEAREST);
+        area = (monitor_info(monitor) orelse return null).rcWork;
     } else {
         if (win32.SystemParametersInfoW(win32.SPI_GETWORKAREA, 0, &area, 0) == win32.FALSE) {
             std.log.warn("windows: SPI_GETWORKAREA failed (error {d})", .{win32.GetLastError()});
@@ -1147,17 +1271,69 @@ test "outer size stays in range for unbounded client sizes" {
     const dpis = [_]u32{ win32.USER_DEFAULT_SCREEN_DPI, 3 * win32.USER_DEFAULT_SCREEN_DPI };
     for (dpis) |dpi| {
         const unbounded = std.math.inf(f64);
-        const infinite = outerSize(.{ .width = unbounded, .height = unbounded }, dpi);
+        const infinite = outerSize(.{ .width = unbounded, .height = unbounded }, dpi, .standard);
         try std.testing.expect(infinite.x >= client_px_max);
         try std.testing.expect(infinite.y >= client_px_max);
-        const huge = outerSize(.{ .width = std.math.floatMax(f64), .height = 1e12 }, dpi);
+        const huge = outerSize(.{
+            .width = std.math.floatMax(f64),
+            .height = 1e12,
+        }, dpi, .standard);
         try std.testing.expectEqual(infinite.x, huge.x);
         try std.testing.expectEqual(infinite.y, huge.y);
     }
 }
 
+test "transparent sizing scales only the client and leaves other frames native" {
+    const size = geometry.Size(f64){ .width = 601, .height = 401 };
+    const scaled = outerSize(size, 144, .transparent);
+    try std.testing.expectEqual(win32.POINT{ .x = 902, .y = 602 }, scaled);
+    const native = outerSize(size, 144, .standard);
+    try std.testing.expect(native.y > scaled.y);
+    try std.testing.expectEqual(native, outerSize(size, 144, .hidden));
+}
+
+test "resize corners and edges end at the first interior pixel" {
+    const size = ClientSize{ .width_px = 100, .height_px = 80 };
+    const border = win32.POINT{ .x = 8, .y = 6 };
+    const cases = [_]struct { x: i32, y: i32, expected: ?win32.LRESULT }{
+        .{ .x = 0, .y = 0, .expected = win32.HTTOPLEFT },
+        .{ .x = 8, .y = 5, .expected = win32.HTTOP },
+        .{ .x = 92, .y = 5, .expected = win32.HTTOPRIGHT },
+        .{ .x = 7, .y = 6, .expected = win32.HTLEFT },
+        .{ .x = 8, .y = 6, .expected = null },
+        .{ .x = 91, .y = 73, .expected = null },
+        .{ .x = 92, .y = 73, .expected = win32.HTRIGHT },
+        .{ .x = 7, .y = 74, .expected = win32.HTBOTTOMLEFT },
+        .{ .x = 91, .y = 74, .expected = win32.HTBOTTOM },
+        .{ .x = 99, .y = 79, .expected = win32.HTBOTTOMRIGHT },
+        .{ .x = 100, .y = 79, .expected = null },
+        .{ .x = -1, .y = 0, .expected = null },
+    };
+    for (cases) |case| {
+        const edge = resize_edge(.{ .x = case.x, .y = case.y }, size, border);
+        try std.testing.expectEqual(case.expected, edge);
+    }
+}
+
+test "maximizing uses monitor-relative placement but screen-relative clipping" {
+    var display: win32.MONITORINFO = undefined;
+    display.rcMonitor = .{ .left = -1920, .top = -100, .right = 0, .bottom = 980 };
+    display.rcWork = .{ .left = -1880, .top = -80, .right = 0, .bottom = 980 };
+    var info: win32.MINMAXINFO = undefined;
+    maximize_to_work_area(&info, &display);
+    try std.testing.expectEqual(win32.POINT{ .x = 40, .y = 20 }, info.ptMaxPosition);
+    try std.testing.expectEqual(win32.POINT{ .x = 1880, .y = 1060 }, info.ptMaxSize);
+    var rect = win32.RECT{ .left = -1888, .top = -88, .right = 8, .bottom = 988 };
+    clip_to_work_area(&rect, display.rcWork);
+    try std.testing.expectEqual(display.rcWork, rect);
+    rect.right = -800;
+    clip_to_work_area(&rect, display.rcWork);
+    try std.testing.expectEqual(-800, rect.right);
+}
+
 fn testLimitsWindow(options: *const WindowOptions) Window {
     var window: Window = undefined;
+    window.title_bar = options.title_bar;
     window.window_limits = options.limits.window;
     window.min_size = options.min_size;
     window.max_size = options.max_size;
@@ -1179,14 +1355,17 @@ test "track limits cap the client at the window budget, then max_size, then min_
     const window = testLimitsWindow(&options);
 
     const limits = window.trackLimits(dpi);
-    try std.testing.expectEqual(outerFromClient(.{ .x = 2000, .y = 1600 }, dpi), limits.max);
+    const maximum = outerFromClient(.{ .x = 2000, .y = 1600 }, dpi, .standard);
+    try std.testing.expectEqual(maximum, limits.max);
     try std.testing.expectEqual(limits.max.x, limits.min.?.x);
-    try std.testing.expectEqual(outerFromClient(.{ .x = 4000, .y = 200 }, dpi).y, limits.min.?.y);
+    const minimum = outerFromClient(.{ .x = 4000, .y = 200 }, dpi, .standard);
+    try std.testing.expectEqual(minimum.y, limits.min.?.y);
 
     options.max_size = null;
     options.min_size = null;
     const budget_only = testLimitsWindow(&options).trackLimits(dpi);
-    try std.testing.expectEqual(outerFromClient(.{ .x = 2560, .y = 1600 }, dpi), budget_only.max);
+    const budget = outerFromClient(.{ .x = 2560, .y = 1600 }, dpi, .standard);
+    try std.testing.expectEqual(budget, budget_only.max);
     try std.testing.expectEqual(@as(?win32.POINT, null), budget_only.min);
 }
 
@@ -1211,13 +1390,14 @@ test "a new window fits the work area, then grows to min_size, never past the bu
 
     options.min_size = .{ .width = 1600, .height = 1200 };
     const grown = testLimitsWindow(&options).openingOuterSize(&options, placement);
-    const min_outer = outerSize(.{ .width = 1600, .height = 1200 }, dpi);
+    const min_outer = outerSize(.{ .width = 1600, .height = 1200 }, dpi, .standard);
     try std.testing.expectEqual(@as(i32, 1920), grown.x);
     try std.testing.expectEqual(min_outer.y, grown.y);
 
     options.min_size = .{ .width = 1600, .height = 2000 };
     const capped = testLimitsWindow(&options).openingOuterSize(&options, placement);
-    try std.testing.expectEqual(outerFromClient(.{ .x = 4000, .y = 1500 }, dpi).y, capped.y);
+    const cap = outerFromClient(.{ .x = 4000, .y = 1500 }, dpi, .standard);
+    try std.testing.expectEqual(cap.y, capped.y);
 }
 
 test "centering keeps the window's corner inside the work area" {

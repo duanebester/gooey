@@ -339,7 +339,7 @@ fn pinExact() void {
             "get",            "release",      "render",          "measureText",
             "TextSize",       "measureRich",  "pointerPosition", "focusVisibleWithin",
             "safeArea",       "id",           "beginBox",        "endBox",
-            "fmt",            "frame_number", "pressed",
+            "fmt",            "frame_number", "pressed",         "windowControl",
         });
     }
 }

@@ -268,6 +268,8 @@ pub const Box = struct {
     key: ?Key = null,
     style: Style = .{},
     layer: ?Layer = null,
+    /// The window's draggable caption. Interactive descendants still own their presses.
+    title_bar: bool = false,
     focusable: bool = false,
     tab_stop: bool = true,
     key_context: ?KeyContext = null,

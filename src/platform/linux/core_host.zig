@@ -69,6 +69,7 @@ pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io
 
     const window = try PlatformWindow.init(gpa, platform, &.{
         .title = App.title,
+        .title_bar = App.title_bar,
         .width = @floatFromInt(App.width),
         .height = @floatFromInt(App.height),
         .background_color = App.theme.bg,
@@ -126,7 +127,6 @@ pub const Host = struct {
     ime_enabled: bool,
     ime_rect: ?records.Rect,
     ime_owner: ?core_window.ElementId,
-    cursor: core_element.CursorShape,
     dialog: ?PendingDialog,
     dialog_paths: []u8,
 
@@ -172,7 +172,6 @@ pub const Host = struct {
         self.ime_enabled = false;
         self.ime_rect = null;
         self.ime_owner = null;
-        self.cursor = .default;
         self.dialog = null;
         self.frame_callback = null;
         self.frame_callback_deadline_ns = 0;
@@ -334,6 +333,7 @@ pub const Host = struct {
         assert(self.core.phase == .idle);
         self.tick_main(self.app, self.nowNs());
         assert(self.core.phase == .idle);
+        if (self.core.takeWindowAction()) |action| self.window.performAction(action);
         self.applyCursor();
         const interval_ns = presentIntervalNs(self.platform.refresh_rate_mhz);
         self.present_interval_ns.store(interval_ns, .release);
@@ -474,10 +474,15 @@ pub const Host = struct {
 
     fn applyCursor(self: *Host) void {
         assert(self.core.phase == .idle);
-        if (self.core.cursor == self.cursor) return;
-        self.window.setCursorShape(self.core.cursor);
-        self.cursor = self.core.cursor;
-        assert(self.cursor == self.core.cursor);
+        const cursor: core_element.CursorShape = if (self.platform.captionEdge(self.window)) |edge|
+            switch (edge) {
+                .top, .bottom => .resize_up_down,
+                .none => unreachable,
+                else => .resize_left_right,
+            }
+        else
+            self.core.cursor;
+        self.window.setCursorShape(cursor);
     }
 
     fn syncIme(self: *Host) void {

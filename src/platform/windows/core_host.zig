@@ -49,6 +49,7 @@ pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io
 
     const window = try PlatformWindow.init(gpa, platform, &.{
         .title = App.title,
+        .title_bar = App.title_bar,
         .width = @floatFromInt(App.width),
         .height = @floatFromInt(App.height),
         .background_color = App.theme.bg,
@@ -325,6 +326,13 @@ pub const Host = struct {
         if (self.core.quit_requested) {
             self.quit = true;
             return;
+        }
+        if (self.core.takeWindowAction()) |action| {
+            _ = win32.ShowWindow(self.window.hwnd.?, switch (action) {
+                .minimize => win32.SW_MINIMIZE,
+                .maximize => win32.SW_MAXIMIZE,
+                .restore => win32.SW_RESTORE,
+            });
         }
         const in_flight = self.core.frame_in_flight.load(.acquire);
         if (in_flight) signal(self.render_wake);

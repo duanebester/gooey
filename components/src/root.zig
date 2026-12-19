@@ -6,6 +6,7 @@ pub const Checkbox = @import("checkbox.zig").Checkbox;
 pub const Icon = @import("icon.zig").Icon;
 pub const IconButton = @import("icon_button.zig").IconButton;
 pub const Badge = @import("badge.zig").Badge;
+pub const TitleBar = @import("title_bar.zig").TitleBar;
 
 /// Fixed lists bind a u32 position or an enum in declaration order. Only visible rows
 /// construct handlers. The descriptor is static; the frame owns each bound value.
