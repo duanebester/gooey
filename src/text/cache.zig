@@ -272,7 +272,12 @@ pub const GlyphCache = struct {
         const mask = hash_table.len - 1;
         var probe: usize = @as(usize, @truncate(key.hash())) & mask;
 
-        for (0..hash_table.len) |_| {
+        // The half-load invariant guarantees an empty slot, so the walk ends by itself and the
+        // table-length bound is asserted rather than tested: a loop counter compared with the
+        // runtime length costs every lookup a few instructions on this hot path.
+        var probe_count: usize = 0;
+        while (true) : (probe_count += 1) {
+            assert(probe_count < hash_table.len);
             const stored = hash_table[probe];
             if (stored == slot_empty) return null;
 
@@ -283,8 +288,6 @@ pub const GlyphCache = struct {
 
             probe = (probe + 1) & mask;
         }
-
-        return null;
     }
 
     fn store(self: *Self, key: GlyphKey, lookup_result: Lookup, rendered: Rendered) void {
