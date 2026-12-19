@@ -131,7 +131,15 @@ pub const GlyphCache = struct {
 
     const Self = @This();
 
-    const MAX_PROBE_LENGTH: usize = 64;
+    // Linear probing in a table at most half full (`hashSlotCount`): a probe always reaches
+    // an empty slot, so lookups and inserts walk until one, bounded by the table length.
+    // A fixed bound of 64 is not enough at that load: once a large cache fills up, a cluster
+    // longer than 64 slots is likely, and the insert then reached `unreachable`.
+    //
+    // Cost: the average probe stays short at half load. The worst case is one walk of the
+    // whole table, 2 x `glyph_cache_count_max` u16 slots rounded up to a power of two
+    // (4 KiB for `nano`, which is sequential and cache friendly). That case needs a cluster
+    // spanning the table, which half load makes rare, and it does no allocation.
     const slot_empty: u16 = 0;
     const RENDER_BUFFER_SIZE: u32 = limits.MAX_GLYPH_SIZE;
 
@@ -159,6 +167,8 @@ pub const GlyphCache = struct {
 
         self.hash_table = try reservation.reserveZeroed(u16, hashSlotCount(glyph_count_max));
         errdefer reservation.release(u16, self.hash_table, 0);
+        // Linear probing relies on this: a full cache leaves half the slots empty.
+        assert(self.entries.len * 2 <= self.hash_table.len);
 
         const buffer_bytes = RENDER_BUFFER_SIZE * RENDER_BUFFER_SIZE;
         const render_buffer = try allocator.alloc(u8, buffer_bytes);
@@ -262,7 +272,12 @@ pub const GlyphCache = struct {
         const mask = hash_table.len - 1;
         var probe: usize = @as(usize, @truncate(key.hash())) & mask;
 
-        for (0..MAX_PROBE_LENGTH) |_| {
+        // The half-load invariant guarantees an empty slot, so the walk ends by itself and the
+        // table-length bound is asserted rather than tested: a loop counter compared with the
+        // runtime length costs every lookup a few instructions on this hot path.
+        var probe_count: usize = 0;
+        while (true) : (probe_count += 1) {
+            assert(probe_count < hash_table.len);
             const stored = hash_table[probe];
             if (stored == slot_empty) return null;
 
@@ -273,8 +288,6 @@ pub const GlyphCache = struct {
 
             probe = (probe + 1) & mask;
         }
-
-        return null;
     }
 
     fn store(self: *Self, key: GlyphKey, lookup_result: Lookup, rendered: Rendered) void {
@@ -350,8 +363,10 @@ pub const GlyphCache = struct {
         const mask = hash_table.len - 1;
         var probe: usize = @as(usize, @truncate(key.hash())) & mask;
         self.hash_written = true;
+        assert(self.entries.len * 2 <= hash_table.len);
+        assert(self.entry_count <= self.entries.len);
 
-        for (0..MAX_PROBE_LENGTH) |_| {
+        for (0..hash_table.len) |_| {
             if (hash_table[probe] == slot_empty) {
                 hash_table[probe] = entry_idx + 1;
                 return;
@@ -359,7 +374,7 @@ pub const GlyphCache = struct {
             probe = (probe + 1) & mask;
         }
 
-        unreachable;
+        unreachable; // at most half full, so an empty slot exists
     }
 
     const Rendered = struct {
@@ -658,4 +673,54 @@ test "GlyphKey wyhash distribution — printable ASCII × subpixel variants" {
     try testing.expect(collision_rate < 0.05);
 
     try testing.expectEqual(@as(u32, 95) * @as(u32, SUBPIXEL_VARIANTS_X), total_keys);
+}
+
+test "hash table: inserts and finds keys whose probe cluster is longer than 64 slots" {
+    // A cluster longer than the old 64-slot probe bound must still insert and find.
+    const testing = std.testing;
+    const glyph_count_max = limits.TextLimits.nano.glyph_cache_count_max;
+    var entries: [glyph_count_max]GlyphEntry = undefined;
+    var table: [GlyphCache.hashSlotCount(glyph_count_max)]u16 = @splat(0);
+    var cache: GlyphCache = undefined;
+    cache.entries = &entries;
+    cache.hash_table = &table;
+    cache.entry_count = 0;
+    cache.entry_high_water = 0;
+    cache.hash_written = false;
+
+    // Every key starts probing in slots 0 to 7, so together they form one contiguous
+    // cluster far longer than 64 slots.
+    const home_slot_count_max: usize = 8;
+    const mask = table.len - 1;
+    const font_ptr: usize = if (@sizeOf(usize) == 8) 0x7FFF_0000_1000 else 0x7FFF_1000;
+    var keys: [100]GlyphKey = undefined;
+    var found: usize = 0;
+    var glyph_id: u32 = 0;
+    while (found < keys.len) : (glyph_id += 1) {
+        assert(glyph_id <= std.math.maxInt(u16));
+        const key = GlyphKey.initWithFontPtr(font_ptr, @intCast(glyph_id), 14.0, 2.0, 0, 0);
+        if ((@as(usize, @truncate(key.hash())) & mask) >= home_slot_count_max) continue;
+        keys[found] = key;
+        found += 1;
+    }
+    try testing.expect(keys.len > 64);
+
+    for (keys, 0..) |key, i| {
+        const idx: u16 = @intCast(i);
+        entries[idx] = .{
+            .key = key,
+            .glyph = undefined,
+            .shelf = 0,
+            .generation = 0,
+            .valid = true,
+            .frame_verified = 0,
+        };
+        cache.entry_high_water += 1;
+        cache.entry_count += 1;
+        cache.insertIntoHashTable(key, idx);
+    }
+    for (keys, 0..) |key, i| {
+        const entry = cache.findEntry(key) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(&entries[i], entry);
+    }
 }
