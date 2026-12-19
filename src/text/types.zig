@@ -1,14 +1,9 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const platform = @import("../platform/mod.zig");
 const is_wasm = platform.is_wasm;
-/// CoreText owns the font references in shaped runs on every Apple platform.
-const is_apple = builtin.os.tag.isDarwin();
 
 pub const SUBPIXEL_VARIANTS_X: u8 = 4;
 pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
-
-pub const MAX_FALLBACK_FONTS_PER_RUN: usize = 16;
 
 pub const SystemFont = enum {
     monospace,
@@ -192,6 +187,10 @@ pub const ShapedGlyph = struct {
     x_advance: f32,
     y_advance: f32,
     cluster: u32,
+    /// The fallback font the glyph is drawn in, null for the face that was shaped. The
+    /// CoreText shaper points it at a font interned in the text system's fallback font
+    /// table, which outlives every run and cache entry naming it, so the run holds no
+    /// reference of its own.
     font_ref: ?*anyopaque = null,
     is_color: bool = false,
 };
@@ -201,15 +200,6 @@ pub const ShapedRun = struct {
     width: f32,
     owned: bool = true,
 
-    const CFRelease = if (is_apple)
-        struct {
-            extern "c" fn CFRelease(cf: *anyopaque) void;
-        }.CFRelease
-    else
-        struct {
-            fn f(_: *anyopaque) void {}
-        }.f;
-
     pub fn deinit(self: *ShapedRun, allocator: std.mem.Allocator) void {
         if (!self.owned) {
             self.* = undefined;
@@ -217,31 +207,6 @@ pub const ShapedRun = struct {
         }
 
         if (self.glyphs.len > 0) {
-            if (is_apple) {
-                var released: [MAX_FALLBACK_FONTS_PER_RUN]usize = @splat(0);
-                var released_count: usize = 0;
-
-                for (self.glyphs) |glyph| {
-                    if (glyph.font_ref) |font_ptr| {
-                        const ptr_val = @intFromPtr(font_ptr);
-                        var already_released = false;
-                        for (released[0..released_count]) |r| {
-                            if (r == ptr_val) {
-                                already_released = true;
-                                break;
-                            }
-                        }
-                        if (!already_released) {
-                            std.debug.assert(released_count < MAX_FALLBACK_FONTS_PER_RUN);
-                            if (released_count < released.len) {
-                                CFRelease(font_ptr);
-                                released[released_count] = ptr_val;
-                                released_count += 1;
-                            }
-                        }
-                    }
-                }
-            }
             allocator.free(self.glyphs);
         }
         self.* = undefined;
