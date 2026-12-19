@@ -1,7 +1,6 @@
 const std = @import("std");
 const gooey = @import("gooey");
 const assert = std.debug.assert;
-const animation = gooey.animation;
 const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Key = gooey.Key;
@@ -9,9 +8,9 @@ const Theme = gooey.Theme;
 
 /// An indeterminate busy indicator: a ring of dots whose bright head walks clockwise.
 ///
-/// Resource sketch: one paint node, `spinner_dot_count` circles (at most 12 triangle fans)
-/// and one retained loop state per spinner. Frames are requested only on frames that
-/// build the spinner, so removing it stops the animation.
+/// Resource sketch: one paint node and `spinner_dot_count` pulsed circles (12 triangle
+/// meshes). A redrawing host animates them from the last packed frame; other hosts
+/// rebuild at display rate while a spinner is shown. Removing it stops the animation.
 pub const Spinner = struct {
     key: []const u8,
     size: Size = .medium,
@@ -40,47 +39,42 @@ const spinner_dot_count: u32 = 12;
 
 const SpinnerRing = struct {
     pub fn render(_: SpinnerRing, cx: *Cx) void {
-        const phase = animation.loop(cx, .{ .name = "spin" }, spinner_period_ms);
-        assert(phase >= 0);
-        assert(phase < 1);
-        const head: u32 = @intFromFloat(phase * @as(f32, @floatFromInt(spinner_dot_count)));
-        assert(head < spinner_dot_count);
-        cx.render(ui.paint(SpinnerFrame, &spinner_frames[head], SpinnerFrame.paint, .{
+        cx.render(ui.paint(SpinnerFrame, &spinner_frame, SpinnerFrame.paint, .{
             .width = .fill,
             .height = .fill,
         }));
     }
 };
 
-/// Paint runs after the build, so each head position lives in static storage.
+/// Dot `index` is brightest when the head reaches it, then dims one step per twelfth of
+/// the period: its pulse lags the head's by `index / 12` of a cycle. The renderer
+/// evaluates the pulses, so hosts that redraw (macOS, web) animate the spinner without
+/// rebuilding the UI.
 const SpinnerFrame = struct {
-    head: u32,
-
-    fn paint(self: *const SpinnerFrame, painter: *ui.Painter) void {
-        assert(self.head < spinner_dot_count);
+    fn paint(_: *const SpinnerFrame, painter: *ui.Painter) void {
         const bounds = painter.bounds;
         assert(bounds.width > 0);
+        assert(bounds.height > 0);
         const color = painter.theme().text;
         const radius_ring = bounds.width * 0.38;
         const radius_dot = bounds.width * 0.09;
         const center = [2]f32{ bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 };
         const count: f32 = @floatFromInt(spinner_dot_count);
         for (0..spinner_dot_count) |index| {
-            const offset: u32 = @intCast(index);
-            // Dots behind the head fade, so the bright end reads as motion.
-            const age = (self.head + spinner_dot_count - offset) % spinner_dot_count;
-            const alpha = 1 - @as(f32, @floatFromInt(age)) / count * 0.85;
-            const angle = @as(f32, @floatFromInt(offset)) / count * 2 * std.math.pi;
-            painter.circle(.{
+            const offset: f32 = @floatFromInt(index);
+            const angle = offset / count * 2 * std.math.pi;
+            painter.circlePulse(.{
                 center[0] + radius_ring * @sin(angle),
                 center[1] - radius_ring * @cos(angle),
-            }, radius_dot, color.withAlpha(color.a * alpha));
+            }, radius_dot, color, .{
+                .period_ms = spinner_period_ms,
+                .phase = -offset / count,
+                .depth = spinner_fade_depth,
+                .steps = spinner_dot_count,
+            });
         }
     }
 };
 
-const spinner_frames = blk: {
-    var frames: [spinner_dot_count]SpinnerFrame = undefined;
-    for (&frames, 0..) |*frame, index| frame.* = .{ .head = index };
-    break :blk frames;
-};
+const spinner_fade_depth: f32 = 0.85;
+const spinner_frame: SpinnerFrame = .{};

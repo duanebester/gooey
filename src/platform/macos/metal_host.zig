@@ -22,6 +22,7 @@ const frame_trace = @import("../../core/frame_trace.zig");
 const limits_mod = @import("../../core/limits.zig");
 const core_tick = @import("../../core/tick.zig");
 const texture_slots = @import("../../core/texture_slots.zig");
+const shader_mod = @import("../../core/shader.zig");
 pub const video = @import("video.zig");
 
 const assert = std.debug.assert;
@@ -142,6 +143,8 @@ pub const PacingWatchdog = struct {
     pub const UpdateOptions = struct {
         in_flight: bool,
         textures_demanded: bool,
+        /// The shown frame has pulsed meshes the render thread redraws each link tick.
+        animating: bool,
         deadline_ns: ?u64,
         now_ns: u64,
         link_ticks: u64,
@@ -174,7 +177,7 @@ pub const PacingWatchdog = struct {
         self.kind = .none;
         self.watch_at_ns = 0;
         const delay = if (options.deadline_ns) |deadline| deadline -| options.now_ns else null;
-        return .{ .link_paused = true, .timer_delay_ns = delay };
+        return .{ .link_paused = !options.animating, .timer_delay_ns = delay };
     }
 
     pub fn park(self: *PacingWatchdog) void {
@@ -344,12 +347,14 @@ pub const RenderLoop = struct {
         deadline_ns: ?u64,
         now_ns: u64,
         textures_demanded: bool,
+        animating: bool,
     }) void {
         assert(pthread_main_np() != 0);
         assert(self.thread != null);
         const plan = self.watchdog.update(.{
             .in_flight = in_flight,
             .textures_demanded = options.textures_demanded,
+            .animating = options.animating,
             .deadline_ns = options.deadline_ns,
             .now_ns = options.now_ns,
             .link_ticks = self.link_ticks.load(.acquire),
@@ -473,6 +478,8 @@ pub const FramePresenter = struct {
     video: video.Players,
     last: ?Last,
     target_time_s: f64,
+    /// Core clock for this tick's pulse redraw; null when the tick does not animate.
+    animate_ns: ?u64,
     updated_mask: u16,
 
     const Last = struct { viewport: core_backend.Viewport, clear: records.Color };
@@ -489,6 +496,7 @@ pub const FramePresenter = struct {
             .presented = if (frame_trace.enabled) .{} else {},
             .video = undefined,
             .last = null,
+            .animate_ns = null,
             .target_time_s = 0,
             .updated_mask = 0,
         };
@@ -507,13 +515,19 @@ pub const FramePresenter = struct {
         self.video.deinit();
     }
 
-    pub fn tick(self: *FramePresenter, link: objc.c.id) Tick {
+    /// `now_ns` is the core clock when the host redraws pulsed meshes, or null when it
+    /// leaves them to rebuilds (`Window.redraws_pulses` false).
+    pub fn tick(self: *FramePresenter, link: objc.c.id, now_ns: ?u64) Tick {
         assert(link != null);
+        if (now_ns != null) assert(self.core.redraws_pulses);
         const core = self.core;
         const in_flight = core.frame_in_flight.load(.acquire);
-        if (!in_flight and !core.texture_slots.demanded()) {
+        // Without a frame in flight the render thread owns the packed frame.
+        const animating = !in_flight and now_ns != null and core.packed_frame.pulse_count > 0;
+        if (!in_flight and !core.texture_slots.demanded() and !animating) {
             return .{ .presented_built = false, .wake_main = false };
         }
+        self.animate_ns = if (animating) now_ns else null;
         const target = objc.Object.fromId(link).msgSend(f64, "targetTimestamp", .{});
         return self.tickAt(in_flight, target);
     }
@@ -523,6 +537,7 @@ pub const FramePresenter = struct {
         if (!self.core.frame_in_flight.load(.acquire)) {
             return .{ .presented_built = false, .wake_main = false };
         }
+        self.animate_ns = null;
         return self.tickAt(true, CACurrentMediaTime());
     }
 
@@ -542,18 +557,26 @@ pub const FramePresenter = struct {
         return .{ .presented_built = in_flight, .wake_main = in_flight or once_ended };
     }
 
+    /// Redraws the shown frame without a rebuild when a texture slot has a new frame or
+    /// the frame's pulsed meshes advance.
     fn presentTextures(self: *FramePresenter) void {
         const last = self.last orelse return;
         const packed_frame = &self.core.packed_frame;
         const mask = packed_frame.texture_mask;
-        if (mask == 0) return;
-        self.updated_mask = self.renderer.pullTextures(
-            &self.core.texture_slots,
-            mask,
-            self.video.producer(),
-            self.target_time_s,
-        );
-        if (self.updated_mask == 0) return;
+        if (mask != 0) {
+            self.updated_mask = self.renderer.pullTextures(
+                &self.core.texture_slots,
+                mask,
+                self.video.producer(),
+                self.target_time_s,
+            );
+        }
+        if (self.animate_ns) |now_ns| {
+            assert(packed_frame.pulse_count > 0);
+            packed_frame.animate(shader_mod.timeSeconds(now_ns));
+        } else {
+            if (self.updated_mask == 0) return;
+        }
         assert(last.viewport.size_px.width == self.renderer.size_px.width);
         assert(last.viewport.size_px.height == self.renderer.size_px.height);
         self.renderer.draw(packed_frame, last.viewport, last.clear);
@@ -738,6 +761,7 @@ test "PacingWatchdog parks when paused and fires fallback when an in-flight fram
     var watchdog: PacingWatchdog = .{};
     const idle = watchdog.update(.{
         .in_flight = false,
+        .animating = false,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 1_000,
@@ -748,6 +772,7 @@ test "PacingWatchdog parks when paused and fires fallback when an in-flight fram
 
     const frame = watchdog.update(.{
         .in_flight = true,
+        .animating = false,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 2_000,
@@ -762,6 +787,7 @@ test "PacingWatchdog parks when paused and fires fallback when an in-flight fram
 
     _ = watchdog.update(.{
         .in_flight = true,
+        .animating = false,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 5_000,
@@ -775,6 +801,7 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
     var watchdog: PacingWatchdog = .{};
     const playing = watchdog.update(.{
         .in_flight = false,
+        .animating = false,
         .textures_demanded = true,
         .deadline_ns = null,
         .now_ns = 10_000,
@@ -793,6 +820,7 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
 
     const with_deadline = watchdog.update(.{
         .in_flight = false,
+        .animating = false,
         .textures_demanded = true,
         .deadline_ns = 10_000 + 2 * texture_stall_poll_ns + 50 * std.time.ns_per_ms,
         .now_ns = 10_000 + 2 * texture_stall_poll_ns,
@@ -807,6 +835,7 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
 
     const paused = watchdog.update(.{
         .in_flight = false,
+        .animating = false,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 10_000 + 3 * texture_stall_poll_ns,

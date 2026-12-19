@@ -275,7 +275,8 @@ fn render(cx: *Cx) void {
             .background = .bg,
             .scroll = .{},
             .alignment = .center_cross,
-            .padding = .all(24),
+            // The notch, home indicator and rounded corners on iOS; zero elsewhere.
+            .padding = cx.safeArea().plus(.all(24)),
         },
     }, .{ui.box(.{ .style = .{ .width = .fill, .width_max = 680, .gap = 16 } }, .{
         Header{},

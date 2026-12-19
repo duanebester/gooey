@@ -272,6 +272,7 @@ pub const Host = struct {
         self.core.resources.registerAtlasConsumer(key);
         self.core.atlas_consumer_key = key;
         self.core.presenter = .{ .context = self, .draw = draw };
+        self.core.redraws_pulses = true;
         self.core.bindWake(.{ .context = self, .wake = scheduleTickErased });
         self.core.bindScreenReader(null, null);
         self.core.bindViewport(.{
@@ -653,6 +654,7 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
             .deadline_ns = host.core.renderDeadlineNs(),
             .now_ns = host.nowNs(),
             .textures_demanded = host.core.texture_slots.demanded(),
+            .animating = !in_flight and host.core.packed_frame.pulse_count > 0,
         });
     }
     const pending = host.core.render_requested or host.core.queue.count > 0;
@@ -667,7 +669,7 @@ fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.
     defer host.presenting.store(false, .seq_cst);
     if (!host.foreground.load(.seq_cst)) return;
     host.render.noteLinkTick();
-    const result = host.frame_presenter.tick(link);
+    const result = host.frame_presenter.tick(link, host.nowNs());
     if (result.presented_built) _ = host.presented_count.fetchAdd(1, .release);
     if (result.wake_main) host.scheduleTick();
 }

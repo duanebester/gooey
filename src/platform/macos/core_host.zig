@@ -384,6 +384,7 @@ pub const Host = struct {
             .close = serviceClose,
         };
         self.core.presenter = .{ .context = self, .draw = draw };
+        self.core.redraws_pulses = true;
         self.core.file_dialog = .{ .context = self, .open = openDialog };
         self.core.bindWake(.{ .context = self, .wake = scheduleTickErased });
         self.core.clipboard.service = .{
@@ -546,6 +547,7 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
         .deadline_ns = if (host.close_pending) null else host.core.renderDeadlineNs(),
         .now_ns = host.nowNs(),
         .textures_demanded = !host.close_pending and host.core.texture_slots.demanded(),
+        .animating = !host.close_pending and !in_flight and host.core.packed_frame.pulse_count > 0,
     });
     if (host.close_pending) {
         // The display link presents the last frame and schedules the tick that hides it.
@@ -644,7 +646,7 @@ fn displayLinkTick(target: objc.c.id, _: objc.c.SEL, link: objc.c.id) callconv(.
     // A hidden window has no frame in flight (finishClose waits for it) and draws nothing.
     if (!host.open.load(.seq_cst)) return;
     host.render.noteLinkTick();
-    const result = host.frame_presenter.tick(link);
+    const result = host.frame_presenter.tick(link, host.nowNs());
     if (result.wake_main) host.scheduleTick();
 }
 

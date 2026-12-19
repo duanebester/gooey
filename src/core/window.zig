@@ -636,6 +636,9 @@ pub const Window = struct {
     render_requested: bool,
     render_deadline_ns: u64,
     build_deadline_ns: u64,
+    /// Set by a host, before its event loop, when it redraws the last packed frame with
+    /// `PackedFrame.animate` at display rate; pulsed meshes then need no rebuild.
+    redraws_pulses: bool,
     quit_requested: bool,
     pending_dialog: ?handler_mod.FileDialogRequest,
     pending_font: ?PendingFont,
@@ -944,6 +947,7 @@ pub noinline fn initInPlace(self: *Window, gpa: std.mem.Allocator, options: *con
     self.render_requested = true;
     self.render_deadline_ns = deadline_none;
     self.build_deadline_ns = deadline_none;
+    self.redraws_pulses = false;
     self.quit_requested = false;
     self.pending_dialog = null;
     self.pending_font = null;

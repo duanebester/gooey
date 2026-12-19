@@ -39,3 +39,25 @@ Gooey reserves its own bookkeeping at init. AVFoundation still creates an `AVPla
 per open, CoreVideo creates texture wrappers per new frame, and macOS acquires an OS activity
 token while playing to prevent idle display sleep. `TextureSlots.withdraw` waits for an
 active render pull before tearing down its producer; that wait has no time limit.
+
+## Pulsed animation
+
+A pulsed mesh (`Painter.trianglesPulse`, `Painter.circlePulse`) changes opacity over time
+without a rebuild when its host redraws the last packed frame. Such a host sets
+`Window.redraws_pulses` before its event loop and calls `PackedFrame.animate` before each
+redraw. Other hosts rebuild at display rate while a frame holds a pulse, as
+`animation.loop` does, so they animate correctly at the old cost.
+
+| Host | Redraws pulses |
+| --- | --- |
+| macOS (Metal) | Yes: the display link keeps running and `FramePresenter` redraws |
+| Web (WebGPU) | Yes: each animation frame redraws |
+| iOS (Metal) | Yes: as on macOS |
+| Linux (Vulkan, CPU, fbdev, EVE) | No |
+| Windows (Vulkan, DX11) | No |
+
+Remaining work:
+
+- [ ] Linux and Windows: redraw the last packed frame on a vsync-paced timer while
+  `packed_frame.pulse_count > 0`, then set `redraws_pulses`.
+- [ ] Move quads and sprites onto pulses, for loaders drawn as boxes or icons.

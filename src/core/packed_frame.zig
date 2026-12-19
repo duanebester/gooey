@@ -63,6 +63,67 @@ pub const TextureDraw = extern struct {
 
 pub const EdgeModes = u32;
 
+/// A mesh's opacity as a stepped function of shader time, evaluated when the frame is
+/// drawn rather than when it is built: a host that redraws its last packed frame
+/// animates the mesh without rebuilding the UI. Cycle progress `p` is
+/// `fract(time / period + phase)`; the mesh keeps `1 - depth * q` of its alpha, where
+/// `q` is `p` rounded down to a multiple of `1 / steps`, or `p` itself when `steps` is 0.
+pub const Pulse = struct {
+    /// Zero means no pulse. Divides `shader.time_period_s` so the wrap has no seam.
+    period_ms: u32,
+    phase: f32,
+    depth: f32,
+    steps: u8,
+
+    pub const none: Pulse = .{ .period_ms = 0, .phase = 0, .depth = 0, .steps = 0 };
+
+    pub fn active(self: Pulse) bool {
+        return self.period_ms > 0;
+    }
+
+    pub fn check(self: Pulse) void {
+        if (!self.active()) return;
+        assert(self.period_ms <= pulse_period_ms_max);
+        assert(@as(u64, shader_time_period_s) * std.time.ms_per_s % self.period_ms == 0);
+        assert(self.phase >= -1);
+        assert(self.phase <= 1);
+        assert(self.depth >= 0);
+        assert(self.depth <= 1);
+    }
+
+    /// The share of the mesh's alpha kept at `time_s`, in [1 - depth, 1].
+    pub fn scale(self: Pulse, time_s: f32) f32 {
+        assert(self.active());
+        assert(time_s >= 0);
+        const period_ms: f64 = @floatFromInt(self.period_ms);
+        const cycles = @as(f64, time_s) * std.time.ms_per_s / period_ms;
+        // A phase such as -4/12 is inexact in f32, so a step boundary, including the
+        // wrap at 0, can land a hair early; a microsecond-scale nudge keeps it exact.
+        const boundary_tolerance_cycles: f64 = 1e-6;
+        const progress = @mod(cycles + self.phase + boundary_tolerance_cycles, 1.0);
+        const quantized: f32 = if (self.steps > 0) blk: {
+            const steps: f64 = @floatFromInt(self.steps);
+            break :blk @floatCast(@min(@floor(progress * steps), steps - 1) / steps);
+        } else @floatCast(progress);
+        const result = 1 - self.depth * quantized;
+        assert(result >= 1 - self.depth - 1e-6);
+        assert(result <= 1);
+        return result;
+    }
+};
+
+pub const pulse_period_ms_max: u32 = 60_000;
+
+/// Mirrors `shader.time_period_s`; shader.zig asserts they agree.
+pub const shader_time_period_s: u32 = 3_600;
+
+/// One pulsed mesh: its index in `meshes` and its alpha before the pulse.
+pub const MeshPulse = struct {
+    pulse: Pulse,
+    mesh: u32,
+    alpha: f32,
+};
+
 pub const Pipeline = enum(u8) {
     quad,
     glyph,
@@ -182,6 +243,8 @@ pub const PackedFrame = struct {
     textures: []TextureDraw,
     texture_count: u32,
     texture_mask: u16,
+    pulses: []MeshPulse,
+    pulse_count: u32,
     params: []const u8,
     params_stride: u32,
     shader_time_s: f32,
@@ -204,6 +267,7 @@ pub const PackedFrame = struct {
         quads: u32 = 0,
         sprites: u32 = 0,
         meshes: u32 = 0,
+        pulses: u32 = 0,
         triangles: u32 = 0,
         customs: u32 = 0,
         textures: u32 = 0,
@@ -221,6 +285,8 @@ pub const PackedFrame = struct {
         errdefer reservation.release(Sprite, self.sprites, 0);
         self.meshes = try reservation.reserve(Mesh, meshCapacity(paint));
         errdefer reservation.release(Mesh, self.meshes, 0);
+        self.pulses = try reservation.reserve(MeshPulse, meshCapacity(paint));
+        errdefer reservation.release(MeshPulse, self.pulses, 0);
         self.edge_modes = try reservation.reserve(EdgeModes, triangleCapacity(paint));
         errdefer reservation.release(EdgeModes, self.edge_modes, 0);
         self.customs = try reservation.reserve(Custom, paint.custom_draw_count_frame_max);
@@ -241,6 +307,7 @@ pub const PackedFrame = struct {
         self.quad_count = 0;
         self.sprite_count = 0;
         self.mesh_count = 0;
+        self.pulse_count = 0;
         self.triangle_count = 0;
         self.custom_count = 0;
         self.texture_count = 0;
@@ -267,6 +334,7 @@ pub const PackedFrame = struct {
             reservation.release(TextureDraw, self.textures, high.textures);
         }
         reservation.release(EdgeModes, self.edge_modes, high.triangles);
+        reservation.release(MeshPulse, self.pulses, high.pulses);
         reservation.release(Mesh, self.meshes, high.meshes);
         reservation.release(Sprite, self.sprites, high.sprites);
         reservation.release(Quad, self.quads, high.quads);
@@ -280,6 +348,7 @@ pub const PackedFrame = struct {
         self.quad_count = 0;
         self.sprite_count = 0;
         self.mesh_count = 0;
+        self.pulse_count = 0;
         self.triangle_count = 0;
         self.custom_count = 0;
         self.texture_count = 0;
@@ -303,6 +372,7 @@ pub const PackedFrame = struct {
         high.quads = @max(high.quads, self.quad_count);
         high.sprites = @max(high.sprites, self.sprite_count);
         high.meshes = @max(high.meshes, self.mesh_count);
+        high.pulses = @max(high.pulses, self.pulse_count);
         high.triangles = @max(high.triangles, self.triangle_count);
         high.customs = @max(high.customs, self.custom_count);
         high.textures = @max(high.textures, self.texture_count);
@@ -336,6 +406,19 @@ pub const PackedFrame = struct {
         assert(self.mesh_count == self.counts[@backingInt(Pool.triangle_meshes)] +
             self.counts[@backingInt(Pool.polylines)] + self.counts[@backingInt(Pool.point_clouds)]);
         return self.meshes[0..self.mesh_count];
+    }
+
+    /// Sets every pulsed mesh's alpha for `time_s` and makes it the frame's shader time.
+    /// The packer calls it with the build's time; a host that redraws this frame without
+    /// a rebuild calls it with the redraw's. Work is one multiply per pulsed mesh.
+    pub fn animate(self: *PackedFrame, time_s: f32) void {
+        assert(self.pulse_count <= self.mesh_count);
+        assert(time_s >= 0);
+        for (self.pulses[0..self.pulse_count]) |*entry| {
+            assert(entry.mesh < self.mesh_count);
+            self.meshes[entry.mesh].fill[3] = entry.alpha * entry.pulse.scale(time_s);
+        }
+        self.shader_time_s = time_s;
     }
 
     pub fn customList(self: *const PackedFrame) []const Custom {
@@ -482,4 +565,62 @@ comptime {
     assert(@offsetOf(Quad, "blur") == 88);
     assert(@offsetOf(Sprite, "grayscale") == 80);
     assert(@offsetOf(Mesh, "first") == 16);
+}
+
+// A spinner dot `index` of 12 used to get alpha 1 - age / 12 * 0.85, where age is
+// (head - index) mod 12 and head is floor(12 * time / period). Its pulse must give the
+// same alpha at every time, including just before and after each step and across the
+// cycle wrap; a sign error in the phase or a rounding of the step would fail here.
+test "a stepped pulse reproduces the spinner's head and fade" {
+    const period_ms: u32 = 900;
+    const times_ms = [_]f64{ 0, 74.9, 75.1, 449.9, 450.1, 899.9, 900.1, 1_234.5 };
+    for (times_ms) |time_ms| {
+        const head: u32 = @intFromFloat(@floor(@mod(time_ms, 900) / 75));
+        for (0..12) |index| {
+            const pulse: Pulse = .{
+                .period_ms = period_ms,
+                .phase = -@as(f32, @floatFromInt(index)) / 12,
+                .depth = 0.85,
+                .steps = 12,
+            };
+            pulse.check();
+            const age = (head + 12 - @as(u32, @intCast(index))) % 12;
+            const expected = 1 - @as(f32, @floatFromInt(age)) / 12 * 0.85;
+            const time_s: f32 = @floatCast(time_ms / 1000);
+            try std.testing.expectApproxEqAbs(expected, pulse.scale(time_s), 1e-5);
+        }
+    }
+}
+
+// Redrawing a frame rewrites only its pulsed meshes, from their unpulsed alpha, so a
+// second call at another time does not compound the first.
+test "animate rewrites pulsed mesh alpha from the base alpha" {
+    var frame: PackedFrame = undefined;
+    try frame.initInPlace(&.{
+        .paint = limits_mod.PaintLimits.nano,
+        .paint_record_count_max = 8,
+    });
+    defer frame.deinit();
+    const mesh: Mesh = .{
+        .fill = .{ 1, 1, 1, 0.5 },
+        .first = 0,
+        .count = 3,
+        .width = 0,
+        .edge_first = 0,
+    };
+    frame.meshes[0] = mesh;
+    frame.meshes[1] = mesh;
+    frame.meshes[1].fill[3] = 0.8;
+    frame.mesh_count = 2;
+    const pulse: Pulse = .{ .period_ms = 1_000, .phase = 0, .depth = 1, .steps = 0 };
+    frame.pulses[0] = .{ .pulse = pulse, .mesh = 1, .alpha = 0.8 };
+    frame.pulse_count = 1;
+    frame.animate(0.25);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.6), frame.meshes[1].fill[3], 1e-5);
+    frame.animate(0.75);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), frame.meshes[1].fill[3], 1e-5);
+    try std.testing.expectEqual(@as(f32, 0.5), frame.meshes[0].fill[3]);
+    try std.testing.expectEqual(@as(f32, 0.75), frame.shader_time_s);
+    frame.mesh_count = 0;
+    frame.pulse_count = 0;
 }

@@ -107,7 +107,40 @@ pub const Painter = struct {
         assert(points.len % 3 == 0);
         const paint_target = targetOf(self);
         if (paint_target.culled) return;
-        emitTriangles(paint_target.window, points, color);
+        emitTriangles(paint_target.window, points, color, .none);
+    }
+
+    /// Triangles whose opacity follows `pulse` over time. A host that redraws its last
+    /// frame (macOS, web) animates them without rebuilding; other hosts rebuild at
+    /// display rate while the frame holds a pulse.
+    pub fn trianglesPulse(
+        self: *Painter,
+        points: []const [2]f32,
+        color: Color,
+        pulse: records.Pulse,
+    ) void {
+        assert(points.len > 0);
+        assert(points.len % 3 == 0);
+        assert(pulse.active());
+        pulse.check();
+        const paint_target = targetOf(self);
+        if (paint_target.culled) return;
+        emitTriangles(paint_target.window, points, color, pulse);
+        requestPulseFrames(paint_target.window);
+    }
+
+    pub fn circlePulse(
+        self: *Painter,
+        center: [2]f32,
+        radius: f32,
+        color: Color,
+        pulse: records.Pulse,
+    ) void {
+        assert(radius >= 0);
+        assert(!std.math.isNan(center[0]) and !std.math.isNan(center[1]));
+        var points: [3 * (circle_sides_max - 2)][2]f32 = undefined;
+        const count = circlePoints(&points, center, radius, targetOf(self).window.scale_factor);
+        self.trianglesPulse(points[0..count], color, pulse);
     }
 
     pub fn line(self: *Painter, from: [2]f32, to: [2]f32, width: f32, color: Color) void {
@@ -1789,7 +1822,17 @@ fn circleCorner(center: [2]f32, radius: f32, delta: f32, corner: u32) [2]f32 {
 
 pub const triangle_points_max: u32 = limits_mod.MAX_PATH_VERTICES / 3 * 3;
 
-fn emitTriangles(window: *Window, points: []const [2]f32, color: Color) void {
+/// A host that cannot redraw its last frame needs a rebuild per display frame to
+/// animate a pulse, as `animation.loop` requests. Emit runs after the build set the
+/// render deadline, so this lowers it directly.
+fn requestPulseFrames(window: *Window) void {
+    window.assertPhase(.emit);
+    if (window.redraws_pulses) return;
+    window.render_deadline_ns = @min(window.render_deadline_ns, window.now_ns);
+    assert(window.render_deadline_ns <= window.now_ns);
+}
+
+fn emitTriangles(window: *Window, points: []const [2]f32, color: Color, pulse: records.Pulse) void {
     if (points.len > triangle_points_max) {
         std.debug.panic("Painter.triangles of {d} points: capacity {d} per mesh, frame {d}. " ++
             "Split the fill.", .{ points.len, triangle_points_max, window.frame_number });
@@ -1803,6 +1846,7 @@ fn emitTriangles(window: *Window, points: []const [2]f32, color: Color) void {
             const mesh = &last.mesh;
             const fill = records.fadeColor(color, frame.paint_opacity);
             const joins = mesh.topology == .triangles and colorEql(mesh.fill, fill) and
+                std.meta.eql(mesh.pulse, pulse) and
                 mesh.range.first + mesh.range.count == frame.mesh_point_count and
                 mesh.range.count + count <= triangle_points_max;
             if (joins) {
@@ -1829,6 +1873,7 @@ fn emitTriangles(window: *Window, points: []const [2]f32, color: Color) void {
         .topology = .triangles,
         .fill = color,
         .width = 0,
+        .pulse = pulse,
     } });
 }
 
