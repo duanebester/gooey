@@ -295,37 +295,38 @@ pub const ShapedRunCache = struct {
         }
     }
 
+    /// Backward-shift deletion for linear probing. Walks the cluster after the hole and moves
+    /// each entry whose home slot does not lie cyclically in (hole, slot] into the hole, which
+    /// then moves to that entry's old slot. Testing against the current hole, not the slot
+    /// first removed, is what keeps every later entry reachable from its home slot.
     fn rehashAfterRemoval(self: *Self, removed_slot: usize) void {
         const mask = self.hash_table.len - 1;
+        assert(self.hash_table[removed_slot] == slot_empty);
+        var hole = removed_slot;
         var slot = (removed_slot + 1) & mask;
 
         for (0..self.hash_table.len) |_| {
             const stored = self.hash_table[slot];
-            if (stored == slot_empty) {
-                return;
-            }
+            if (stored == slot_empty) return;
 
             const entry_idx = stored - 1;
+            assert(entry_idx < self.entries.len);
             const entry = &self.entries[entry_idx];
-            if (!entry.valid) {
-                slot = (slot + 1) & mask;
-                continue;
-            }
-
+            assert(entry.valid);
             const natural_slot = @as(usize, @truncate(entry.key.text_hash)) & mask;
 
-            const needs_rehash = if (removed_slot < slot)
-                (natural_slot <= removed_slot or natural_slot > slot)
-            else
-                (natural_slot <= removed_slot and natural_slot > slot);
-
-            if (needs_rehash) {
+            // Distances run forward from the home slot, so wraparound needs no special case.
+            const distance_to_hole = (hole -% natural_slot) & mask;
+            const distance_to_slot = (slot -% natural_slot) & mask;
+            if (distance_to_hole < distance_to_slot) {
+                self.hash_table[hole] = stored;
                 self.hash_table[slot] = slot_empty;
-                self.insertIntoHashTable(entry.key, entry_idx);
+                hole = slot;
             }
 
             slot = (slot + 1) & mask;
         }
+        unreachable; // At most half full, so the walk reaches an empty slot.
     }
 
     pub fn clear(self: *Self) void {
