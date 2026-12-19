@@ -18,7 +18,6 @@ pub fn pack(frame: *const records.Frame, packed_frame: *PackedFrame) void {
     packed_frame.reset(frame.frame_number, frame.mesh_points[0..frame.mesh_point_count]);
     assert(frame.params_stride == packed_frame.params_stride or frame.params_count == 0);
     packed_frame.params = frame.paramsUsed();
-    packed_frame.shader_time_s = frame.shader_time_s;
     const triangle_points = frame.mesh_point_counts[@backingInt(records.Mesh.Topology.triangles)];
     packed_frame.edge_table.begin(triangle_points);
     var packer = Packer{ .target = packed_frame, .clip_stack = undefined, .clip_depth = 0 };
@@ -27,7 +26,7 @@ pub fn pack(frame: *const records.Frame, packed_frame: *PackedFrame) void {
     debugger.checkAppPacked(packed_frame);
     packer.packRecords(frame.paint[app_paint_count..frame.paint_count]);
     writeEdgeModes(packed_frame);
-    packed_frame.animate(frame.shader_time_s);
+    _ = packed_frame.animate(frame.shader_time_s);
     assert(packed_frame.triangle_count * 3 <= triangle_points);
 }
 

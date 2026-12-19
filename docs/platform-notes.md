@@ -44,14 +44,15 @@ active render pull before tearing down its producer; that wait has no time limit
 
 A pulsed mesh (`Painter.trianglesPulse`, `Painter.circlePulse`) changes opacity over time
 without a rebuild when its host redraws the last packed frame. Such a host sets
-`Window.redraws_pulses` before its event loop and calls `PackedFrame.animate` before each
-redraw. Other hosts rebuild at display rate while a frame holds a pulse, as
+`Window.redraws_pulses` before its event loop and calls `PackedFrame.animate` each tick.
+It skips unchanged steps unless custom shaders, new textures or a failed presentation need
+a redraw. Other hosts rebuild at display rate while a frame holds a pulse, as
 `animation.loop` does, so they animate correctly at the old cost.
 
 | Host | Redraws pulses |
 | --- | --- |
 | macOS (Metal) | Yes: the display link keeps running and `FramePresenter` redraws |
-| Web (WebGPU) | Yes: each animation frame redraws |
+| Web (WebGPU) | Yes: each animation frame checks for changes |
 | iOS (Metal) | Yes: as on macOS |
 | Linux (Vulkan, CPU, fbdev, EVE) | No |
 | Windows (Vulkan, DX11) | No |

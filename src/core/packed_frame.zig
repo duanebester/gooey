@@ -408,17 +408,24 @@ pub const PackedFrame = struct {
         return self.meshes[0..self.mesh_count];
     }
 
-    /// Sets every pulsed mesh's alpha for `time_s` and makes it the frame's shader time.
-    /// The packer calls it with the build's time; a host that redraws this frame without
-    /// a rebuild calls it with the redraw's. Work is one multiply per pulsed mesh.
-    pub fn animate(self: *PackedFrame, time_s: f32) void {
+    /// One pass over at most mesh_count pulses, with no scratch storage. Compare actual
+    /// alpha so mixed phases and periods need no separate timers. Custom shaders can
+    /// read time directly, even between steps of a pulse.
+    pub fn animate(self: *PackedFrame, time_s: f32) bool {
         assert(self.pulse_count <= self.mesh_count);
         assert(time_s >= 0);
+        var changed = self.custom_count > 0 and self.shader_time_s != time_s;
         for (self.pulses[0..self.pulse_count]) |*entry| {
             assert(entry.mesh < self.mesh_count);
-            self.meshes[entry.mesh].fill[3] = entry.alpha * entry.pulse.scale(time_s);
+            const alpha = entry.alpha * entry.pulse.scale(time_s);
+            const current = &self.meshes[entry.mesh].fill[3];
+            if (current.* != alpha) {
+                current.* = alpha;
+                changed = true;
+            }
         }
         self.shader_time_s = time_s;
+        return changed;
     }
 
     pub fn customList(self: *const PackedFrame) []const Custom {
@@ -615,12 +622,23 @@ test "animate rewrites pulsed mesh alpha from the base alpha" {
     const pulse: Pulse = .{ .period_ms = 1_000, .phase = 0, .depth = 1, .steps = 0 };
     frame.pulses[0] = .{ .pulse = pulse, .mesh = 1, .alpha = 0.8 };
     frame.pulse_count = 1;
-    frame.animate(0.25);
+    try std.testing.expect(frame.animate(0.25));
     try std.testing.expectApproxEqAbs(@as(f32, 0.6), frame.meshes[1].fill[3], 1e-5);
-    frame.animate(0.75);
+    try std.testing.expect(frame.animate(0.75));
     try std.testing.expectApproxEqAbs(@as(f32, 0.2), frame.meshes[1].fill[3], 1e-5);
     try std.testing.expectEqual(@as(f32, 0.5), frame.meshes[0].fill[3]);
     try std.testing.expectEqual(@as(f32, 0.75), frame.shader_time_s);
+
+    // A 900 ms spinner changes every ninth 120 Hz tick, including the wrap.
+    frame.pulses[0].pulse = .{ .period_ms = 900, .steps = 12, .phase = 0, .depth = 0.85 };
+    try std.testing.expect(frame.animate(0));
+    for (1..109) |tick| {
+        const time_s = @as(f32, @floatFromInt(tick)) / 120;
+        try std.testing.expectEqual(tick % 9 == 0, frame.animate(time_s));
+    }
+    frame.custom_count = 1;
+    try std.testing.expect(frame.animate(0.91));
+    frame.custom_count = 0;
     frame.mesh_count = 0;
     frame.pulse_count = 0;
 }
