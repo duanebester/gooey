@@ -229,10 +229,10 @@ pub const Host = struct {
             if (mask != 0 and slots.demanded()) {
                 self.updated_mask = self.renderer.pullTextures(slots, mask);
             }
-            // Pulsed meshes advance on every animation frame without a rebuild.
-            const animating = packed_frame.pulse_count > 0;
-            if (animating) packed_frame.animate(shader_mod.timeSeconds(self.now_ns));
-            if (self.updated_mask != 0 or animating) {
+            const changed = packed_frame.pulse_count > 0 and
+                (packed_frame.animate(shader_mod.timeSeconds(self.now_ns)) or
+                    self.renderer.frame_skipped);
+            if (self.updated_mask != 0 or changed) {
                 self.renderer.draw(packed_frame, self.viewport, clear);
             }
         }

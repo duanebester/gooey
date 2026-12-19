@@ -114,7 +114,7 @@ pub const WebRenderer = struct {
     size_px: backend.SizePx,
     limits: backend.RenderLimits,
     frame_number: u64,
-    frame_skip_logged: bool,
+    frame_skipped: bool,
 
     const Self = @This();
 
@@ -156,7 +156,7 @@ pub const WebRenderer = struct {
         self.limits = render_limits.*;
         self.initTextures(layout, module);
         self.frame_number = 0;
-        self.frame_skip_logged = false;
+        self.frame_skipped = false;
         self.size_px = .{ .width = 0, .height = 0 };
         self.resize(surface.size_px);
         assert(std.meta.eql(self.size_px, surface.size_px));
@@ -368,14 +368,15 @@ pub const WebRenderer = struct {
         };
         self.writeFrame(frame, &logical);
         if (!imports.beginFrame(clear.r, clear.g, clear.b, clear.a)) {
-            if (!self.frame_skip_logged) {
+            if (!self.frame_skipped) {
                 imports.err("WebGPU: the canvas has no current texture; skipping frame {d}", .{
                     frame.frame_number,
                 });
-                self.frame_skip_logged = true;
+                self.frame_skipped = true;
             }
             return;
         }
+        self.frame_skipped = false;
         imports.setBindGroup(0, self.bind_group);
         recordDraws(&self.pipelines, self.slots[0..self.slot_count], frame, .{
             .size_px = size_px,
