@@ -1788,9 +1788,11 @@ fn runTextPipelineBenchmarks(gpa: std.mem.Allocator, reporter: *bench.Reporter) 
     reporter.beginBenchmark();
     printGlyphBenchmarks(text_sys, unique_glyphs.ids[0..unique_glyphs.count], reporter);
 
-    printFrameBenchmarks(text_sys, reporter);
-
     printScalingBenchmarks(text_sys, reporter);
+
+    // Last, so the caches it fills do not change the state earlier rows start from: the
+    // shaped-run cache's high-water mark sets the cost of every cold shape's clear.
+    printFrameBenchmarks(text_sys, reporter);
 
     printTextPipelineNotes();
 }

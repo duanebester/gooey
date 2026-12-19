@@ -32,29 +32,68 @@ const ShapedRunKey = struct {
         std.debug.assert(text.len > 0);
         std.debug.assert(text.len <= ShapedRunCache.MAX_TEXT_LEN);
 
-        const FNV_OFFSET: u64 = 0xcbf29ce484222325;
-        const FNV_PRIME: u64 = 0x100000001b3;
+        // This runs on every shaped-run and measure lookup, mostly for short words. It mixes
+        // 8 bytes per step where FNV-1a mixed one, and stays inline where a library hash is a
+        // call. Equal hashes are only a probe cost: the key also compares length, prefix and
+        // suffix.
+        const len = text.len;
+        const hash_seed: u64 = 0xcbf2_9ce4_8422_2325 ^ @as(u64, len);
+        if (len <= 8) return hashTextMix(hash_seed, hashTextShort(text));
 
-        var hash: u64 = FNV_OFFSET;
-        for (text) |byte| {
-            hash ^= byte;
-            hash *%= FNV_PRIME;
+        // Every 8-byte block but the last, then the last 8 bytes, which overlap the previous
+        // block when the length is not a multiple of 8. Text of up to 16 bytes takes one
+        // iteration, so short words pay no loop overhead beyond it.
+        var hash = hash_seed;
+        var index: usize = 0;
+        while (index + 8 < len) : (index += 8) {
+            assert(index < ShapedRunCache.MAX_TEXT_LEN);
+            hash = hashTextMix(hash, std.mem.readInt(u64, text[index..][0..8], .little));
         }
-        return hash;
+        return hashTextMix(hash, std.mem.readInt(u64, text[len - 8 ..][0..8], .little));
     }
 
+    /// Folds the full 128-bit product, as wyhash does: the high half carries every input
+    /// bit into the low bits the probe uses. A 64-bit product cannot do that, because bits
+    /// of a product depend only on input bits at or below them, so texts differing only in
+    /// a word's high bytes (digits at the end of a string) would share a probe slot.
+    inline fn hashTextMix(hash: u64, word: u64) u64 {
+        const mix_multiplier: u64 = 0x9E37_79B9_7F4A_7C15;
+        const product = @as(u128, hash ^ word) * mix_multiplier;
+        return @as(u64, @truncate(product)) ^ @as(u64, @truncate(product >> 64));
+    }
+
+    /// Text of 1 to 8 bytes as one word, read with overlapping loads and no loop.
+    fn hashTextShort(text: []const u8) u64 {
+        std.debug.assert(text.len > 0);
+        std.debug.assert(text.len <= 8);
+        const len = text.len;
+        if (len == 8) return std.mem.readInt(u64, text[0..8], .little);
+        if (len >= 4) {
+            const head: u64 = std.mem.readInt(u32, text[0..4], .little);
+            const last: u64 = std.mem.readInt(u32, text[len - 4 ..][0..4], .little);
+            return (head << 32) | last;
+        }
+        const first: u64 = text[0];
+        const middle: u64 = text[len / 2];
+        return (first << 16) | (middle << 8) | text[len - 1];
+    }
+
+    // Both copies run on every shaped-run lookup. A copy of a comptime-known length compiles
+    // to one 8-byte load; a runtime-length `@memcpy` becomes a call into compiler_rt whenever
+    // the caller's arguments are not constants, which tripled the cost of a warm lookup.
     fn extractPrefix(text: []const u8) [PREFIX_LEN]u8 {
+        std.debug.assert(text.len > 0);
+        if (text.len >= PREFIX_LEN) return text[0..PREFIX_LEN].*;
         var prefix: [PREFIX_LEN]u8 = @splat(0);
-        const copy_len = @min(text.len, PREFIX_LEN);
-        @memcpy(prefix[0..copy_len], text[0..copy_len]);
+        for (text, 0..) |byte, index| prefix[index] = byte;
         return prefix;
     }
 
     fn extractSuffix(text: []const u8) [SUFFIX_LEN]u8 {
+        std.debug.assert(text.len > 0);
+        if (text.len >= SUFFIX_LEN) return text[text.len - SUFFIX_LEN ..][0..SUFFIX_LEN].*;
         var suffix: [SUFFIX_LEN]u8 = @splat(0);
-        const copy_len = @min(text.len, SUFFIX_LEN);
-        const start = text.len - copy_len;
-        @memcpy(suffix[0..copy_len], text[start..]);
+        for (text, SUFFIX_LEN - text.len..) |byte, index| suffix[index] = byte;
         return suffix;
     }
 
