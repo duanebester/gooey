@@ -1434,6 +1434,25 @@ test "a clamp keeps line_count_max lines and cuts the last only when text follow
     try std.testing.expectEqual(@as(f32, 20), clipped.computed.bounding_box.height);
 }
 
+test "clamping preserves the first word after a scan batch" {
+    var engine = try LayoutEngine.init(&test_capacity);
+    defer engine.deinit();
+    var clamped = truncated;
+    clamped.wrap_mode = .words;
+    clamped.line_count_max = 9;
+
+    // Two words per line. The ninth line starts at the first byte of the next batch.
+    inline for (.{ 16, 17, 18, 19 }) |count| {
+        const text = try truncationColumn(&engine, 100, repeated("word ", count), clamped);
+        const lines = text.text_data.?.wrapped_lines.?;
+        try std.testing.expectEqual(@min(9, @divFloor(count + 1, 2)), lines.len);
+        const last = lines[lines.len - 1];
+        try std.testing.expectEqual(if (count == 16) 70 else 80, last.start_offset);
+        const end: types.LineEnd = if (count > 18) .cut else .whole;
+        try std.testing.expectEqual(end, last.extent.end);
+    }
+}
+
 test "a clamped line that ends at a newline keeps its bytes; blank lines after it are no text" {
     var engine = try LayoutEngine.init(&test_capacity);
     defer engine.deinit();

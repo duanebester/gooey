@@ -1561,6 +1561,12 @@ fn wrapLines(
     std.debug.assert(lines.len == 0);
     const measure_fn = engine.measure_text_fn.?;
     var words: BoundedList(WordInfo) = .{ .buffer = engine.word_scratch };
+    // The packer discovers overflow only after scanning a batch. For clamped text,
+    // limit lookahead to 15 extra units without restarting the UTF-8 or font walk.
+    if (config.line_count_max > 0) {
+        const clamped_batch_words_max = 16;
+        words.buffer = words.buffer[0..@min(words.buffer.len, clamped_batch_words_max)];
+    }
     const user_data = engine.measure_text_user_data;
     var scan = WordScanState.init(text_str, measure_fn, config, runs, user_data, &words);
     scan.blanks = engine.blank_scratch;
