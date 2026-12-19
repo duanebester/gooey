@@ -23,6 +23,10 @@ pub const Renderer = struct {
     atlas: atlas_textures.AtlasTextures,
     slots: frame_slots.FrameSlots,
     planes: texture_planes.TexturePlanes,
+    /// Paint-order depth for the opaque prepass, sized for the largest framebuffer the
+    /// budget allows so resizing never reallocates. Memoryless on Apple GPUs, where the
+    /// tile memory holds it and it costs no RAM.
+    depth: objc.Object,
     command_buffer: ?objc.Object,
     blit: ?objc.Object,
     staging_used_bytes: u32,
@@ -68,6 +72,8 @@ pub const Renderer = struct {
         try self.slots.init(device, render_limits);
         errdefer self.slots.deinit();
         try self.planes.init(device, &render_limits.textures);
+        errdefer self.planes.deinit();
+        self.depth = try createDepthTexture(device, &render_limits.window);
         self.device = device;
         self.command_queue = command_queue;
         self.layer = layer;
@@ -86,6 +92,7 @@ pub const Renderer = struct {
         if (self.command_buffer != null) self.commitWithoutDrawing();
         assert(self.command_buffer == null);
         self.slots.deinit();
+        self.depth.release();
         self.planes.deinit();
         self.atlas.deinit();
         self.pipelines.deinit();
@@ -265,6 +272,7 @@ pub const Renderer = struct {
             .load_action = .clear,
             .store_action = .store,
         }) orelse return null;
+        attachDepth(descriptor, self.depth);
         const encoder = render_pass.createEncoder(command_buffer, descriptor) orelse return null;
         return .{ .encoder = encoder, .drawable = drawable.drawable };
     }
@@ -305,6 +313,45 @@ const drawable_count: u32 = 3;
 comptime {
     assert(drawable_count >= limits_mod.MIN_FRAMES_IN_FLIGHT);
     assert(drawable_count == limits_mod.MAX_FRAMES_IN_FLIGHT);
+}
+
+fn attachDepth(descriptor: objc.Object, depth: objc.Object) void {
+    assert(descriptor.value != null);
+    assert(depth.value != null);
+    const attachment = descriptor.msgSend(objc.Object, "depthAttachment", .{});
+    attachment.msgSend(void, "setTexture:", .{depth.value});
+    attachment.msgSend(void, "setLoadAction:", .{@backingInt(mtl.MTLLoadAction.clear)});
+    attachment.msgSend(void, "setStoreAction:", .{@backingInt(mtl.MTLStoreAction.dont_care)});
+    attachment.msgSend(void, "setClearDepth:", .{@as(f64, 1.0)});
+}
+
+const gpu_family_apple1: c_long = 1001;
+
+fn createDepthTexture(device: objc.Object, window: *const limits_mod.WindowLimits) !objc.Object {
+    assert(window.framebuffer_width_max > 0);
+    assert(window.framebuffer_height_max > 0);
+    const Descriptor = objc.getClass("MTLTextureDescriptor") orelse return error.ClassNotFound;
+    const descriptor = Descriptor.msgSend(
+        objc.Object,
+        "texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
+        .{
+            @backingInt(pipelines_mod.depth_format),
+            @as(c_ulong, window.framebuffer_width_max),
+            @as(c_ulong, window.framebuffer_height_max),
+            false,
+        },
+    );
+    const usage = mtl.MTLTextureUsage.render_target_only;
+    descriptor.msgSend(void, "setUsage:", .{@as(c_ulong, @bitCast(usage))});
+    const tile_memory = device.msgSend(bool, "supportsFamily:", .{gpu_family_apple1});
+    const storage: mtl.MTLStorageMode = if (tile_memory) .memoryless else .private;
+    descriptor.msgSend(void, "setStorageMode:", .{@backingInt(storage)});
+    const texture_ptr = device.msgSend(?*anyopaque, "newTextureWithDescriptor:", .{
+        descriptor.value,
+    }) orelse return error.DepthTextureCreationFailed;
+    const texture = objc.Object.fromId(texture_ptr);
+    assert(texture.msgSend(c_ulong, "width", .{}) == window.framebuffer_width_max);
+    return texture;
 }
 
 fn checkSize(size_px: backend.SizePx, window: *const limits_mod.WindowLimits) !void {
