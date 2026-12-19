@@ -93,8 +93,9 @@ fn encodeMainPass(
             .bytes = std.mem.asBytes(&frame.clips[draw.clip]),
             .index = shaders.fragment_buffer_clip,
         });
+        const base_instance = if (draw.pipeline.kind() == .mesh) 0 else draw.first;
         const order: shaders.DrawOrder = .{
-            .seq_offset = @as(i32, @intCast(seq)) - @as(i32, @intCast(draw.first)),
+            .seq_offset = @as(i32, @intCast(seq)) - @as(i32, @intCast(base_instance)),
             .seq_total = seq_total,
             .reverse_sum = 0,
         };
@@ -104,18 +105,7 @@ fn encodeMainPass(
             .texture => if (targets.planes.bind(encoder, draw.shader, targets.row)) {
                 drawInstances(encoder, draw);
             },
-            .mesh => for (frame.drawRange(draw, .mesh), 0..) |*mesh, offset| {
-                const mesh_order: shaders.DrawOrder = .{
-                    .seq_offset = @intCast(seq + @as(u32, @intCast(offset))),
-                    .seq_total = seq_total,
-                    .reverse_sum = 0,
-                };
-                setBytes(encoder, "setVertexBytes:length:atIndex:", .{
-                    .bytes = std.mem.asBytes(&mesh_order),
-                    .index = shaders.buffer_order,
-                });
-                drawMesh(encoder, draw.pipeline, mesh);
-            },
+            .mesh => draw_meshes(encoder, draw.pipeline, frame.drawRange(draw, .mesh), order),
         }
         seq += draw.count;
     }
@@ -154,27 +144,78 @@ fn drawInstances(encoder: objc.Object, draw: *const packed_frame.Draw) void {
     });
 }
 
-fn drawMesh(encoder: objc.Object, pipeline: Pipeline, mesh: *const packed_frame.Mesh) void {
+const inline_bytes_max = 4096;
+const Mesh = packed_frame.Mesh;
+
+/// Each mesh contributes 32 inline bytes once. Equal vertex counts let consecutive
+/// triangle meshes share a draw without padding or reordering. A strip or point cloud
+/// already uses the instance index for its own segments or points.
+fn draw_meshes(
+    encoder: objc.Object,
+    pipeline: Pipeline,
+    meshes: []const Mesh,
+    first_order: shaders.DrawOrder,
+) void {
+    assert(meshes.len > 0);
+    assert(pipeline.kind() == .mesh);
+    var order = first_order;
+    var remaining = meshes;
+    while (remaining.len > 0) {
+        const count = if (pipeline == .triangles) triangle_batch_count(remaining) else 1;
+        draw_mesh_batch(encoder, pipeline, remaining[0..count]);
+        remaining = remaining[count..];
+        if (remaining.len == 0) break;
+        order.seq_offset += @intCast(count);
+        assert(order.seq_offset < order.seq_total);
+        setBytes(encoder, "setVertexBytes:length:atIndex:", .{
+            .bytes = std.mem.asBytes(&order),
+            .index = shaders.buffer_order,
+        });
+    }
+}
+
+fn triangle_batch_count(meshes: []const Mesh) usize {
+    assert(meshes.len > 0);
+    assert(meshes[0].count % 3 == 0);
+    const limit = @min(meshes.len, @divExact(inline_bytes_max, @sizeOf(Mesh)));
+    var count: usize = 1;
+    while (count < limit and meshes[count].count == meshes[0].count) count += 1;
+    return count;
+}
+
+test "triangle instances stop at a different vertex count or the inline byte limit" {
+    var meshes: [129]Mesh = undefined;
+    for (&meshes) |*mesh| mesh.count = 6;
+    try std.testing.expectEqual(128, triangle_batch_count(meshes[0..128]));
+    try std.testing.expectEqual(128, triangle_batch_count(&meshes));
+    try std.testing.expectEqual(1, triangle_batch_count(meshes[128..]));
+    meshes[12].count = 3;
+    try std.testing.expectEqual(12, triangle_batch_count(&meshes));
+    try std.testing.expectEqual(1, triangle_batch_count(meshes[12..]));
+}
+
+fn draw_mesh_batch(encoder: objc.Object, pipeline: Pipeline, meshes: []const Mesh) void {
+    const mesh = &meshes[0];
     assert(mesh.count > 0);
+    if (pipeline != .triangles) assert(meshes.len == 1);
     setBytes(encoder, "setVertexBytes:length:atIndex:", .{
-        .bytes = std.mem.asBytes(mesh),
+        .bytes = std.mem.sliceAsBytes(meshes),
         .index = shaders.buffer_mesh,
     });
-    const vertex_start: u64, const vertex_count: u64, const instance_count: u64 =
+    const vertex_count: u64, const instance_count: u64 =
         switch (pipeline) {
             .triangles => .{
-                @as(u64, mesh.edge_first) * shaders.triangle_draw_vertex_count,
                 @as(u64, @divExact(mesh.count, 3)) * shaders.triangle_draw_vertex_count,
-                1,
+                meshes.len,
             },
-            .strip_expanded => .{ 0, shaders.instance_vertex_count, mesh.count - 1 },
-            .point_instanced => .{ 0, shaders.instance_vertex_count, mesh.count },
+            .strip_expanded => .{ shaders.instance_vertex_count, mesh.count - 1 },
+            .point_instanced => .{ shaders.instance_vertex_count, mesh.count },
             .quad, .glyph, .svg, .image, .texture, .custom => unreachable,
         };
     assert(instance_count > 0);
     encoder.msgSend(void, "drawPrimitives:vertexStart:vertexCount:instanceCount:", .{
         @backingInt(mtl.MTLPrimitiveType.triangle),
-        @as(c_ulong, vertex_start),
+        @as(c_ulong, 0),
         @as(c_ulong, vertex_count),
         @as(c_ulong, instance_count),
     });
@@ -186,7 +227,7 @@ fn setBytes(
     options: struct { bytes: []const u8, index: u32 },
 ) void {
     assert(options.bytes.len > 0);
-    assert(options.bytes.len <= 4096);
+    assert(options.bytes.len <= inline_bytes_max);
     encoder.msgSend(void, selector, .{
         @as(*const anyopaque, @ptrCast(options.bytes.ptr)),
         @as(c_ulong, options.bytes.len),
