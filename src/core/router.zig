@@ -1475,9 +1475,7 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
     var path = FocusPath.init(window);
     while (path.next()) |record| {
         const handler = path.frame.actionHandler(record, action) orelse continue;
-        if (action == actions.copy or action == actions.cut) {
-            if (!clipboard_target_enabled(window, handler.target)) continue;
-        }
+        if (!action_target_enabled(window, action, handler.target)) continue;
         return .{ .id = record.id, .handler = handler, .action = action, .arg = arg };
     }
     return null;
@@ -1485,12 +1483,15 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
 
 const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_engine.EditorEngine };
 
-// Only built-in fields need a live selection. An ancestor may provide its own command.
-fn clipboard_target_enabled(window: *const Window, target: handler_mod.Target) bool {
+// Built-in fields cannot run actions while composing, and Copy/Cut need a live selection.
+// An ancestor may provide its own command.
+fn action_target_enabled(window: *const Window, action: u64, target: handler_mod.Target) bool {
     inline for (text_engines) |Engine| {
         if (target.type_id == handler_mod.typeId(Engine)) {
             const engine = window.store.resolve(Engine, target);
-            return !engine.composingLive() and engine.selection_live();
+            if (engine.composingLive()) return false;
+            if (action == actions.copy or action == actions.cut) return engine.selection_live();
+            return true;
         }
     }
     return true;
