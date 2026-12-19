@@ -25,10 +25,16 @@ pub const TitleBar = enum {
     transparent,
     hidden,
 
+    pub const Action = enum { minimize, maximize, restore };
+    pub const Control = enum { minimize, maximize, restore, close };
+    pub const Controls = enum { none, normal, maximized };
+
     pub const Inset = struct {
         top: f32 = 0,
         left: f32 = 0,
         right: f32 = 0,
+        /// The host requests client buttons only when it is not drawing its own.
+        controls: Controls = .none,
     };
 };
 

@@ -3796,17 +3796,17 @@ const InsetApp = gooey.App(InsetState, insetRender, .{
 });
 
 fn insetRender(cx: *Cx) void {
-    const inset = cx.titleBarInset();
-    cx.render(ui.box(.{ .style = .{
-        .direction = .row,
-        .width = .{ .grow = 1 },
-        .height = .{ .fixed = @max(inset.top, 16) },
-        .padding = .{ .left = inset.left, .right = inset.right },
-        .alignment = .{ .cross = .center },
-    } }, .{
+    const style: ui.Style = .{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 } };
+    cx.render(components.TitleBar.init(cx, .{}, .{
         ui.box(.{
-            .style = .{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 } },
+            .style = style,
+            .key = .{ .name = "history" },
+            .focusable = true,
             .a11y = .{ .role = .button, .label = "History" },
+        }, .{}),
+        ui.box(.{
+            .style = style,
+            .a11y = .{ .role = .button, .label = "Settings" },
         }, .{}),
     }));
 }
@@ -3819,22 +3819,74 @@ test "titleBarInset reaches the next build when the host reports a new one" {
     var now: u64 = 0;
     app.tick(now);
     const before = nodeNamed(&app.window, .button, "History").?.bounds;
-    try testing.expectEqual(@as(f32, 0), before.x);
-    try testing.expectEqual(@as(f32, 0), before.y);
+    try testing.expectEqual(@as(f32, 8), before.x);
+    try testing.expectEqual(@as(f32, 9), before.y);
+    const toolbar = nodeNamed(&app.window, .toolbar, "Title bar").?.bounds;
+    try testing.expectEqual(@as(f32, 34), toolbar.height);
 
     app.window.queue.push(.{ .window = .{ .title_bar = .{ .top = 28, .left = 74 } } });
     now += 1;
     app.tick(now);
     const beside = nodeNamed(&app.window, .button, "History").?.bounds;
-    try testing.expectEqual(@as(f32, 74), beside.x);
-    try testing.expectEqual(@as(f32, 6), beside.y);
+    try testing.expectEqual(@as(f32, 82), beside.x);
+    try testing.expectEqual(@as(f32, 9), beside.y);
+    const query = internals.Query{ .window = &app.window };
+    try testing.expect(query.pressClaims(.{ .x = 90, .y = 16 }));
+    try testing.expect(!query.pressClaims(.{ .x = 150, .y = 16 }));
+
+    app.window.queue.push(.{ .window = .{ .title_bar = .{ .top = 40, .right = 68 } } });
+    now += 1;
+    app.tick(now);
+    const trailing = nodeNamed(&app.window, .button, "Settings").?.bounds;
+    try testing.expectEqual(@as(f32, 208), trailing.x);
+    try testing.expectEqual(@as(f32, 12), trailing.y);
 
     app.window.queue.push(.{ .window = .{ .title_bar = .{} } });
     now += 1;
     app.tick(now);
     const corner = nodeNamed(&app.window, .button, "History").?.bounds;
-    try testing.expectEqual(@as(f32, 0), corner.x);
-    try testing.expectEqual(@as(f32, 0), corner.y);
+    try testing.expectEqual(before, corner);
+}
+
+test "client title bar dispatches once and follows host state" {
+    const app = try testing.allocator.create(InsetApp);
+    defer testing.allocator.destroy(app);
+
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+
+    const window = &app.window;
+    const query = internals.Query{ .window = window };
+    var now: u64 = 0;
+    window.queue.push(.{ .window = .{ .title_bar = .{ .controls = .normal } } });
+    app.tick(now);
+    try testing.expect(query.titleBarContains(.{ .x = 100, .y = 33 }));
+    try testing.expect(!query.titleBarContains(.{ .x = 100, .y = 34 }));
+    try testing.expect(!query.pressClaims(.{ .x = 100, .y = 16 }));
+    try testing.expect(query.pressClaims(.{ .x = 279, .y = 16 }));
+    try testing.expectEqual(@as(f32, 174), nodeNamed(window, .button, "Minimize").?.bounds.x);
+    clickOnce(app, &now, 195, 16);
+    try testing.expectEqual(gooey.TitleBar.Action.minimize, window.takeWindowAction().?);
+    try testing.expect(window.takeWindowAction() == null);
+    clickOnce(app, &now, 237, 16);
+    try testing.expectEqual(gooey.TitleBar.Action.maximize, window.takeWindowAction().?);
+    try testing.expect(nodeNamed(window, .button, "Maximize") != null);
+
+    window.queue.push(.{ .window = .{ .title_bar = .{ .controls = .maximized } } });
+    now += 1;
+    app.tick(now);
+    try testing.expect(nodeNamed(window, .button, "Restore") != null);
+    clickOnce(app, &now, 237, 16);
+    try testing.expectEqual(gooey.TitleBar.Action.restore, window.takeWindowAction().?);
+    window.queue.push(.{ .window = .{ .title_bar = .{} } });
+    now += 1;
+    app.tick(now);
+    try testing.expect(nodeNamed(window, .button, "Close") == null);
+    window.queue.push(.{ .window = .{ .title_bar = .{ .controls = .normal } } });
+    now += 1;
+    app.tick(now);
+    clickOnce(app, &now, 279, 16);
+    try testing.expect(window.quit_requested);
 }
 
 const SafeAreaApp = gooey.App(InsetState, safeAreaRender, .{

@@ -449,6 +449,7 @@ pub const Frame = struct {
     shader_time_s: f32,
     triangle_mesh_count: u32,
     ime: ?Ime,
+    title_bar: ?Rect,
     paint_opacity: f32,
     modal_hit_start: u32,
     overlay_start: debugger.PaintMark,
@@ -522,6 +523,7 @@ pub const Frame = struct {
         self.shader_time_s = 0;
         self.triangle_mesh_count = 0;
         self.ime = null;
+        self.title_bar = null;
         self.modal_hit_start = 0;
         self.paint_opacity = 1;
         self.overlay_start = debugger.paint_mark_none;

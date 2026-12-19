@@ -221,7 +221,7 @@ holds the `ui.A11y` enums.
 | `entities`   | `&.{}`          | Entity types, one fixed pool each.                         |
 | `fonts`      | `.{}`           | App and mono families, and their size.                     |
 | `jobs`       | `&.{}`          | Background job types `effects.spawn` may start.            |
-| `title_bar`  | `.standard`     | macOS: `.transparent` draws the title bar over content.    |
+| `title_bar`  | `.standard`     | `.transparent` lets the app supply a desktop title bar.    |
 | `min_width`  | `0`             | Smallest content width a resize allows; 0 sets none.       |
 | `min_height` | `0`             | Smallest content height a resize allows; 0 sets none.      |
 | `on_init`    | `null`          | `fn (*State, gooey.Init, *Effects) void`, run at init.     |
@@ -436,7 +436,8 @@ The `Cx` methods:
 | `cx.limits()`                        | The app's `ResourceLimits`, for bounding per-frame work. |
 | `cx.retain`, `cx.get`, `cx.release`  | Retained state and entity reads.                         |
 | `cx.drag(T)`                         | The drag in progress, if its payload is a `T`.           |
-| `cx.titleBarInset()`                 | The traffic lights' area under a transparent title bar.  |
+| `cx.titleBarInset()`                 | Native button insets and client window control state.    |
+| `cx.windowControl(control)`          | A handler to minimize, maximize, restore, or close.      |
 
 `Cx` is opaque: these methods are all a render function or component can reach.
 
@@ -1267,30 +1268,48 @@ zig build hot                    # todo
 zig build hot -- run-counter     # any run step
 ```
 
-`.title_bar = .transparent` in `Config` extends the content under the title bar, as in
+On macOS, `.title_bar = .transparent` in `Config` extends content under the title bar, as in
 Safari or Notes: the title is hidden and the traffic lights draw over the app, in the light
 or dark look of its theme. `cx.titleBarInset()` gives the strip's height (`top`) and how far
 the lights reach in from the edge they sit on (`left`, or `right` in right-to-left
 languages), so the app can put its own buttons on the same row and keep clear of the lights.
 Dragging empty space in the strip moves the window and a double click zooms it (or minimizes
 it, as System Settings says); a press on anything that takes clicks, focus, or a drag goes
-to the app instead. Other platforms ignore the option and `cx.titleBarInset()` is zero
-there, so the same layout works everywhere:
+to the app instead.
+
+On Windows and Wayland, pair `.transparent` with `components.TitleBar` to draw the window
+buttons yourself. The component reserves 126 points for minimize, maximize or restore, and
+close. Drag empty space to move the window, double-click to maximize or restore, and drag
+an edge or corner to resize. Leave `.standard` set to keep the platform's usual frame. GNOME
+draws no frame for Wayland apps, so a `.standard` window has no title bar there; use
+`.transparent` with `components.TitleBar` to give it one.
+
+The Wayland compositor has the last word. Sway, for example, draws its own title bar on tiled
+windows; the component then omits its buttons and keeps your content. Sway also ignores
+maximize on floating windows. Sway users can drop its bar for Gooey apps with
+`for_window [app_id="gooey"] border pixel 2`. A fullscreen Wayland window shows no
+buttons either.
+
+To build your own bar instead, mark its box `.title_bar = true` so empty space drags the
+window, and read `cx.titleBarInset().controls`. It is `.none` when the platform draws the
+buttons or the window is fullscreen, and `.normal` or `.maximized` when the app must draw
+them. Bind each button's `on_click` to `cx.windowControl(.minimize)`, `.maximize`,
+`.restore`, or `.close`, and call it only while `controls` is not `.none`.
+
+`components.TitleBar` handles both insets and places ordinary children in a 34-point row
+that grows to fit a taller native strip. Put it first in a full-width column. Pass a title
+and an action group to place them at opposite ends. Try `zig build run-title-bar`.
 
 ```zig
 fn toolbar(cx: *gooey.Cx) void {
-    const inset = cx.titleBarInset();
-    cx.render(gooey.ui.box(.{ .style = .{
-        .direction = .row,
-        .width = .{ .grow = 1 },
-        .height = .{ .fixed = @max(inset.top, 36) },
-        .padding = .{ .left = inset.left + 8, .right = inset.right + 8 },
-        .alignment = .{ .main = .end, .cross = .center },
-    } }, .{ HistoryButton{}, SettingsButton{} }));
+    cx.render(components.TitleBar.init(cx, .{ .height = 36 }, .{
+        gooey.ui.text("Handbook", .{ .weight = .semibold }),
+        gooey.ui.row(.{ .gap = 4 }, .{ HistoryButton{}, SettingsButton{} }),
+    }));
 }
 ```
 
-`.title_bar = .hidden` goes one step further for apps that draw all their own chrome: the
+On macOS, `.title_bar = .hidden` goes further for apps that draw all their own chrome: the
 traffic lights are hidden too, and `cx.titleBarInset()` reports the strip's `top` with zero
 `left` and `right`. The strip still drags and zooms the window, and the window keeps its
 titled behavior: it resizes, becomes key, and quits with Command-Q.

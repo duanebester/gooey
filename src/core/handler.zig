@@ -223,6 +223,7 @@ pub const Effects = struct {
     action_arg: u64,
     window_open: usize,
     close_window: bool,
+    window_action: ?events.TitleBar.Action,
 
     pub const JobId = jobs.JobId;
     pub const JobHandlers = jobs.Handlers;
@@ -328,6 +329,7 @@ pub const Effects = struct {
             .action_arg = 0,
             .window_open = 0,
             .close_window = false,
+            .window_action = null,
         };
     }
 

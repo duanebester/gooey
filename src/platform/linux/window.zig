@@ -103,6 +103,13 @@ pub const Window = struct {
     pending_height: u32 = 0,
 
     has_server_decorations: bool = false,
+    pending_server_decorations: bool = false,
+    custom_bar: bool = false,
+    controls: core_events.TitleBar.Controls = .none,
+    mode: wayland.ToplevelMode = .normal,
+    pending_mode: wayland.ToplevelMode = .normal,
+    normal_width: u32 = 0,
+    normal_height: u32 = 0,
 
     renderer: Renderer,
 
@@ -144,6 +151,9 @@ pub const Window = struct {
         self.* = Self{
             .allocator = allocator,
             .platform = plat,
+            .custom_bar = options.title_bar == .transparent,
+            .normal_width = @intFromFloat(options.width),
+            .normal_height = @intFromFloat(options.height),
             .width_px = @intFromFloat(options.width),
             .height_px = @intFromFloat(options.height),
             .size = .{ .width = options.width, .height = options.height },
@@ -171,7 +181,7 @@ pub const Window = struct {
             self.xdg_surface = null;
         }
 
-        self.requestServerDecorations(plat);
+        self.requestDecorations(plat);
 
         wayland.surfaceCommit(self.wl_surface.?);
         _ = wayland.wl_display_roundtrip(plat.display.?);
@@ -265,31 +275,21 @@ pub const Window = struct {
         std.debug.assert(self.xdg_toplevel != null);
     }
 
-    fn requestServerDecorations(self: *Self, plat: *LinuxPlatform) void {
+    fn requestDecorations(self: *Self, plat: *LinuxPlatform) void {
         std.debug.assert(self.xdg_toplevel != null);
         std.debug.assert(self.decoration == null);
-        const manager = plat.getDecorationManager() orelse {
-            std.debug.print(
-                "WARNING: No decoration manager available - window will have no title bar!\n",
-                .{},
-            );
-            std.debug.print(
-                "Your compositor may not support xdg-decoration-unstable-v1 protocol.\n",
-                .{},
-            );
-            return;
-        };
-        std.debug.print(
-            "Decoration manager available, requesting server-side decorations...\n",
-            .{},
-        );
+        const manager = plat.getDecorationManager() orelse return;
         self.decoration = wayland.zxdgDecorationManagerV1GetToplevelDecoration(
             manager,
             self.xdg_toplevel.?,
         );
         if (self.decoration) |dec| {
             _ = wayland.zxdgToplevelDecorationV1AddListener(dec, &decoration_listener, self);
-            wayland.zxdgToplevelDecorationV1SetMode(dec, .server_side);
+            const mode: wayland.ZxdgToplevelDecorationV1Mode = if (self.custom_bar)
+                .client_side
+            else
+                .server_side;
+            wayland.zxdgToplevelDecorationV1SetMode(dec, mode);
         }
     }
 
@@ -581,7 +581,30 @@ pub const Window = struct {
         std.debug.assert(self.wl_surface != null);
         if (self.pending_resize) self.applyPendingSize();
         self.core = binding;
+        self.publishControls(binding);
         std.debug.assert(!self.pending_resize);
+    }
+
+    fn publishControls(self: *Self, binding: CoreBinding) void {
+        const controls: core_events.TitleBar.Controls = if (self.custom_bar and
+            !self.has_server_decorations) switch (self.mode) {
+            .normal => .normal,
+            .maximized => .maximized,
+            .fullscreen => .none,
+        } else .none;
+        if (controls == self.controls) return;
+        self.controls = controls;
+        binding.queue.push(.{ .window = .{ .title_bar = .{ .controls = controls } } });
+        binding.schedule_tick(binding.context);
+    }
+
+    pub fn performAction(self: *Self, action: core_events.TitleBar.Action) void {
+        if (self.controls == .none) return;
+        wayland.xdgToplevelAction(self.xdg_toplevel.?, switch (action) {
+            .maximize => .set_maximized,
+            .restore => .unset_maximized,
+            .minimize => .set_minimized,
+        });
     }
 
     fn applyPendingSize(self: *Self) void {
@@ -733,6 +756,9 @@ pub const Window = struct {
         const self: *Self = @ptrCast(@alignCast(data));
 
         wayland.xdgSurfaceAckConfigure(xdg_surface, serial);
+        self.has_server_decorations = self.pending_server_decorations;
+        self.mode = self.pending_mode;
+        if (self.core) |binding| self.publishControls(binding);
 
         if (self.pending_width > 0 and self.pending_height > 0) {
             self.pending_resize = true;
@@ -750,16 +776,22 @@ pub const Window = struct {
         states: *anyopaque,
     ) callconv(.c) void {
         _ = xdg_toplevel;
-        _ = states;
         const self: *Self = @ptrCast(@alignCast(data));
-
-        if (width_px > 0 and height_px > 0) {
-            self.pending_width = @intCast(width_px);
-            self.pending_height = @intCast(height_px);
-        } else {
-            self.pending_width = self.width_px;
-            self.pending_height = self.height_px;
+        self.pending_mode = wayland.toplevelMode(@ptrCast(@alignCast(states)));
+        if (self.mode == .normal) {
+            self.normal_width = self.width_px;
+            self.normal_height = self.height_px;
         }
+        // Zero lets the client choose. Don't restore to the maximized size.
+        const normal = self.pending_mode == .normal;
+        self.pending_width = if (width_px > 0) @intCast(width_px) else if (normal)
+            self.normal_width
+        else
+            self.width_px;
+        self.pending_height = if (height_px > 0) @intCast(height_px) else if (normal)
+            self.normal_height
+        else
+            self.height_px;
     }
 
     fn xdgToplevelConfigureBounds(
@@ -805,20 +837,6 @@ pub const Window = struct {
         _ = decoration;
         const self: *Self = @ptrCast(@alignCast(data));
 
-        switch (mode) {
-            .server_side => {
-                std.debug.print("Compositor will provide window decorations (server-side)\n", .{});
-                self.has_server_decorations = true;
-            },
-            .client_side => {
-                std.debug.print("WARNING: Compositor requires client-side decorations (not implemented)\n", .{});
-                std.debug.print("Window will have no title bar - cannot move/resize/close with mouse\n", .{});
-                self.has_server_decorations = false;
-            },
-            .undefined => {
-                std.debug.print("WARNING: Decoration mode undefined\n", .{});
-                self.has_server_decorations = false;
-            },
-        }
+        self.pending_server_decorations = mode == .server_side;
     }
 };

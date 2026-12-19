@@ -906,6 +906,11 @@ fn shadowBounds(bounds: Rect, shadow: element.Shadow) Rect {
 const HitPlace = struct { parent: u32, fragment: u8, takes_pointer: bool };
 
 fn emitHit(window: *Window, node: *const Node, bounds: Rect, place: HitPlace) u32 {
+    // Even a bar without app handlers owns a draggable region in the presented frame.
+    if (node.title_bar) {
+        assert(window.built().title_bar == null);
+        window.built().title_bar = bounds;
+    }
     if (!node.hit) return place.parent;
     assert(node.id.isKeyed() or node.on_click != index_none or node.focusable or
         node.on_key != index_none or node.on_click_outside != index_none or

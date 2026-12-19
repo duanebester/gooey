@@ -82,6 +82,41 @@ pub const Cx = opaque {
         return inset;
     }
 
+    /// A caption button needs no app-specific state or retained entity. Bind to the
+    /// root so pointer, keyboard and accessibility activation share the normal route.
+    pub fn windowControl(
+        self: *const Cx,
+        comptime control: events.TitleBar.Control,
+    ) Handler {
+        const window = windowOf(self);
+        window.assertPhase(.build);
+        assert(window.title_bar_inset.controls != .none);
+        const Control = struct {
+            fn invoke(
+                _: *anyopaque,
+                target: handler_mod.Target,
+                _: u64,
+                effects: *handler_mod.Effects,
+            ) void {
+                assert(target.isRoot());
+                if (control == .close) {
+                    effects.closeWindow();
+                } else {
+                    effects.window_action = @field(events.TitleBar.Action, @tagName(control));
+                }
+            }
+        };
+        return .{
+            .invoke = Control.invoke,
+            .target = .{
+                .type_id = window.store.root_type_id,
+                .slot = handler_mod.Target.slot_root,
+                .generation = 0,
+            },
+            .arg = 0,
+        };
+    }
+
     /// The window edges system UI covers, such as iOS's status bar, home indicator, and
     /// software keyboard while it shows. Zero on desktop. Add it to the root box's padding
     /// to keep content clear while the root's background still fills the window under the
@@ -471,6 +506,7 @@ pub const Cx = opaque {
         node.scroll = scroll_handle;
         node.clip = box.style.clip == .clip or scroll_handle != null;
         node.layer = box.layer;
+        node.title_bar = box.title_bar;
         node.focusable = box.focusable;
         node.tab_stop = box.focusable and box.tab_stop;
         node.on_click = handlerIndex(frame, box.on_click);
@@ -1047,6 +1083,7 @@ fn addNode(window: *Window, kind: window_mod.NodeKind, node_id: ElementId) u32 {
         .parent = parent,
         .depth = @intCast(window.open_depth),
         .child_count = 0,
+        .title_bar = false,
         .focusable = false,
         .tab_stop = false,
         .hit = false,

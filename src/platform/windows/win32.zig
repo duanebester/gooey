@@ -107,7 +107,10 @@ pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 pub const CW_USEDEFAULT: i32 = std.math.minInt(i32);
 
 pub const SW_HIDE: i32 = 0;
+pub const SW_MAXIMIZE: i32 = 3;
 pub const SW_SHOW: i32 = 5;
+pub const SW_MINIMIZE: i32 = 6;
+pub const SW_RESTORE: i32 = 9;
 
 pub const SWP_NOMOVE: u32 = 0x0002;
 pub const SWP_NOZORDER: u32 = 0x0004;
@@ -137,8 +140,18 @@ pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
 pub const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
 
 pub const SIZE_MINIMIZED: usize = 1;
+pub const SIZE_MAXIMIZED: usize = 2;
 
 pub const HTCLIENT: u16 = 1;
+pub const HTCAPTION: LRESULT = 2;
+pub const HTLEFT: LRESULT = 10;
+pub const HTRIGHT: LRESULT = 11;
+pub const HTTOP: LRESULT = 12;
+pub const HTTOPLEFT: LRESULT = 13;
+pub const HTTOPRIGHT: LRESULT = 14;
+pub const HTBOTTOM: LRESULT = 15;
+pub const HTBOTTOMLEFT: LRESULT = 16;
+pub const HTBOTTOMRIGHT: LRESULT = 17;
 
 pub const TME_LEAVE: u32 = 0x0002;
 
@@ -157,6 +170,9 @@ pub const MONITOR_DEFAULTTONEAREST: u32 = 0x0000_0002;
 
 pub const SM_CXDOUBLECLK: i32 = 36;
 pub const SM_CYDOUBLECLK: i32 = 37;
+pub const SM_CXSIZEFRAME: i32 = 32;
+pub const SM_CYSIZEFRAME: i32 = 33;
+pub const SM_CXPADDEDBORDER: i32 = 92;
 
 pub const WHEEL_DELTA: i32 = 120;
 
@@ -173,6 +189,8 @@ pub const WM_SETCURSOR: u32 = 0x0020;
 pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_GETOBJECT: u32 = 0x003D;
 pub const WM_NCCREATE: u32 = 0x0081;
+pub const WM_NCCALCSIZE: u32 = 0x0083;
+pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
 pub const WM_CHAR: u32 = 0x0102;
@@ -346,6 +364,9 @@ pub extern "user32" fn SystemParametersInfoW(
     fWinIni: u32,
 ) callconv(.winapi) BOOL;
 pub extern "user32" fn GetSystemMetrics(nIndex: i32) callconv(.winapi) i32;
+pub extern "user32" fn GetSystemMetricsForDpi(nIndex: i32, dpi: u32) callconv(.winapi) i32;
+pub extern "user32" fn IsZoomed(hwnd: HWND) callconv(.winapi) BOOL;
+pub extern "user32" fn MonitorFromRect(rect: *const RECT, flags: u32) callconv(.winapi) ?HMONITOR;
 pub extern "user32" fn MonitorFromWindow(hwnd: HWND, dwFlags: u32) callconv(.winapi) ?HMONITOR;
 pub extern "user32" fn GetMonitorInfoW(
     hMonitor: HMONITOR,

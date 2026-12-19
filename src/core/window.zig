@@ -78,6 +78,7 @@ pub const Node = struct {
     parent: u32,
     depth: u8,
     child_count: u32,
+    title_bar: bool,
     focusable: bool,
     tab_stop: bool,
     hit: bool,
@@ -654,6 +655,7 @@ pub const Window = struct {
     height: f32,
     scale_factor: f32,
     title_bar_inset: events.TitleBar.Inset,
+    window_action: ?events.TitleBar.Action,
     safe_area: element.Edges,
     clear_color: records.Color,
     open_stack: []u32,
@@ -666,6 +668,15 @@ pub const Window = struct {
 
     pub fn built(self: *Window) *Frame {
         return &self.frames[self.built_index];
+    }
+
+    /// Apply the last requested window state once after draining input, outside
+    /// handlers: native size and focus notifications may be synchronous.
+    pub fn takeWindowAction(self: *Window) ?events.TitleBar.Action {
+        assert(self.phase == .idle);
+        const action = self.window_action;
+        self.window_action = null;
+        return action;
     }
 
     pub fn renderDeadlineNs(self: *const Window) ?u64 {
@@ -877,6 +888,7 @@ pub fn reopen(self: *Window, kind: u8) void {
     self.touch.reset();
     self.pointer = null;
     self.quit_requested = false;
+    self.window_action = null;
     self.close_window_requested = false;
     self.window_open_count = 0;
     self.queue.clear();
@@ -958,6 +970,7 @@ pub noinline fn initInPlace(self: *Window, gpa: std.mem.Allocator, options: *con
     self.height = options.height;
     self.scale_factor = options.scale_factor;
     self.title_bar_inset = .{};
+    self.window_action = null;
     self.safe_area = .zero;
     self.clear_color = options.theme.bg;
     initDepthTracking(self);
