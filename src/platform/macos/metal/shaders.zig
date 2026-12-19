@@ -58,7 +58,7 @@ pub const ShadeFrame = extern struct {
 };
 
 /// Where a draw sits in the frame's paint order, for every vertex shader: an instance's
-/// sequence number is `instance_id + seq_offset`, a mesh's is `seq_offset`, and the opaque
+/// sequence number is `instance_id + seq_offset` (strips and clouds use `seq_offset`). The opaque
 /// prepass reads instance `reverse_sum - instance_id` so it walks a draw front to back.
 pub const DrawOrder = extern struct {
     seq_offset: i32,
@@ -718,22 +718,23 @@ const triangles =
     \\    return at_end ? (edge + 1) % 3 : edge;
     \\}
     \\
-    \\// `vertexStart` is the mesh's `edge_first` × 21, so `vid / 21` is the
-    \\// triangle's index in the frame's edge modes.
+    \\// Each instance starts at local triangle zero in its own point and edge ranges.
     \\vertex TriangleOut triangle_vertex(
     \\    uint vid [[vertex_id]],
+    \\    uint iid [[instance_id]],
     \\    device const float2 *points [[buffer(2)]],
     \\    device const uint *edge_modes [[buffer(3)]],
-    \\    constant Mesh &mesh [[buffer(4)]],
+    \\    constant Mesh *meshes [[buffer(4)]],
     \\    constant float2 &viewport [[buffer(5)]],
     \\    constant float4 &clip [[buffer(8)]],
     \\    constant DrawOrder &order [[buffer(9)]]
     \\) {
+    \\    Mesh mesh = meshes[iid];
     \\    uint triangle = vid / triangle_draw_vertex_count;
     \\    uint slot = vid - triangle * triangle_draw_vertex_count;
-    \\    uint first = mesh.first + (triangle - mesh.edge_first) * 3;
+    \\    uint first = mesh.first + triangle * 3;
     \\    float2 corners[3] = { points[first], points[first + 1], points[first + 2] };
-    \\    uint modes = edge_modes[triangle];
+    \\    uint modes = edge_modes[mesh.edge_first + triangle];
     \\    float area = (corners[1].x - corners[0].x) * (corners[2].y - corners[0].y) -
     \\        (corners[1].y - corners[0].y) * (corners[2].x - corners[0].x);
     \\    float2 normals[3];
@@ -763,7 +764,7 @@ const triangles =
     \\        }
     \\    }
     \\    TriangleOut out;
-    \\    out.position = to_clip_space(pos, viewport, order_depth(uint(order.seq_offset), order));
+    \\    out.position = to_clip_space(pos, viewport, instance_depth(iid, order));
     \\    out.fill_color = mesh.fill;
     \\    out.screen_pos = pos;
     \\    out.edge_distance = distances;
