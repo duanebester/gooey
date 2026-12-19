@@ -18,6 +18,7 @@ const NullRenderer = testing.NullRenderer;
 const core_backend = gooey.internals.backend;
 const records = gooey.internals.records;
 const Window = gooey.internals.window.Window;
+const tree_dump = gooey.internals.tree_dump;
 
 const frame_interval_ns: u64 = 16_666_667;
 
@@ -135,27 +136,20 @@ pub fn writeHits(frame: *const records.Frame, out: *TextBuffer) void {
 }
 
 pub fn writeA11y(frame: *const records.Frame, out: *TextBuffer) void {
-    for (frame.a11y[0..frame.a11y_count]) |*node| writeA11yNode(frame, node, out);
-    for (frame.announcements.slice()) |item| {
-        out.print("  announce {t} \"{s}\"\n", .{ item.live, frame.announcements.text(item) });
-    }
+    assert(frame.a11y_count <= frame.a11y.len);
+    var writer: std.Io.Writer = .fixed(out.bytes[out.len..]);
+    tree_dump.writeA11y(frame, &writer) catch exhausted(out);
+    out.len += @intCast(writer.end);
+    assert(out.len <= out.bytes.len);
 }
 
-fn writeA11yNode(frame: *const records.Frame, node: *const records.A11yNode, out: *TextBuffer) void {
-    assert(node.depth < 64);
-    var indent: u32 = 0;
-    while (indent < node.depth + 1) : (indent += 1) out.print("  ", .{});
-    out.print("{s} {f}", .{ @tagName(node.role), dumpRect(node.bounds) });
-    if (frame.text(node.name)) |name| out.print(" name=\"{s}\"", .{name});
-    if (frame.text(node.value)) |value| out.print(" value=\"{s}\"", .{value});
-    if (node.state.focused) out.print(" focused", .{});
-    if (node.state.checked) out.print(" checked", .{});
-    if (node.state.selected) out.print(" selected", .{});
-    if (node.state.disabled) out.print(" disabled", .{});
-    if (node.heading_level != .none) out.print(" {t}", .{node.heading_level});
-    if (node.live != .off) out.print(" live={t}", .{node.live});
-    if (frame.text(node.href)) |href| out.print(" href=\"{s}\"", .{href});
-    out.print("\n", .{});
+fn exhausted(out: *const TextBuffer) noreturn {
+    assert(out.len <= out.bytes.len);
+    std.debug.panic("record dump '{s}' exhausted: capacity {d} bytes, {d} used", .{
+        out.name,
+        out.bytes.len,
+        out.len,
+    });
 }
 
 fn dumpRect(rect: records.Rect) testing.record_dump.Rect {
@@ -200,6 +194,47 @@ pub fn captureShaders(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer
 
 pub fn captureComponents(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer) !void {
     try capture(allocator, io, components.App, &traces.components, out);
+}
+
+/// The `--tree` output for the counter, through the same headless capture the flag runs.
+pub fn captureCounterTree(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer) !void {
+    assert(out.len == 0);
+    try captureTree(counter.App, allocator, io, &.default(counter.App), out);
+    assert(out.len > 0);
+}
+
+/// `--tree - --size 360x480 --scale 1`: narrower and taller than the counter's 580x350 window,
+/// so the grow spacers shrink to fit a 296-point column and the column centers vertically.
+pub fn captureCounterTreeNarrow(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    out: *TextBuffer,
+) !void {
+    const viewport: tree_dump.Viewport = .{ .width = 360, .height = 480, .scale_factor = 1 };
+    comptime assert(viewport.width < counter.App.width);
+    assert(out.len == 0);
+    try captureTree(counter.App, allocator, io, &viewport, out);
+}
+
+/// Runs `tree_dump.capture` for `App` into `out`, reporting a full buffer as the record dumps
+/// do, with the bytes written so far.
+pub fn captureTree(
+    comptime App: type,
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    viewport: *const tree_dump.Viewport,
+    out: *TextBuffer,
+) !void {
+    assert(out.len == 0);
+    assert(viewport.scale_factor > 0);
+    var writer: std.Io.Writer = .fixed(out.bytes);
+    const captured = tree_dump.capture(App, allocator, io, viewport, &writer);
+    out.len = @intCast(writer.end);
+    captured catch |err| switch (err) {
+        error.WriteFailed => exhausted(out),
+        else => return err,
+    };
+    assert(out.len > 0);
 }
 
 pub fn captureTruncation(allocator: std.mem.Allocator, io: std.Io, out: *TextBuffer) !void {

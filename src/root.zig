@@ -141,6 +141,7 @@ pub const internals = struct {
     pub const texture_color = core.texture_color;
     pub const text_history = @import("core/text_history.zig");
     pub const debugger = core.debugger;
+    pub const tree_dump = core.tree_dump;
     pub const limits = @import("core/limits.zig");
     pub const backend = @import("core/backend.zig");
     pub const fixed_array = @import("core/fixed_array.zig");

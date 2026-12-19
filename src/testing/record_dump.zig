@@ -310,24 +310,8 @@ pub const Rect = struct {
     }
 };
 
-pub const Rgba = struct {
-    color: packed_mod.Rgba,
-
-    pub fn format(self: Rgba, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        const rgba = self.color;
-        try writer.print("#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{
-            channel(rgba[0]),
-            channel(rgba[1]),
-            channel(rgba[2]),
-            channel(rgba[3]),
-        });
-    }
-
-    fn channel(value: f32) u8 {
-        const clamped = std.math.clamp(value, 0, 1);
-        return @intFromFloat(@round(clamped * 255));
-    }
-};
+/// The tree dump's color formatter, so goldens and `--tree` spell a color the same way.
+pub const Rgba = @import("../core/tree_dump.zig").Rgba;
 
 test "TextBuffer formats rects and colours deterministically" {
     var storage: [128]u8 = undefined;

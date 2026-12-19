@@ -26,6 +26,16 @@ test "core counter matches its golden" {
     try expectGolden("core_counter", @embedFile("core_counter.txt"), core.captureCounter);
 }
 
+test "core counter --tree matches its golden" {
+    const golden = @embedFile("core_counter_tree.txt");
+    try expectGolden("core_counter_tree", golden, core.captureCounterTree);
+}
+
+test "core counter --tree --size 360x480 --scale 1 matches its golden" {
+    const golden = @embedFile("core_counter_tree_narrow.txt");
+    try expectGolden("core_counter_tree_narrow", golden, core.captureCounterTreeNarrow);
+}
+
 test "core todo matches its golden" {
     try expectGolden("core_todo", @embedFile("core_todo.txt"), core.captureTodo);
 }

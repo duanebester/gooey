@@ -50,6 +50,33 @@ pub fn tickMain(app: anytype, window: *Window, now_ns: u64) bool {
     return true;
 }
 
+/// Ticks a headless driver runs at one instant before work due now must have drained.
+pub const quiescence_round_max: u32 = 32;
+
+/// Why `window` still has work due at `now_ns`, or null once a headless driver may observe
+/// its frame. Future deadlines need a clock advance; only work due now blocks observation.
+pub fn busyReason(window: *const Window, now_ns: u64) ?[]const u8 {
+    assert(window.phase == .idle);
+    assert(now_ns >= window.now_ns);
+    if (window.frame_in_flight.load(.acquire)) return "a frame is in flight";
+    if (window.awaiting_flip) return "a presented frame awaits its flip";
+    if (window.render_requested) return "a render is requested";
+    if (window.queue.count > 0) return "events are queued";
+    if (ringPending(window)) return "completions are pending";
+    if (window.renderDeadlineNs()) |deadline| {
+        if (deadline <= now_ns) return "a render deadline is due";
+    }
+    return null;
+}
+
+pub fn ringPending(window: *const Window) bool {
+    const ring = &window.completions;
+    const head = ring.head.load(.acquire);
+    const tail = ring.tail.load(.monotonic);
+    assert(head -% tail <= ring.slots.len);
+    return head != tail;
+}
+
 fn buildFrame(comptime App: type, window: *Window) void {
     assert(!window.frame_in_flight.load(.acquire));
     assert(!window.render_requested);

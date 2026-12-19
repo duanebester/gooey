@@ -46,9 +46,9 @@ const bytes_per_action_max: u32 = choice_count_action_max * @sizeOf(u64);
 const bytes_swarm: u32 = Swarm.choice_count_max * @sizeOf(u64);
 const bytes_cli: u32 = bytes_swarm * (1 + @divFloor(step_count_cli, swarm_epoch_step_count)) +
     step_count_cli * bytes_per_action_max;
-const quiescence_round_max = gooey.testing.test_backend.quiescence_round_max;
-const busyReason = gooey.testing.test_backend.busy_reason;
-const ringPending = gooey.testing.test_backend.ring_pending;
+const quiescence_round_max = gooey.internals.tick.quiescence_round_max;
+const busyReason = gooey.internals.tick.busyReason;
+const ringPending = gooey.internals.tick.ringPending;
 const text_unit_count_max: u32 = 8;
 const text_bytes_action_max: u32 = text_unit_count_max * 2;
 const pointer_event_count_max: u32 = 3;

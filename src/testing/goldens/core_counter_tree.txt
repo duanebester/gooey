@@ -1,0 +1,35 @@
+tree 580x350@2.00 frame=1 nodes=26 jobs_pending=0
+  box (0.00 0.00 580.00 350.00) w=fixed:580 h=fixed:350 column
+    box (0.00 0.00 580.00 350.00) w=grow h=grow column pad=32,32,32,32 bg=#24273aff
+      box (32.00 64.60 516.00 220.80) w=grow[<=560] h=fit column gap=20
+        box (32.00 64.60 516.00 32.00) w=grow h=fit row gap=8
+          text (32.00 67.40 80.30 26.40) "Counter"
+          box (120.30 80.60 276.95 0.00) w=grow h=fit column
+          text (405.25 72.80 27.95 15.60) "Step"
+          box (441.20 64.60 27.70 32.00) w=fit h=fixed:32 column pad=0,10,0,10 click focus bg=#c6a0f6ff
+            text (451.20 72.20 7.70 16.80) "1"
+          box (476.90 64.60 27.70 32.00) w=fit h=fixed:32 column pad=0,10,0,10 click focus bg=#494d64ff
+            text (486.90 72.20 7.70 16.80) "5"
+          box (512.60 64.60 35.40 32.00) w=fit h=fixed:32 column pad=0,10,0,10 click focus bg=#494d64ff
+            text (522.60 72.20 15.40 16.80) "10"
+        box (32.00 116.60 516.00 116.80) w=grow h=fit row gap=12 pad=20,28,20,28 bg=#1e2030ff
+          text (60.00 136.60 35.20 76.80) "0"
+          box (107.20 175.00 312.20 0.00) w=grow h=fit column
+          box (431.40 155.00 38.30 40.00) w=fit h=fixed:40 column pad=0,16,0,16 click focus bg=#494d64ff
+            text (447.40 164.20 6.30 21.60) "-"
+          box (481.70 155.00 38.30 40.00) w=fit h=fixed:40 column pad=0,16,0,16 click focus bg=#c6a0f6ff
+            text (497.70 164.20 6.30 21.60) "+"
+        box (32.00 253.40 516.00 32.00) w=grow h=fit row gap=8
+          box (32.00 253.40 57.10 32.00) w=fit h=fixed:32 column pad=0,10,0,10 click focus bg=#494d64ff
+            text (42.00 261.00 37.10 16.80) "Reset"
+          box (97.10 253.40 95.60 32.00) w=fit h=fixed:32 column pad=0,10,0,10 click focus bg=#ed8796ff
+            text (107.10 261.00 75.60 16.80) "Reset & Blur"
+          box (200.70 269.40 347.30 0.00) w=grow h=fit column
+a11y
+  button (441.20 64.60 27.70 32.00) name="1"
+  button (476.90 64.60 27.70 32.00) name="5"
+  button (512.60 64.60 35.40 32.00) name="10"
+  button (431.40 155.00 38.30 40.00) name="-"
+  button (481.70 155.00 38.30 40.00) name="+"
+  button (32.00 253.40 57.10 32.00) name="Reset"
+  button (97.10 253.40 95.60 32.00) name="Reset & Blur"
