@@ -571,12 +571,12 @@ pub const FramePresenter = struct {
                 self.target_time_s,
             );
         }
-        if (self.animate_ns) |now_ns| {
+        const changed = if (self.animate_ns) |now_ns| blk: {
             assert(packed_frame.pulse_count > 0);
-            packed_frame.animate(shader_mod.timeSeconds(now_ns));
-        } else {
-            if (self.updated_mask == 0) return;
-        }
+            const advanced = packed_frame.animate(shader_mod.timeSeconds(now_ns));
+            break :blk advanced or self.renderer.last_drawable == null;
+        } else false;
+        if (!changed and self.updated_mask == 0) return;
         assert(last.viewport.size_px.width == self.renderer.size_px.width);
         assert(last.viewport.size_px.height == self.renderer.size_px.height);
         self.renderer.draw(packed_frame, last.viewport, last.clear);
