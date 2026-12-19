@@ -1190,9 +1190,6 @@ pub const LinuxPlatform = struct {
         const self: *Self = @ptrCast(@alignCast(data));
 
         self.key_repeat.clear();
-        if (self.active_window) |window| {
-            window.click_tracker.reset();
-        }
         self.cancelPointerGesture();
     }
 
