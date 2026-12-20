@@ -37,7 +37,7 @@ pub const Combobox = struct {
     key: []const u8,
     options: selection.Options,
     /// The typed text, owned by the app as `TextInput.bind` is.
-    query: *[]const u8,
+    query: gooey.TextBinding,
     selected: ?usize = null,
     placeholder: []const u8 = "Search...",
     empty_text: []const u8 = "No results found.",
@@ -82,7 +82,7 @@ pub const Combobox = struct {
             .a11y = .{
                 .role = .combobox,
                 .label = name,
-                .value = if (self.query.len > 0) self.query.* else null,
+                .value = if (self.query.text().len > 0) self.query.text() else null,
                 .expanded = open,
                 .has_popup = true,
                 .disabled = self.disabled,
@@ -169,7 +169,7 @@ const ComboboxState = struct {
             self.revealed = active_none;
         }
         const key = self.options.update(&combobox.options, frame, id);
-        self.filter(combobox.query.*);
+        self.filter(combobox.query.text());
         self.reveal(cx);
         return key;
     }
@@ -182,13 +182,13 @@ const ComboboxState = struct {
         if (selected != self.selected or self.restore) {
             if (combobox.selected) |index| {
                 assert(index < self.labels.len);
-                combobox.query.* = self.labels[index];
+                combobox.query.set(self.labels[index]);
                 wrote = true;
             }
         }
         self.selected = selected;
         self.restore = false;
-        const hash = std.hash.Wyhash.hash(0, combobox.query.*);
+        const hash = std.hash.Wyhash.hash(0, combobox.query.text());
         if (self.seen and !wrote and hash != self.query_hash) {
             self.open = true;
             self.active = 0;
@@ -418,7 +418,7 @@ const ComboboxOption = struct {
 };
 
 const TestState = struct {
-    query: []const u8 = "",
+    query: gooey.TextBuffer(256) = .{},
     picked: ?u32 = null,
 
     const fruits: []const []const u8 = &.{ "Apple", "Banana", "Cherry", "Mango", "Orange" };
@@ -434,7 +434,7 @@ const TestState = struct {
             Combobox{
                 .key = "fruit",
                 .options = selection.choices(fruits, pick),
-                .query = &state.query,
+                .query = state.query.binding(),
                 .selected = if (state.picked) |index| index else null,
                 .accessible_name = "Fruit",
             },

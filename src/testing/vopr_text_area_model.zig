@@ -409,8 +409,9 @@ pub const TextAreaModel = struct {
         self.step_last = step;
         if (!self.field.text_known) return;
         const expected = self.assigned orelse self.field.text();
-        if (std.mem.eql(u8, state.notes, expected)) return;
-        self.fail("the app's notes differ from the field's text", state.notes, expected);
+        const actual = state.notes.text();
+        if (std.mem.eql(u8, actual, expected)) return;
+        self.fail("the app's notes differ from the field's text", actual, expected);
     }
 
     pub fn biasTarget(window: *Window) ?vopr.Bias {
@@ -848,12 +849,9 @@ pub const TextAreaModel = struct {
         const value = self.assigned orelse return;
         self.assigned = null;
         const field = &self.field;
-        if (field.text_known and std.mem.eql(u8, value, field.text())) return;
-        if (field.text_known) {
-            field.preedit_len = 0;
-        } else {
-            field.preedit_known = false;
-        }
+        field.preedit_len = 0;
+        field.preedit_known = true;
+        field.preferred_column = null;
         const kept = prefixFitting(value, bytes_max);
         @memcpy(field.bytes[0..kept], value[0..kept]);
         field.len = kept;
@@ -904,7 +902,11 @@ pub const TextAreaModel = struct {
         const engine = findEngine(window);
         const text = engine.text();
         const field = &self.field;
-        if (field.text_known) {
+        if (self.assigned) |assigned| {
+            // The document has changed, but the pending selection still uses old offsets.
+            if (!std.mem.eql(u8, text, assigned)) self.fail("assignment", text, assigned);
+            field.text_known = true;
+        } else if (field.text_known) {
             if (!std.mem.eql(u8, text, field.text())) {
                 self.fail("the field's text differs from the model's", text, field.text());
             }
@@ -920,8 +922,10 @@ pub const TextAreaModel = struct {
             field.len = @intCast(text.len);
             self.history.add(text);
         }
-        if (!isBoundary(text, engine.cursor) or !isBoundary(text, engine.anchor)) {
-            self.fail("the caret splits a codepoint", text, "");
+        if (self.assigned == null) {
+            if (!isBoundary(text, engine.cursor) or !isBoundary(text, engine.anchor)) {
+                self.fail("the caret splits a codepoint", text, "");
+            }
         }
         field.cursor = engine.cursor;
         field.anchor = engine.anchor;
@@ -946,8 +950,9 @@ pub const TextAreaModel = struct {
         if (field.preedit_known and preedit_differs) {
             self.fail("the composition differs", engine.preeditText(), preedit);
         }
-        if (field.text_known and !std.mem.eql(u8, engine.text(), field.text())) {
-            self.fail("the field's text differs", engine.text(), field.text());
+        const expected = self.assigned orelse field.text();
+        if (field.text_known and !std.mem.eql(u8, engine.text(), expected)) {
+            self.fail("the field's text differs", engine.text(), expected);
         }
         if (field.known()) {
             const same = engine.cursor == field.cursor and engine.anchor == field.anchor and
@@ -1407,7 +1412,7 @@ test "cancelling middle capture preserves the pending left selection on IME blur
     click(instance, .{ .x = 1, .y = 1 });
     instance.quiesce();
     try std.testing.expectEqualStrings("漢Z", engine.text());
-    try std.testing.expectEqualStrings("漢Z", instance.driver.app.state.notes);
+    try std.testing.expectEqualStrings("漢Z", instance.driver.app.state.notes.text());
 }
 
 // Seed 26: start above the first visible line, then drag below the field during IME.

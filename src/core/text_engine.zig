@@ -16,6 +16,11 @@ const actions_mod = @import("actions.zig");
 
 const assert = std.debug.assert;
 
+const buffer = @import("text_buffer.zig");
+pub const TextBuffer = buffer.TextBuffer;
+pub const TextBinding = buffer.TextBinding;
+pub const Owner = buffer.Owner;
+
 pub const ElementId = id_mod.ElementId;
 pub const History = history_mod.History;
 pub const Clipboard = clipboard_mod.Clipboard;
@@ -159,7 +164,8 @@ pub fn Engine(comptime kind: Kind) type {
     return struct {
         const Self = @This();
 
-        bytes: []u8,
+        owner_ref: ?Owner,
+        observed_revision: u64,
         len: u32,
         cursor: u32,
         anchor: u32,
@@ -170,7 +176,7 @@ pub fn Engine(comptime kind: Kind) type {
         caret_moved_ns: u64,
         caret_moved: bool,
         follow_caret: bool,
-        bind: ?*[]const u8,
+        preedit_used: u32,
         preferred_column: ?u32,
         scroll_x: f32,
         scroll_y: f32,
@@ -184,7 +190,9 @@ pub fn Engine(comptime kind: Kind) type {
         pub const caret_width: f32 = caret_width_px;
 
         pub fn reset(self: *Self) void {
-            assert(self.bytes.len > 0);
+            assert(self.history.bytes.len > 0);
+            self.owner_ref = null;
+            self.observed_revision = 0;
             self.len = 0;
             self.cursor = 0;
             self.anchor = 0;
@@ -194,7 +202,7 @@ pub fn Engine(comptime kind: Kind) type {
             self.caret_moved_ns = 0;
             self.caret_moved = true;
             self.follow_caret = true;
-            self.bind = null;
+            self.preedit_used = 0;
             self.preferred_column = null;
             self.scroll_x = 0;
             self.scroll_y = 0;
@@ -217,8 +225,8 @@ pub fn Engine(comptime kind: Kind) type {
         }
 
         pub fn text(self: *const Self) []const u8 {
-            assert(self.len <= self.bytes.len);
-            return self.bytes[0..self.len];
+            const binding = self.document() orelse @panic("retired TextBuffer");
+            return binding.text();
         }
 
         pub fn preeditText(self: *const Self) []const u8 {
@@ -239,16 +247,13 @@ pub fn Engine(comptime kind: Kind) type {
             return self.anchor != self.cursor;
         }
 
-        // Predict syncBound without mutating the field during menu and keymap queries.
+        // Predict sync without mutating the field during menu and keymap queries.
         pub fn selection_live(self: *const Self) bool {
             assert(self.cursor <= self.len);
             if (!self.hasSelection()) return false;
-            const binding = self.bind orelse return true;
-            const value = binding.*;
-            if (value.ptr == self.bytes.ptr) return self.selectionStart() < value.len;
-            const kept = clipboard_mod.prefixFitting(value, self.bytes.len);
-            const text_bytes = value[0..kept];
-            const end: u32 = @intCast(kept);
+            const binding = self.document() orelse return false;
+            const text_bytes = binding.text();
+            const end: u32 = @intCast(text_bytes.len);
             return boundaryAtOrBefore(text_bytes, @min(self.anchor, end)) !=
                 boundaryAtOrBefore(text_bytes, @min(self.cursor, end));
         }
@@ -271,24 +276,8 @@ pub fn Engine(comptime kind: Kind) type {
                 .bytes = self.text(),
                 .preedit = self.preeditText(),
                 .selection = .{ .start = self.selectionStart(), .end = self.selectionEnd() },
-                .capacity = @intCast(self.bytes.len),
+                .capacity = self.document().?.capacity,
             };
-        }
-
-        pub fn setText(self: *Self, value: []const u8) void {
-            assert(value.len == 0 or @intFromPtr(value.ptr) != @intFromPtr(self.bytes.ptr));
-            const kept = clipboard_mod.prefixFitting(value, self.bytes.len);
-            @memcpy(self.bytes[0..kept], value[0..kept]);
-            self.len = @intCast(kept);
-            self.revision +%= 1;
-            self.cursor = self.len;
-            self.anchor = self.len;
-            self.preedit_len = 0;
-            self.history.clear();
-            self.caret_moved = true;
-            self.follow_caret = true;
-            self.invalidatePointer();
-            assert(self.cursor <= self.len);
         }
 
         fn invalidatePointer(self: *Self) void {
@@ -308,41 +297,67 @@ pub fn Engine(comptime kind: Kind) type {
         pub fn composingLive(self: *const Self) bool {
             assert(self.preedit_len <= self.preedit.len);
             if (self.preedit_len == 0) return false;
-            const binding = self.bind orelse return true;
-            return self.holds(binding.*);
+            const binding = self.document() orelse return false;
+            return self.observed_revision == binding.header.revision;
         }
 
-        /// Mirrored bindings cost a pointer check. Equal-length external bindings need
-        /// at most one sequential comparison of the field's configured byte capacity.
-        fn holds(self: *const Self, value: []const u8) bool {
-            assert(self.len <= self.bytes.len);
-            if (value.len != self.len) return false;
-            if (value.ptr == self.bytes.ptr) return true;
-            return std.mem.eql(u8, value, self.text());
+        pub fn document(self: *const Self) ?TextBinding {
+            const owner = &(self.owner_ref orelse return null);
+            const binding = owner.resolve() orelse return null;
+            if (binding.header.editor != @intFromPtr(self)) return null;
+            return binding;
         }
 
-        pub fn syncBound(self: *Self, binding: *[]const u8) void {
-            self.bind = binding;
-            const value = binding.*;
-            if (self.holds(value)) return;
-            if (value.len > 0 and value.ptr == self.bytes.ptr and value.len < self.len) {
-                self.len = @intCast(value.len);
-                self.revision +%= 1;
-                self.cursor = @min(self.cursor, self.len);
-                self.anchor = @min(self.anchor, self.len);
-                self.preedit_len = 0;
-                self.history.clear();
-                self.invalidatePointer();
-                return;
+        pub fn mount(cx: *Cx, id: ElementId, binding: TextBinding) retained.Handle(Self) {
+            const window = cx_mod.windowOf(cx);
+            assert(window.phase == .build);
+            assert(id.isKeyed());
+            const pool = switch (kind) {
+                .input => &window.inputs,
+                .area => window.areaPool(),
+                .editor => window.editorPool(),
+            };
+            return pool.mount(window.store, id, window.frame_number, binding);
+        }
+
+        fn attach(self: *Self, owner: *const Owner) void {
+            const binding = owner.resolve().?;
+            self.owner_ref = owner.*;
+            binding.header.editor = @intFromPtr(self);
+            self.observed_revision = binding.header.revision;
+            self.len = binding.header.len;
+            assert(self.len <= binding.capacity);
+            assert(self.document() != null);
+        }
+
+        fn detach(self: *Self) void {
+            if (self.document()) |binding| {
+                binding.header.editor = 0;
+                binding.header.window = 0;
             }
-            const cursor = self.cursor;
-            const anchor = self.anchor;
-            self.setText(value);
-            self.cursor = boundaryAtOrBefore(self.text(), @min(cursor, self.len));
-            self.anchor = boundaryAtOrBefore(self.text(), @min(anchor, self.len));
+            assert(self.preedit_used <= self.preedit.len);
+            @memset(self.preedit[0..self.preedit_used], 0);
+            self.history.wipe();
+            self.owner_ref = null;
+        }
+
+        // Replacements preserve offsets at scalar boundaries, never undo or composition.
+        fn sync(self: *Self, binding: TextBinding) void {
+            assert(binding.header.editor == @intFromPtr(self));
+            if (self.observed_revision == binding.header.revision) return;
+            self.observed_revision = binding.header.revision;
+            self.len = binding.header.len;
+            self.advance_revision();
+            self.cursor = boundaryAtOrBefore(binding.text(), @min(self.cursor, self.len));
+            self.anchor = boundaryAtOrBefore(binding.text(), @min(self.anchor, self.len));
+            self.preedit_len = 0;
+            self.history.clear();
+            self.caret_moved = true;
+            self.follow_caret = true;
+            self.preferred_column = null;
+            self.invalidatePointer();
             assert(self.cursor <= self.len);
             assert(self.anchor <= self.len);
-            binding.* = self.text();
         }
 
         pub fn prepare(self: *Self, focused: bool, now_ns: u64) ?u32 {
@@ -396,7 +411,7 @@ pub fn Engine(comptime kind: Kind) type {
             assert(end <= self.len);
             const kept = replacementFit(self.text(), .{
                 .range = .{ .start = start, .end = end },
-                .capacity = @intCast(self.bytes.len),
+                .capacity = self.document().?.capacity,
             }, value) orelse return;
             assert(kept <= value.len);
             if (end == start and kept == 0) return;
@@ -407,31 +422,44 @@ pub fn Engine(comptime kind: Kind) type {
                 .bytes_start = 0,
                 .cursor_before = self.cursor,
                 .anchor_before = self.anchor,
-            }, self.bytes[start..end], value[0..kept]);
+            }, self.text()[start..end], value[0..kept]);
             self.splice(start, end, value[0..kept]);
             self.cursor = start + kept;
             self.anchor = self.cursor;
         }
 
+        // Native IME mirrors predict +1 per edit. Never carry into another mount's range.
+        fn advance_revision(self: *Self) void {
+            if (@as(u32, @truncate(self.revision)) == std.math.maxInt(u32)) {
+                @panic("text engine exhausted its IME revision range");
+            }
+            self.revision += 1;
+        }
+
         fn splice(self: *Self, start: u32, end: u32, value: []const u8) void {
             assert(start <= end);
-            assert(self.len - (end - start) + value.len <= self.bytes.len);
+            const binding = self.document() orelse @panic("retired TextBuffer");
+            if (self.observed_revision != binding.header.revision) @panic("stale text edit");
+            const bytes = binding.storage();
+            assert(self.len - (end - start) + value.len <= bytes.len);
             const tail_len = self.len - end;
             const target = start + @as(u32, @intCast(value.len));
-            const tail_target = self.bytes[target..][0..tail_len];
-            const tail_source = self.bytes[end..][0..tail_len];
+            const tail_target = bytes[target..][0..tail_len];
+            const tail_source = bytes[end..][0..tail_len];
             if (target > end) {
                 std.mem.copyBackwards(u8, tail_target, tail_source);
             } else {
                 std.mem.copyForwards(u8, tail_target, tail_source);
             }
-            @memcpy(self.bytes[start..target], value);
+            @memcpy(bytes[start..target], value);
             self.len = target + tail_len;
-            self.revision +%= 1;
+            binding.commit(self.len);
+            self.observed_revision = binding.header.revision;
+            self.advance_revision();
             self.caret_moved = true;
             self.follow_caret = true;
             self.preferred_column = null;
-            assert(self.len <= self.bytes.len);
+            assert(self.len <= bytes.len);
         }
 
         pub fn insert(self: *Self, value: []const u8) void {
@@ -448,7 +476,6 @@ pub fn Engine(comptime kind: Kind) type {
             assert(self.preedit_len <= self.preedit.len);
             self.insert(self.preedit[0..self.preedit_len]);
             assert(self.preedit_len == 0);
-            if (self.bind) |binding| binding.* = self.text();
         }
 
         fn replaceAsStep(self: *Self, start: u32, end: u32, value: []const u8) void {
@@ -470,6 +497,7 @@ pub fn Engine(comptime kind: Kind) type {
             }
             @memcpy(self.preedit[0..kept], value[0..kept]);
             self.preedit_len = @intCast(kept);
+            self.preedit_used = @max(self.preedit_used, self.preedit_len);
             self.caret_moved = true;
             self.follow_caret = true;
             assert(self.preedit_len <= self.preedit.len);
@@ -606,7 +634,7 @@ pub fn Engine(comptime kind: Kind) type {
             const target_end = self.lineEnd(target_start);
             var target = target_start + @min(column, target_end - target_start);
             while (target > target_start and target < self.len and
-                isContinuation(self.bytes[target])) target -= 1;
+                isContinuation(self.text()[target])) target -= 1;
             self.moveTo(target, extend);
             self.preferred_column = column;
             assert(target <= self.len);
@@ -615,7 +643,7 @@ pub fn Engine(comptime kind: Kind) type {
         pub fn lineStart(self: *const Self, index: u32) u32 {
             assert(index <= self.len);
             if (kind == .input) return 0;
-            const before = self.bytes[0..index];
+            const before = self.text()[0..index];
             const newline = std.mem.lastIndexOfScalar(u8, before, '\n') orelse return 0;
             return @intCast(newline + 1);
         }
@@ -623,14 +651,14 @@ pub fn Engine(comptime kind: Kind) type {
         pub fn lineEnd(self: *const Self, index: u32) u32 {
             assert(index <= self.len);
             if (kind == .input) return self.len;
-            const after = self.bytes[index..self.len];
+            const after = self.text()[index..self.len];
             const newline = std.mem.indexOfScalar(u8, after, '\n') orelse return self.len;
             return index + @as(u32, @intCast(newline));
         }
 
         pub fn lineOf(self: *const Self, index: u32) u32 {
             assert(index <= self.len);
-            return @intCast(std.mem.count(u8, self.bytes[0..index], "\n"));
+            return @intCast(std.mem.count(u8, self.text()[0..index], "\n"));
         }
 
         pub fn displayLineCount(self: *const Self) u32 {
@@ -772,6 +800,7 @@ pub fn Engine(comptime kind: Kind) type {
 
         pub fn onPointerDrag(self: *Self, effects: *handler_mod.Effects) void {
             const drag = effects.pointerDrag() orelse return;
+            if (self.document() == null) return;
             assert(std.math.isFinite(drag.x));
             assert(std.math.isFinite(drag.y));
             if (drag.button != .left) return;
@@ -1055,7 +1084,7 @@ pub fn Engine(comptime kind: Kind) type {
             const end = self.lineEnd(start);
             const in_gutter = kind == .editor and point.x - bounds.x < origin.gutter_end;
             const x = point.x - bounds.x - origin.text_x;
-            const column = hitColumn(text_system, self.bytes[start..end], x);
+            const column = hitColumn(text_system, self.text()[start..end], x);
             return .{
                 .caret = start + column.caret,
                 .char_at = start + column.char_at,
@@ -1289,7 +1318,7 @@ pub fn Engine(comptime kind: Kind) type {
         pub fn copy(self: *Self, clipboard: *Clipboard) void {
             const start = self.selectionStart();
             const end = self.selectionEnd();
-            if (end > start) clipboard.write(self.bytes[start..end]);
+            if (end > start) clipboard.write(self.text()[start..end]);
         }
 
         pub fn cut(self: *Self, clipboard: *Clipboard) void {
@@ -1298,7 +1327,7 @@ pub fn Engine(comptime kind: Kind) type {
             if (end == start) return;
             const line_max = line_codepoint_count_max;
             if (lineFitting(self.text(), start, end, "", line_max) == null) return;
-            clipboard.write(self.bytes[start..end]);
+            clipboard.write(self.text()[start..end]);
             self.replace(start, end, "");
             assert(self.cursor == start);
         }
@@ -1342,23 +1371,21 @@ pub fn Engine(comptime kind: Kind) type {
 
         pub fn onAction(self: *Self, effects: *handler_mod.Effects) void {
             assert(effects.action != 0);
-            if (self.bind) |binding| self.syncBound(binding);
+            self.sync(self.document() orelse return);
             assert(self.preedit_len == 0);
             if (!self.performAction(effects.action, effects.action_arg, effects.clipboard.?)) {
                 return;
             }
             if (effects.action != actions_mod.copy) self.pointer = .idle;
-            if (self.bind) |binding| binding.* = self.text();
             effects.requestRender();
             effects.stopPropagation();
         }
 
         pub fn onKey(self: *Self, effects: *handler_mod.Effects) void {
             const event = effects.inputEvent() orelse return;
-            if (self.bind) |binding| self.syncBound(binding);
+            self.sync(self.document() orelse return);
             if (!self.apply(event)) return;
             self.pointer = .idle;
-            if (self.bind) |binding| binding.* = self.text();
             effects.requestRender();
             effects.stopPropagation();
         }
@@ -1368,6 +1395,14 @@ pub fn Engine(comptime kind: Kind) type {
 pub const InputEngine = Engine(.input);
 pub const AreaEngine = Engine(.area);
 pub const EditorEngine = Engine(.editor);
+
+/// For non-window fixtures whose draft and engine share a single stable allocation.
+pub fn init_fixture(engine: anytype, binding: TextBinding) void {
+    assert(binding.header.editor == 0);
+    assert(binding.capacity <= engine.history.bytes.len);
+    engine.reset();
+    engine.attach(&.{ .binding = binding });
+}
 
 fn nextScrollX(step: ScrollXStep) f32 {
     assert(std.math.isFinite(step.scroll_x));
@@ -1577,7 +1612,6 @@ pub fn Pool(comptime kind: Kind) type {
         const E = Engine(kind);
 
         slab: retained.Slab,
-        text_bytes: []u8,
         history_bytes: []u8,
         preedit_bytes: []u8,
         edits: []history_mod.Edit,
@@ -1603,8 +1637,6 @@ pub fn Pool(comptime kind: Kind) type {
             const name = "text pool '" ++ @tagName(kind) ++ "'";
             try self.slab.initInPlace(gpa, name, stride, capacity.count);
             errdefer self.slab.deinit(gpa);
-            self.text_bytes = try gpa.alloc(u8, bytes_total);
-            errdefer gpa.free(self.text_bytes);
             self.history_bytes = try gpa.alloc(u8, bytes_total);
             errdefer gpa.free(self.history_bytes);
             const preedit_total = @as(usize, capacity.count) * capacity.preedit_bytes_max;
@@ -1619,10 +1651,10 @@ pub fn Pool(comptime kind: Kind) type {
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
             assert(self.bytes_max > 0);
+            self.sweep(std.math.maxInt(u64));
             gpa.free(self.edits);
             gpa.free(self.preedit_bytes);
             gpa.free(self.history_bytes);
-            gpa.free(self.text_bytes);
             self.slab.deinit(gpa);
         }
 
@@ -1636,24 +1668,50 @@ pub fn Pool(comptime kind: Kind) type {
             };
         }
 
-        pub fn retain(
+        fn mount(
             self: *Self,
+            store: *handler_mod.Store,
             id: ElementId,
-            lifetime: retained.Lifetime,
             frame: u64,
-            comptime init: fn (engine: *E) void,
+            binding: TextBinding,
         ) retained.Handle(E) {
             assert(id.isKeyed());
-            const type_id = handler_mod.typeId(E);
-            if (self.slab.find(id, type_id)) |slot| {
-                self.slab.touch(slot, lifetime, frame);
-                return .{ .slot = slot, .generation = self.slab.generations[slot] };
+            assert(frame > 0);
+            if (binding.capacity > self.bytes_max) std.debug.panic(
+                "TextBuffer({d}) exceeds ResourceLimits.text.{s}.bytes_max ({d}), frame {d}",
+                .{ binding.capacity, @tagName(kind), self.bytes_max, frame },
+            );
+            const owner = binding.locate(store);
+            const header = binding.header;
+            if (header.window != 0) {
+                if (header.window != @intFromPtr(store) or header.frame == frame) {
+                    @panic("TextBuffer already has an active editor");
+                }
             }
-            const slot = self.slab.claim(id, type_id, lifetime, frame);
+            const type_id = handler_mod.typeId(E);
+            const lifetime = retained.Lifetime{ .scope = id };
+            const prior = self.slab.find(id, type_id);
+            const slot = prior orelse self.slab.claim(id, type_id, lifetime, frame);
             const engine: *E = @ptrCast(self.slab.slotBytes(slot).ptr);
+            if (prior != null) {
+                if (self.slab.meta[slot].touched_frame == frame) @panic("duplicate editor key");
+                self.slab.touch(slot, lifetime, frame);
+                if (engine.document()) |current| {
+                    if (current.header == header) {
+                        header.frame = frame;
+                        engine.sync(binding);
+                        return .{ .slot = slot, .generation = self.slab.generations[slot] };
+                    }
+                }
+                // Handlers in the displayed frame must not follow a key to a new draft.
+                engine.detach();
+                self.slab.generations[slot] += 1;
+                @memset(self.slab.slotBytes(slot), 0);
+            }
+            header.window = @intFromPtr(store);
+            header.frame = frame;
             const bytes_start = @as(usize, slot) * self.bytes_max;
             const edits_start = @as(usize, slot) * self.undo_depth_max;
-            engine.bytes = self.text_bytes[bytes_start..][0..self.bytes_max];
             const preedit_start = @as(usize, slot) * self.preedit_bytes_max;
             engine.preedit = self.preedit_bytes[preedit_start..][0..self.preedit_bytes_max];
             engine.history = History.init(
@@ -1661,8 +1719,30 @@ pub fn Pool(comptime kind: Kind) type {
                 self.history_bytes[bytes_start..][0..self.bytes_max],
             );
             engine.reset();
-            init(engine);
+            if (store.document_sequence == std.math.maxInt(u32)) {
+                @panic("window exhausted its text document sequence");
+            }
+            store.document_sequence += 1;
+            engine.revision = @as(u64, store.document_sequence) << 32;
+            engine.attach(&owner);
             return .{ .slot = slot, .generation = self.slab.generations[slot] };
+        }
+
+        // A different widget can render the same key. Only an actual mount renews a slot.
+        pub fn sweep(self: *Self, frame: u64) void {
+            var released = false;
+            for (self.slab.meta, 0..) |*meta, index| {
+                if (!meta.in_use) continue;
+                assert(meta.lifetime == .scope);
+                assert(meta.touched_frame <= frame);
+                if (meta.touched_frame == frame) continue;
+                const slot: u32 = @intCast(index);
+                const engine: *E = @ptrCast(self.slab.slotBytes(slot).ptr);
+                engine.detach();
+                self.slab.releaseSlot(slot);
+                released = true;
+            }
+            if (released) self.slab.rebuildIndex();
         }
 
         pub fn get(self: *Self, handle: retained.Handle(E)) *E {
@@ -1678,11 +1758,92 @@ pub const InputPool = Pool(.input);
 pub const AreaPool = Pool(.area);
 pub const EditorPool = Pool(.editor);
 
+// Shorten both the preedit and undo history before release to expose stale tails.
+test "every text pool wipes editing state on rebind and sweep without erasing drafts" {
+    const State = struct { first: TextBuffer(8) = .{}, second: TextBuffer(6) = .{} };
+    const id = ElementId.root.child(.{ .name = "field" });
+    const testing = std.testing;
+    inline for (std.enums.values(Kind)) |kind| {
+        var state: State = .{};
+        var store = handler_mod.Store.init(State, &state, &.{});
+
+        var pool: Pool(kind) = undefined;
+        try pool.initInPlace(testing.allocator, .{
+            .count = 1,
+            .bytes_max = 8,
+            .undo_depth_max = 2,
+            .preedit_bytes_max = 8,
+        });
+        defer pool.deinit(testing.allocator);
+
+        const first = pool.mount(&store, id, 1, state.first.binding());
+        const engine = pool.get(first);
+        engine.insert("alpha");
+        engine.insert("界");
+        engine.insert("!");
+        try testing.expectEqualStrings("alpha界", state.first.text());
+        try testing.expectEqual(2, engine.history.count);
+        engine.setPreedit("12345678");
+        engine.setPreedit("x");
+        state.first.set(state.first.text()[5..]);
+        _ = pool.mount(&store, id, 2, state.first.binding());
+        try testing.expectEqual(3, engine.cursor);
+        try testing.expectEqual(0, engine.preedit_len);
+        try testing.expect(!engine.history.canUndo());
+        const second = pool.mount(&store, id, 3, state.second.binding());
+        try testing.expect(first.generation != second.generation);
+        try testing.expectEqual(0, pool.get(second).cursor);
+        try testing.expect(std.mem.allEqual(u8, pool.history_bytes, 0));
+        try testing.expect(std.mem.allEqual(u8, pool.preedit_bytes, 0));
+        try testing.expect(std.mem.allEqual(u8, std.mem.sliceAsBytes(pool.edits), 0));
+        engine.insert("SECRET");
+        engine.setPreedit("secret");
+        pool.sweep(4);
+        try testing.expectEqual(0, pool.slab.liveCount());
+        try testing.expect(std.mem.allEqual(u8, pool.slab.bytes, 0));
+        try testing.expect(std.mem.allEqual(u8, pool.history_bytes, 0));
+        try testing.expect(std.mem.allEqual(u8, pool.preedit_bytes, 0));
+        try testing.expect(std.mem.allEqual(u8, std.mem.sliceAsBytes(pool.edits), 0));
+        try testing.expectEqualStrings("界", state.first.text());
+        try testing.expectEqualStrings("SECRET", state.second.text());
+    }
+}
+
+test "recycling a retained owner invalidates the checked borrow before the editor sweeps" {
+    const State = struct {
+        draft: TextBuffer(16),
+
+        fn init(self: *@This()) void {
+            self.draft = .{};
+        }
+    };
+    const id = ElementId.root.child(.{ .name = "draft" });
+    var root: u8 = 0;
+    var store = handler_mod.Store.init(u8, &root, &.{});
+
+    var owners: retained.Retained = undefined;
+    try owners.initInPlace(std.testing.allocator, &.{
+        .slot_counts = .{ 1, 1, 1, 1 },
+        .sweep_delay_frames = 1,
+    });
+    defer owners.deinit(std.testing.allocator);
+
+    store.retained = &owners;
+    const first = owners.retain(State, id, .owned, State.init, 1);
+    const borrow = owners.get(State, first).draft.binding().locate(&store);
+    borrow.resolve().?.set("first");
+    owners.release(State, first);
+    const next = owners.retain(State, id, .owned, State.init, 2);
+    try std.testing.expectEqual(first.slot, next.slot);
+    try std.testing.expect(borrow.resolve() == null);
+    try std.testing.expectEqualStrings("", owners.get(State, next).draft.text());
+}
+
 fn TestOf(comptime kind: Kind) type {
     const size = if (kind == .input) 16 else 32;
     return struct {
         engine: Engine(kind),
-        bytes: [size]u8,
+        draft: TextBuffer(size),
         edits: [4]history_mod.Edit,
         history_bytes: [size]u8,
         clipboard_bytes: [size]u8,
@@ -1690,10 +1851,10 @@ fn TestOf(comptime kind: Kind) type {
         preedit: [16]u8,
 
         fn init(self: *@This()) void {
-            self.engine.bytes = &self.bytes;
+            self.draft = .{};
             self.engine.preedit = &self.preedit;
             self.engine.history = History.init(&self.edits, &self.history_bytes);
-            self.engine.reset();
+            init_fixture(&self.engine, self.draft.binding());
             self.clipboard = Clipboard.init(&self.clipboard_bytes);
         }
 
@@ -1851,20 +2012,20 @@ test "a value the app binds keeps the caret's offset, as 0.3.1's did" {
     var t: TestOf(.area) = undefined;
     t.init();
     const engine = &t.engine;
-    var bound: []const u8 = "line one\nline two";
-    engine.syncBound(&bound);
+    t.draft.set("line one\nline two");
+    engine.sync(t.draft.binding());
     try std.testing.expectEqual(@as(u32, 0), engine.cursor);
     engine.cursor = 3;
     engine.anchor = 3;
-    bound = "ab\u{e9}cd\nefgh";
-    engine.syncBound(&bound);
+    t.draft.set("ab\u{e9}cd\nefgh");
+    engine.sync(t.draft.binding());
     try std.testing.expectEqualStrings("ab\u{e9}cd\nefgh", engine.text());
     try std.testing.expectEqual(@as(u32, 2), engine.cursor);
     try std.testing.expectEqual(@as(u32, 2), engine.anchor);
     engine.cursor = 9;
     engine.anchor = 1;
-    bound = "short";
-    engine.syncBound(&bound);
+    t.draft.set("short");
+    engine.sync(t.draft.binding());
     try std.testing.expectEqual(@as(u32, 5), engine.cursor);
     try std.testing.expectEqual(@as(u32, 1), engine.anchor);
 }
@@ -1938,16 +2099,16 @@ test "selection queries predict binding changes without applying them" {
     var t: TestEngine = undefined;
     t.init();
     const engine = &t.engine;
-    var binding: []const u8 = "ab";
-    engine.syncBound(&binding);
+    t.draft.set("ab");
+    engine.sync(t.draft.binding());
     engine.moveTo(0, false);
     engine.moveTo(1, true);
     try std.testing.expect(engine.selection_live());
-    binding = "é";
+    t.draft.set("é");
     try std.testing.expect(!engine.selection_live());
-    try std.testing.expectEqualStrings("ab", engine.text());
+    try std.testing.expectEqualStrings("é", engine.text());
     try std.testing.expectEqual(1, engine.cursor);
-    engine.syncBound(&binding);
+    engine.sync(t.draft.binding());
     try std.testing.expect(!engine.hasSelection());
 }
 
@@ -2309,15 +2470,14 @@ test "an input scales horizontal scroll and hits by its font scale" {
         }
     };
     const fake = Fake{};
-    var bytes: [64]u8 = undefined;
+    var draft: TextBuffer(64) = .{};
     var history_bytes: [64]u8 = undefined;
     var preedit: [16]u8 = undefined;
     var edits: [8]history_mod.Edit = undefined;
     var engine: InputEngine = undefined;
-    engine.bytes = &bytes;
     engine.preedit = &preedit;
     engine.history = History.init(&edits, &history_bytes);
-    engine.reset();
+    init_fixture(&engine, draft.binding());
     try std.testing.expectEqual(@as(f32, 1), engine.view.font_scale);
     engine.view.font_scale = 1.25;
 
@@ -2348,15 +2508,14 @@ test "an input scrolls for caret moves, Home/End, shrinking text, preedit, and s
     };
     const fake = Fake{};
     const view = HorizontalMetrics{ .viewport_width = 100, .margin_px = 14 };
-    var bytes: [64]u8 = undefined;
+    var draft: TextBuffer(64) = .{};
     var history_bytes: [64]u8 = undefined;
     var preedit: [16]u8 = undefined;
     var edits: [8]history_mod.Edit = undefined;
     var engine: InputEngine = undefined;
-    engine.bytes = &bytes;
     engine.preedit = &preedit;
     engine.history = History.init(&edits, &history_bytes);
-    engine.reset();
+    init_fixture(&engine, draft.binding());
 
     engine.insert("0123456789abcdefghij0123456789");
     engine.followHorizontalWith(fake, view);

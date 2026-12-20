@@ -17,10 +17,16 @@ app keeps between frames. Follow the links to the complete apps.
    the recorded reply streams, then return. The worker posts offsets into immutable data.
    `owner` keeps the one live reply with its sender even when `selected` changes.
 
-Fieldnotes saves the old draft **before** switching the input key. The app owns the slice
-field, but the mounted text engine can own the bytes. `Message.save` copies them into the
-room's fixed buffer. Keep the modal flag in state too. The keyed `Select` manages its own
-menu, and `Effects` requests focus or scrolling from a handler.
+## Bound text
+
+Replace `draft: []const u8 = ""` with `draft: gooey.TextBuffer(256) = .{}`. Choose the byte
+capacity to fit the matching `limits.text` budget. Pass `draft.binding()` instead of `&draft`
+to `TextInput`, `SearchInput`, `TextArea`, `CodeEditor` and `Combobox.query`. Read `draft.text()`
+and use `draft.set(value)` or `draft.clear()` instead of assigning a slice.
+
+Fieldnotes keeps one buffer per room. Switching rooms changes the input key and binding. The
+old draft survives without a snapshot. Keep the modal flag in state too. The keyed `Select`
+manages its own menu, and `Effects` requests focus or scrolling from a handler.
 
 ## Choice controls
 

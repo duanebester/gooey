@@ -332,15 +332,6 @@ pub const Cx = opaque {
     ) retained.Handle(T) {
         const window = windowOf(self);
         assert(window.phase == .build);
-        if (T == text_engine.InputEngine) {
-            return window.inputs.retain(target, lifetime, window.frame_number, init);
-        }
-        if (T == text_engine.AreaEngine) {
-            return window.areaPool().retain(target, lifetime, window.frame_number, init);
-        }
-        if (T == text_engine.EditorEngine) {
-            return window.editorPool().retain(target, lifetime, window.frame_number, init);
-        }
         if (window.store.findPool(handler_mod.typeId(T)) != null) std.debug.panic(
             "cx.retain: {s} is an entity type; create it with effects.create",
             .{@typeName(T)},

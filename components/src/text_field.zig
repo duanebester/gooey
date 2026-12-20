@@ -141,21 +141,21 @@ pub fn bound_actions(actions: []const ui.ActionBinding, disabled: bool) []const 
 // the flags the click would focus the input and both strings would gain "x".
 test "a disabled field ignores focus and input while a read-only field focuses but rejects edits" {
     const Fields = struct {
-        locked: []const u8 = "Locked",
-        notes: []const u8 = "Notes",
+        locked: gooey.TextBuffer(64) = .init("Locked"),
+        notes: gooey.TextBuffer(64) = .init("Notes"),
 
         fn render(cx: *Cx) void {
             const state = cx.state(@This());
             cx.render(ui.box(.{ .style = .{ .width = .fill, .height = .fill, .gap = 8 } }, .{
                 @import("text_input.zig").TextInput{
                     .key = "locked",
-                    .bind = &state.locked,
+                    .bind = state.locked.binding(),
                     .width = 200,
                     .disabled = true,
                 },
                 @import("multiline_text.zig").TextArea{
                     .key = "notes",
-                    .bind = &state.notes,
+                    .bind = state.notes.binding(),
                     .width = 200,
                     .rows = 2,
                     .read_only = true,

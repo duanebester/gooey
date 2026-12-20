@@ -62,22 +62,7 @@ comptime {
     assert(history_count + 2 * sends_max <= components.list_count_max);
 }
 
-const Message = struct {
-    bytes: [limits.text.input.bytes_max]u8 = @splat(0),
-    len: u32 = 0,
-
-    fn save(self: *Message, value: []const u8) void {
-        assert(value.len <= self.bytes.len);
-        assert(self.len <= self.bytes.len);
-        @memmove(self.bytes[0..value.len], value);
-        if (value.len < self.len) @memset(self.bytes[value.len..self.len], 0);
-        self.len = @intCast(value.len);
-    }
-
-    fn text(self: *const Message) []const u8 {
-        return self.bytes[0..self.len];
-    }
-};
+const Message = gooey.TextBuffer(limits.text.input.bytes_max);
 
 const Conversation = struct {
     draft: Message = .{},
@@ -88,7 +73,6 @@ const Conversation = struct {
 pub const State = struct {
     conversations: [rooms.len]Conversation = @splat(.{}),
     selected: u32 = 0,
-    draft: []const u8 = "",
     confirming: bool = false,
     busy: bool = false,
     owner: ?u32 = null,
@@ -97,12 +81,7 @@ pub const State = struct {
 
     pub fn select(self: *State, index: u32) void {
         assert(index < rooms.len);
-        if (index == self.selected) return;
-        // TextInput lends us its bytes only while mounted. Snapshot before changing keys.
-        self.conversations[self.selected].draft.save(self.draft);
         self.selected = index;
-        self.draft = self.conversations[index].draft.text();
-        assert(self.draft.len <= limits.text.input.bytes_max);
     }
 
     pub fn confirm(self: *State, dialog: gooey.ElementId, effects: *gooey.Effects) void {
@@ -119,14 +98,15 @@ pub const State = struct {
 
     pub fn discard(self: *State) void {
         assert(self.confirming);
-        self.draft = "";
+        self.conversations[self.selected].draft.clear();
         self.confirming = false;
     }
 
     fn can_send(self: *const State) bool {
         if (self.job != null) return false;
-        if (self.conversations[self.selected].count == sends_max) return false;
-        return std.mem.trim(u8, self.draft, " \t\r\n").len > 0;
+        const room = &self.conversations[self.selected];
+        if (room.count == sends_max) return false;
+        return std.mem.trim(u8, room.draft.text(), " \t\r\n").len > 0;
     }
 
     pub fn send(self: *State, list: gooey.ElementId, effects: *gooey.Effects) void {
@@ -143,9 +123,9 @@ pub const State = struct {
         self.busy = false;
         const room = &self.conversations[self.selected];
         assert(room.count < sends_max);
-        room.sent[room.count].save(self.draft);
+        room.sent[room.count].set(room.draft.text());
         room.count += 1;
-        self.draft = "";
+        room.draft.clear();
         self.owner = self.selected;
         self.reply.reset();
         effects.scrollTo(list, .end);
@@ -221,14 +201,14 @@ pub fn render(cx: *Cx) void {
         } }, .{
             components.TextInput{
                 .key = rooms[state.selected],
-                .bind = &state.draft,
+                .bind = room.draft.binding(),
                 .placeholder = "Ask about tonight's conditions...",
                 .width = null,
             },
             Button{
                 .label = "Clear",
                 .variant = .secondary,
-                .disabled = state.draft.len == 0,
+                .disabled = room.draft.text().len == 0,
                 .on_click = cx.on(State.confirm, .{ .arg = log.child(.{ .name = "clear" }) }),
             },
             Button{
@@ -328,7 +308,7 @@ const Row = struct {
     }
 };
 
-test "drafts survive editor storage reuse and dismissal; discard stays local" {
+test "drafts survive room switches and dismissal; discard stays local" {
     const testing = std.testing;
 
     const app = try testing.allocator.create(App);
@@ -340,27 +320,25 @@ test "drafts survive editor storage reuse and dismissal; discard stays local" {
     const state = &app.state;
     const dialog = gooey.ElementId.root.child(.{ .name = "clear" });
     var effects = gooey.Effects.init(null, dialog);
-    var editor: [256]u8 = @splat('a');
-    state.draft = &editor;
+    const expected: [limits.text.input.bytes_max]u8 = @splat('a');
+    state.conversations[state.selected].draft.set(&expected);
     state.confirm(dialog, &effects);
     state.dismiss();
     try testing.expect(!state.confirming);
     state.select(1);
-    @memset(&editor, 'b');
-    try testing.expectEqualStrings("", state.draft);
-    state.draft = editor[0..3];
+    try testing.expect(!state.can_send());
+    try testing.expectEqualStrings("", state.conversations[state.selected].draft.text());
+    state.conversations[state.selected].draft.set("bbb");
     state.select(0);
-    const expected: [256]u8 = @splat('a');
-    try testing.expectEqualStrings(&expected, state.draft);
+    try testing.expect(state.can_send());
+    try testing.expectEqualStrings(&expected, state.conversations[state.selected].draft.text());
     state.confirm(dialog, &effects);
     state.discard();
     try testing.expect(!state.can_send());
     state.select(1);
-    try testing.expectEqualStrings("bbb", state.draft);
+    try testing.expectEqualStrings("bbb", state.conversations[state.selected].draft.text());
     state.select(0);
-    try testing.expectEqualStrings("", state.draft);
-    const empty: [256]u8 = @splat(0);
-    try testing.expectEqualSlices(u8, &empty, &state.conversations[0].draft.bytes);
+    try testing.expectEqualStrings("", state.conversations[state.selected].draft.text());
 }
 
 test "replay parses at each chunk boundary and finishes without a limit" {

@@ -24,6 +24,8 @@ fn pinSurface() void {
         _ = gooey.SavePromptOptions;
         _ = gooey.Paths;
         _ = gooey.TitleBar;
+        _ = gooey.TextBuffer;
+        _ = gooey.TextBinding;
         _ = gooey.InputEngine;
         _ = gooey.AreaEngine;
         _ = gooey.EditorEngine;
@@ -300,17 +302,18 @@ fn pinCx() void {
 fn pinExact() void {
     comptime {
         expectDecls(gooey, "gooey", &.{
-            "App",         "Config",            "Init",              "Job",
-            "JobId",       "Cx",                "ui",                "Handler",
-            "Effects",     "Entity",            "ElementId",         "Key",
-            "Lifetime",    "Handle",            "Drag",              "Theme",
-            "Painter",     "PathPromptOptions", "SavePromptOptions", "Paths",
-            "InputEngine", "AreaEngine",        "EditorEngine",      "ResourceLimits",
-            "FontLimits",  "FontSource",        "Color",             "animation",
-            "input",       "text",              "accessibility",     "log",
-            "std_options", "testing",           "internals",         "TitleBar",
-            "actions",     "keymaps",           "Shader",            "shaders",
-            "MenuItem",    "TextureSlot",       "media",
+            "App",           "Config",            "Init",              "Job",
+            "JobId",         "Cx",                "ui",                "Handler",
+            "Effects",       "Entity",            "ElementId",         "Key",
+            "Lifetime",      "Handle",            "Drag",              "Theme",
+            "Painter",       "PathPromptOptions", "SavePromptOptions", "Paths",
+            "InputEngine",   "AreaEngine",        "EditorEngine",      "ResourceLimits",
+            "TextBuffer",    "TextBinding",       "FontLimits",        "FontSource",
+            "Color",         "animation",         "input",             "text",
+            "accessibility", "log",               "std_options",       "testing",
+            "internals",     "TitleBar",          "actions",           "keymaps",
+            "Shader",        "shaders",           "MenuItem",          "TextureSlot",
+            "media",
         });
         expectDecls(gooey.media, "gooey.media", &.{ "Video", "Event", "Status", "Seek" });
         expectDecls(gooey.shaders, "gooey.shaders", &.{

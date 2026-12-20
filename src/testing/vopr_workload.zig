@@ -21,4 +21,5 @@ pub const Workload = enum {
     scroll_axes,
     chat,
     components,
+    scoped_mounts,
 };

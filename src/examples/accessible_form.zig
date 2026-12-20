@@ -14,11 +14,13 @@ const Switch = components.Switch;
 const Slider = components.Slider;
 const Tooltip = components.Tooltip;
 const FormField = components.FormField;
+const limits = gooey.ResourceLimits.small;
+const Field = gooey.TextBuffer(limits.text.input.bytes_max);
 
 pub const State = struct {
-    name: []const u8 = "",
-    email: []const u8 = "",
-    phone: []const u8 = "",
+    name: Field = .{},
+    email: Field = .{},
+    phone: Field = .{},
 
     contact_method: ContactMethod = .email,
     newsletter: bool = true,
@@ -78,9 +80,10 @@ pub const State = struct {
     }
 
     pub fn validate(self: *State) bool {
+        const email = self.email.text();
         self.validation_errors = .{
-            .name = self.name.len == 0,
-            .email = self.email.len == 0 or std.mem.indexOf(u8, self.email, "@") == null,
+            .name = self.name.text().len == 0,
+            .email = std.mem.indexOf(u8, email, "@") == null,
             .terms = !self.terms_accepted,
         };
         const errors = self.validation_errors;
@@ -98,7 +101,19 @@ pub const State = struct {
     }
 
     pub fn reset(self: *State) void {
-        self.* = State{};
+        self.name.clear();
+        self.email.clear();
+        self.phone.clear();
+        self.contact_method = .email;
+        self.newsletter = true;
+        self.terms_accepted = false;
+        self.experience_level = null;
+        self.notifications = true;
+        self.sms_alerts = false;
+        self.emails_per_week = 3;
+        self.form_submitted = false;
+        self.validation_errors = .{};
+        self.show_success = false;
     }
 
     pub fn dismissSuccess(self: *State) void {
@@ -113,7 +128,7 @@ pub const App = gooey.App(State, render, .{
     .title = "Accessible Form Example",
     .width = 600,
     .height = 800,
-    .limits = .small,
+    .limits = limits,
     .keymap = gooey.keymaps.text_default,
 });
 
@@ -235,7 +250,7 @@ const PersonalInfoSection = struct {
                 .error_message = if (errors.name) "Name is required" else null,
                 .child = .{
                     .key = "name",
-                    .bind = &s.name,
+                    .bind = s.name.binding(),
                     .placeholder = "Enter your full name",
                     .accessible_name = "Full name, required field",
                     .accessible_description = if (errors.name) "Error: Name is required" else null,
@@ -248,7 +263,7 @@ const PersonalInfoSection = struct {
                 .error_message = if (errors.email) "Valid email is required" else null,
                 .child = .{
                     .key = "email",
-                    .bind = &s.email,
+                    .bind = s.email.binding(),
                     .placeholder = "name@example.com",
                     .accessible_name = "Email address, required field",
                     .accessible_description = if (errors.email)
@@ -263,7 +278,7 @@ const PersonalInfoSection = struct {
                 .label = "Phone Number",
                 .child = .{
                     .key = "phone",
-                    .bind = &s.phone,
+                    .bind = s.phone.binding(),
                     .placeholder = "(555) 123-4567",
                     .accessible_name = "Phone number, optional field",
                     .width = 300,
@@ -329,7 +344,7 @@ const ExperienceSection = struct {
 const NotificationsSection = struct {
     pub fn render(_: NotificationsSection, cx: *Cx) void {
         const s = cx.state(State);
-        const sms_available = s.phone.len > 0;
+        const sms_available = s.phone.text().len > 0;
         var count_buffer: [32]u8 = undefined;
         comptime assert(std.fmt.count("{d} per week", .{std.math.maxInt(u32)}) <= count_buffer.len);
         const count = std.fmt.bufPrint(&count_buffer, "{d} per week", .{
@@ -492,8 +507,8 @@ test "form validation" {
     try std.testing.expect(s.validation_errors.email);
     try std.testing.expect(s.validation_errors.terms);
 
-    s.name = "John Doe";
-    s.email = "john@example.com";
+    s.name.set("John Doe");
+    s.email.set("john@example.com");
     s.terms_accepted = true;
     try std.testing.expect(s.validate());
     try std.testing.expect(!s.validation_errors.name);
@@ -503,12 +518,16 @@ test "form validation" {
 
 test "form reset" {
     var s = State{};
-    s.name = "Test";
+    s.name.set("Test");
+    s.email.set("test@example.com");
+    s.phone.set("123");
     s.newsletter = false;
     s.terms_accepted = true;
     s.form_submitted = true;
     s.reset();
-    try std.testing.expectEqualStrings("", s.name);
+    try std.testing.expectEqualStrings("", s.name.text());
+    try std.testing.expectEqualStrings("", s.email.text());
+    try std.testing.expectEqualStrings("", s.phone.text());
     try std.testing.expect(s.newsletter);
     try std.testing.expect(!s.terms_accepted);
     try std.testing.expect(!s.form_submitted);

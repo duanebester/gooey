@@ -1200,17 +1200,17 @@ const KeyPath = struct {
 
 const KeyFixture = struct {
     engine: AreaEngine,
-    bytes: [key_bytes_max]u8,
+    draft: gooey.TextBuffer(key_bytes_max),
     preedit: [64]u8,
     edits: [64]gooey.internals.text_history.Edit,
     history_bytes: [key_bytes_max]u8,
     action_ids: [7]u64,
 
     fn init(self: *KeyFixture) void {
-        self.engine.bytes = &self.bytes;
+        self.draft = .{};
         self.engine.preedit = &self.preedit;
         self.engine.history = text_engine_mod.History.init(&self.edits, &self.history_bytes);
-        self.engine.reset();
+        text_engine_mod.init_fixture(&self.engine, self.draft.binding());
         self.engine.insert("the quick brown fox jumps over the lazy dog\nsecond line here");
         self.action_ids = .{
             actions_mod.text_command, actions_mod.undo,  actions_mod.redo,

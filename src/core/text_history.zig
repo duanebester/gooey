@@ -25,6 +25,8 @@ pub const History = struct {
     count: u32,
     applied: u32,
     open: bool,
+    bytes_peak: u32 = 0,
+    edits_peak: u32 = 0,
 
     pub fn init(edits: []Edit, bytes: []u8) History {
         assert(edits.len > 0);
@@ -37,6 +39,15 @@ pub const History = struct {
         self.count = 0;
         self.applied = 0;
         self.open = false;
+    }
+
+    /// Logical clears and undo may leave a longer discarded redo branch in storage.
+    pub fn wipe(self: *History) void {
+        assert(self.bytes_peak <= self.bytes.len);
+        assert(self.edits_peak <= self.edits.len);
+        @memset(self.bytes[0..self.bytes_peak], 0);
+        @memset(std.mem.sliceAsBytes(self.edits[0..self.edits_peak]), 0);
+        self.* = init(self.edits, self.bytes);
     }
 
     pub fn seal(self: *History) void {
@@ -68,6 +79,10 @@ pub const History = struct {
         assert(edit.deleted_len == deleted.len);
         assert(edit.inserted_len == inserted.len);
         assert(edit.size() > 0);
+        defer {
+            self.bytes_peak = @max(self.bytes_peak, self.bytesUsed());
+            self.edits_peak = @max(self.edits_peak, self.count);
+        }
         self.count = self.applied;
         if (self.open and self.count > 0) {
             if (self.coalesce(&edit, deleted, inserted)) return;

@@ -11,7 +11,8 @@ const InputEngine = gooey.InputEngine;
 
 pub const TextInput = struct {
     key: []const u8,
-    bind: *[]const u8,
+    /// Bind one app-owned TextBuffer per editor. Unmount drops editing state only.
+    bind: gooey.TextBinding,
     placeholder: []const u8 = "",
     size: gooey.Theme.ControlSize = .medium,
     width: ?f32 = 200,
@@ -31,9 +32,8 @@ pub const TextInput = struct {
         const theme = cx.theme();
         const key = Key{ .name = self.key };
         const id = cx.id(key);
-        const handle = cx.retain(InputEngine, id, .{ .scope = id }, initEngine);
+        const handle = InputEngine.mount(cx, id, self.bind);
         const engine = cx.get(InputEngine, handle);
-        engine.syncBound(self.bind);
         engine.setReadOnly(self.read_only or self.disabled);
         const focused = !self.disabled and cx.focused(id);
         const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
@@ -132,10 +132,6 @@ pub const TextInput = struct {
             .descender = font.descender * scale,
             .line_height = font.line_height * scale,
         };
-    }
-
-    fn initEngine(engine: *InputEngine) void {
-        assert(engine.len == 0);
     }
 
     fn viewportWidth(self: TextInput, cx: *Cx, id: gooey.ElementId, inset: f32) f32 {

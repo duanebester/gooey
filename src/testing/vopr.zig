@@ -23,6 +23,7 @@ const runtime_tree_model = @import("vopr_runtime_tree_model.zig");
 const scroll_axes = @import("vopr_scroll_axes_model.zig");
 const openui_stream_model = @import("vopr_openui_stream_model.zig");
 const counters_model = @import("vopr_dynamic_counters_model.zig");
+const scoped_mounts = @import("vopr_scoped_mounts_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
 pub const diagnostics = @import("vopr_failure.zig");
@@ -104,6 +105,7 @@ fn WorkloadApp(comptime workload: Workload) type {
         .scroll_axes => scroll_axes.App,
         .chat => @import("chat_example").App,
         .components => @import("vopr_components_model.zig").App,
+        .scoped_mounts => scoped_mounts.App,
     };
 }
 
@@ -128,6 +130,7 @@ fn WorkloadModel(comptime workload: Workload) type {
         .scroll_axes => scroll_axes.Model,
         .chat => @import("vopr_chat_model.zig").ChatModel,
         .components => @import("vopr_components_model.zig").ComponentsModel,
+        .scoped_mounts => scoped_mounts.Model,
     };
 }
 
@@ -136,7 +139,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
             "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation|" ++
-            "scroll_axes|chat|components] [seed] [--steps 0..12000] [--verbose] " ++
+            "scroll_axes|chat|components|scoped_mounts] [seed] [--steps 0..12000] [--verbose] " ++
             "[--require-coverage]\n" ++
             "       vopr --reduce [--app NAME] SEED [--steps 0..12000]\n", .{});
         return error.InvalidArguments;
@@ -2190,9 +2193,14 @@ test "fuzz: retained_counters vopr" {
     try fuzzCorpus(.retained_counters);
 }
 
+test "fuzz: scoped_mounts vopr" {
+    try fuzzCorpus(.scoped_mounts);
+}
+
 // Runs the counters model's own tests with the VOPR's.
 test {
     _ = counters_model;
+    _ = scoped_mounts;
     _ = @import("vopr_reduce.zig");
 }
 

@@ -1,12 +1,17 @@
 # Phase 5A: Fieldnotes chat baseline
 
 Run `zig build run-chat` from the repository root. `zig build chat` installs just this example.
-`zig build test-chat` checks draft storage reuse, dismissal, discard and two passes through the
+`zig build test-chat` checks room switches, dismissal, discard and two passes through the
 OpenUI recording. These are state and parser tests, not a simulation of pointer routing.
 
-Freeze [chat.zig](../src/examples/chat.zig) against the public packages at `3ef41444`.
-Keep the same fixture, limits, input order and focus checks for later API trials. No existing
-example, framework source or third-party package is part of the change.
+The measurements below describe the original baseline against the public packages at `3ef41444`.
+Keep the same fixture, limits, input order and focus checks for later API trials.
+
+In the current [chat.zig](../src/examples/chat.zig), each room owns a `gooey.TextBuffer(256)`
+draft and 16 equally sized prompt buffers. The three rooms reserve 13,056 text bytes plus
+metadata independently of mounted editors. The composer binds to the selected room's draft.
+Switching rooms changes only the index, with no snapshot or restore. Sending copies at most
+256 bytes into history and clears that draft. Discard clears it without changing history.
 
 ## The combined replay preserved drafts, history position and reply ownership
 
@@ -61,8 +66,8 @@ blank lines. Use `wc -l` for the whole file. Count call sites, not invocations p
 
 `Select` needs an options slice and a parallel handler array. One cast and the `@as` convert
 the loop index to a handler argument. The other casts size a message and a worker offset.
-`TextInput` writes a borrowed slice through a mutable pointer. Keeping that slice after the
-key changes risks reusing editor storage, so selection snapshots the bytes before switching.
+The baseline `TextInput` wrote a borrowed slice through a mutable pointer. To avoid reusing
+editor storage after a key change, the baseline copied the draft before switching rooms.
 Restoring focus requires reconstructing the input's keyed ancestry. The app also has to put
 the optional OpenUI budget in core limits and extract it again to specialize `Reply`.
 
@@ -71,9 +76,9 @@ the optional OpenUI budget in core limits and extract it again to specialize `Re
 - `ResourceLimits.standard`, `openui = .chat`, 256 input bytes. One window, at most 3840 × 2400
   pixels, three frames in flight. The profile allows 4,096 elements, 28,672 paint records,
   8,192 glyphs, 4,096 handlers and 2,048 accessibility nodes. No app images or custom meshes.
-- Three 4,424-byte conversations, each with one draft and 16 prompt slots. At 16 sends the
-  station reports full and disables Send. History uses eight static lines and arithmetic for
-  1,000 rows, at most 1,032 with sends. A 76-point pitch needs at most nine rows in the
+- The baseline had three 4,424-byte conversations, each with one draft and 16 prompt slots.
+  At 16 sends the station reports full and disables Send. History uses eight static lines and
+  arithmetic for 1,000 rows, up to 1,032 with sends. A 76-point pitch needs at most nine rows in the
   original viewport, including overscan. Each ordinary row formats a label in 32 stack bytes.
 - `@sizeOf(State)` was 1,805,408 bytes, including one 1,792,088-byte `Reply` (arm64). Only
   the latest report uses the evaluator. Older rows summarize the identical recording. A new

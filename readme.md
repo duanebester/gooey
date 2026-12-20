@@ -344,7 +344,7 @@ pub fn render(cx: *Cx) void {
             TextInput{
                 .key = "new-todo",
                 .placeholder = "What needs doing?",
-                .bind = &s.draft,
+                .bind = s.draft.binding(),
                 .width = null,
             },
             Button{ .label = "Add", .on_click = cx.on(State.addTodo, .{}) },
@@ -933,19 +933,27 @@ frames), `.{ .scope = id }` (alive while `id` renders), or `.owned` (freed only 
 The three text engines, `gooey.InputEngine`, `gooey.AreaEngine`, and `gooey.EditorEngine`,
 are retained values with their own pools, sized by `limits.text.input`, `.area`, and
 `.editor`. Every profile reserves inputs; `.nano` reserves no areas, and no profile reserves
-editors. Apps normally use them through `TextInput`, `TextArea`, and `CodeEditor`, which bind
-to a `[]const u8` field in state. They take their editing keys from the keymap (see
-[Keymaps and actions](#keymaps-and-actions)) and own copy, cut, and paste; the clipboard has
-no public API. This is how `TextInput` retains its engine:
+editors. `TextInput`, `TextArea`, and `CodeEditor` edit a `gooey.TextBuffer` in place.
+They take their editing keys from the [keymap](#keymaps-and-actions). The app owns the draft:
 
 ```zig
-        const handle = cx.retain(InputEngine, id, .{ .scope = id }, initEngine);
-        const engine = cx.get(InputEngine, handle);
-        engine.syncBound(self.bind);
-        const focused = cx.focused(id);
-        setView(&engine.view, theme, id, self.placeholder);
-        engine.blink(cx, focused);
+const State = struct {
+    name: gooey.TextBuffer(128) = .{},
+};
+
+fn render(cx: *gooey.Cx) void {
+    const state = cx.state(State);
+    cx.render(components.TextInput{ .key = "name", .bind = state.name.binding() });
+}
 ```
+
+Keep the buffer inline in root, entity or retained state. Bind it to one editor at a time.
+Its byte capacity must fit the engine's `bytes_max`. Read `name.text()` until the next edit.
+Use `name.set(utf8)` or `name.clear()` to replace the draft, even for a trim such as
+`name.set(name.text()[1..])` after an ASCII prefix. Edits keep whole UTF-8 characters that fit.
+Replacement clamps selection to character boundaries and cancels composition and undo history.
+Unmounting drops the editing state, including scroll and selection, and leaves the draft intact.
+See [text ownership and costs](docs/text-buffers.md) for the lifetime and memory bounds.
 
 ### Animation
 
@@ -1034,13 +1042,12 @@ import-ban` fails if `components/` or `charts/` reference `gooey.internals`. Imp
 | `ContextMenu(Child)` | Right-click and Shift+F10 menu of `MenuItem` rows over `child`         |
 | `Modal(Child)`  | Dialog over a backdrop on a modal layer                                     |
 | `List(Row)`     | Virtual list that builds only visible rows                                  |
-| `TextInput`     | Single-line input bound to a `[]const u8`                                   |
+| `TextInput`     | Single-line input bound to an app-owned `TextBuffer`                        |
 | `TextArea`      | Multi-line input; `width = null` fills the parent; needs `limits.text.area` |
 | `CodeEditor`    | Line numbers, status bar, Tab indent; needs `limits.text.editor`            |
 | `Lucide`        | SVG data for every Lucide icon, for `Painter.svg`                           |
 
-The app owns `selected`, `checked` and the bound text field. The field can borrow the
-editor's bytes, so copy text you need after unmounting. A component owns transient state,
+The app owns `selected`, `checked` and the bound text buffers. A component owns transient state,
 such as whether a `Select`'s menu or a `ContextMenu` is open and a
 `Tooltip`'s hover timing. Whether a `Modal` shows is the app's decision, so the app owns
 `open`.

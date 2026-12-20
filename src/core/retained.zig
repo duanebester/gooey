@@ -209,7 +209,7 @@ pub const Slab = struct {
         self.index[position] = slot + 1;
     }
 
-    fn rebuildIndex(self: *Slab) void {
+    pub fn rebuildIndex(self: *Slab) void {
         @memset(self.index, 0);
         for (self.meta, 0..) |*meta, slot| {
             if (meta.in_use) self.insertIndex(@intCast(slot));
@@ -290,6 +290,22 @@ pub const Retained = struct {
         const slot = slab.find(id, handler_mod.typeId(T)) orelse return null;
         assert(slab.meta[slot].in_use);
         return @ptrCast(slab.slotBytes(slot).ptr);
+    }
+
+    // Scope sweeps happen after the last claim in a build. The released slot therefore
+    // still identifies its last type until the displayed frame has been replaced.
+    pub fn was_swept(self: *const Retained, target: handler_mod.Target) bool {
+        assert(target.type_id != 0);
+        assert(!target.isRoot());
+        for (&self.slabs) |*slab| {
+            if (target.slot >= slab.slotCount()) continue;
+            const meta = &slab.meta[target.slot];
+            if (meta.in_use) continue;
+            const generation = slab.generations[target.slot];
+            if (generation == 0 or generation != target.generation +% 1) continue;
+            if (meta.type_id == target.type_id) return true;
+        }
+        return false;
     }
 
     pub fn get(self: *Retained, comptime T: type, handle: Handle(T)) *T {

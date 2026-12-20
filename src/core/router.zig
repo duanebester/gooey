@@ -70,9 +70,13 @@ pub const Query = struct {
         assert(owner.isKeyed());
         assert(index < frame.hit_count);
         const handler = frame.handlerAt(frame.hits[index].on_key) orelse return null;
+        if (self.window.store.target_stale(handler.target, self.window.awaiting_flip)) return null;
         inline for (text_engines) |Engine| {
             if (handler.target.type_id == handler_mod.typeId(Engine)) {
-                return self.window.store.resolve(Engine, handler.target).imeDocument(owner);
+                const engine = self.window.store.resolve(Engine, handler.target);
+                const binding = engine.document() orelse return null;
+                if (binding.header.revision != engine.observed_revision) return null;
+                return engine.imeDocument(owner);
             }
         }
         return null;
@@ -1482,9 +1486,7 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
     var path = FocusPath.init(window);
     while (path.next()) |record| {
         const handler = path.frame.actionHandler(record, action) orelse continue;
-        if (action == actions.copy or action == actions.cut) {
-            if (!clipboard_target_enabled(window, handler.target)) continue;
-        }
+        if (!action_target_enabled(window, handler.target, action)) continue;
         return .{ .id = record.id, .handler = handler, .action = action, .arg = arg };
     }
     return null;
@@ -1493,10 +1495,13 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
 const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_engine.EditorEngine };
 
 // Only built-in fields need a live selection. An ancestor may provide its own command.
-fn clipboard_target_enabled(window: *const Window, target: handler_mod.Target) bool {
+fn action_target_enabled(window: *const Window, target: handler_mod.Target, action: u64) bool {
+    if (window.store.target_stale(target, window.awaiting_flip)) return false;
     inline for (text_engines) |Engine| {
         if (target.type_id == handler_mod.typeId(Engine)) {
             const engine = window.store.resolve(Engine, target);
+            if (engine.document() == null) return false;
+            if (action != actions.copy and action != actions.cut) return true;
             return !engine.composingLive() and engine.selection_live();
         }
     }
@@ -1512,6 +1517,7 @@ fn focusComposing(window: *const Window) bool {
     const type_id = handler.target.type_id;
     inline for (text_engines) |E| {
         if (type_id == handler_mod.typeId(E)) {
+            if (window.store.target_stale(handler.target, window.awaiting_flip)) return false;
             return window.store.resolve(E, handler.target).composingLive();
         }
     }
@@ -1687,17 +1693,10 @@ fn clickRequested(window: *Window, id: ElementId, event: ?*const input.InputEven
 fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Effects) void {
     assert(effects.click_request == null);
     assert(!effects.propagation_stopped);
-    // The displayed frame can outlive an entity while the next frame is in flight.
-    // Skip only expired app targets. Same-drain removals still resolve, and malformed
-    // handles must reach the normal diagnostics. Root handlers need no pool lookup.
-    const target = handler.target;
-    if (!target.isRoot()) {
-        if (window.store.findPool(target.type_id)) |pool| {
-            if (pool.app_pool) |entities| {
-                if (entities.check(target.slot, target.generation) == .stale) return;
-            }
-        }
-    }
+    // The displayed frame can outlive an entity or a swept retained/text-input slot
+    // while the next frame is in flight. Skip expired targets; same-drain removals
+    // still resolve, and malformed handles when idle reach the normal diagnostics.
+    if (window.store.target_stale(handler.target, window.awaiting_flip)) return;
     effects.clipboard = &window.clipboard;
     effects.store = window.store;
     effects.jobs = &window.jobs;

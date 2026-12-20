@@ -17,7 +17,7 @@ const CloseWindow = struct {};
 
 pub const State = struct {
     message: []const u8 = "",
-    draft: []const u8 = "",
+    draft: gooey.TextBuffer(limits.text.input.bytes_max) = .{},
     loud: bool = false,
 
     pub fn toggleLoud(self: *State) void {
@@ -191,7 +191,7 @@ const EditorPanel = struct {
             TextInput{
                 .key = "editor",
                 .placeholder = self.placeholder,
-                .bind = &s.draft,
+                .bind = s.draft.binding(),
             },
         }));
     }

@@ -181,13 +181,15 @@ pub const TodoModel = struct {
             self.draft.anchor = self.draft.len;
             return;
         };
-        self.composing = engine.preedit_len > 0;
+        self.composing = engine.composingLive();
         assert(self.draft.known);
         if (self.composing and !self.inputFocused(window.rendered())) {
             self.forgetDraft();
             return;
         }
-        if (std.mem.eql(u8, engine.text(), self.draft.text())) {
+        // Add can clear the document while the previous frame still owns the caret.
+        if (engine.observed_revision == engine.document().?.header.revision) {
+            assert(std.mem.eql(u8, engine.text(), self.draft.text()));
             self.stale_engine_step = null;
             const text = engine.text();
             if (!isBoundary(text, engine.cursor) or !isBoundary(text, engine.anchor)) {
@@ -633,11 +635,12 @@ pub const TodoModel = struct {
 
     fn reconcile(self: *TodoModel, state: *const todo.State, step: u64) void {
         if (!self.draft.known) {
-            if (!validText(state.draft) or state.draft.len > draft_bytes_max) {
+            const actual = state.draft.text();
+            if (!validText(actual) or actual.len > draft_bytes_max) {
                 self.fail(state, step, "the draft is not text the generator typed");
             }
-            @memcpy(self.draft.bytes[0..state.draft.len], state.draft);
-            self.draft.len = @intCast(state.draft.len);
+            @memcpy(self.draft.bytes[0..actual.len], actual);
+            self.draft.len = @intCast(actual.len);
             self.draft.known = true;
         }
         var app_index: u32 = 0;
@@ -688,7 +691,7 @@ pub const TodoModel = struct {
             }
         }
         if (state.filter != self.filter) return "the filter differs";
-        if (!std.mem.eql(u8, state.draft, self.draft.text())) return "the draft differs";
+        if (!std.mem.eql(u8, state.draft.text(), self.draft.text())) return "the draft differs";
         return null;
     }
 
@@ -757,7 +760,7 @@ fn visibleUnder(filter: todo.Filter, done: bool) bool {
 }
 
 fn dumpState(state: *const todo.State) void {
-    std.debug.print("  filter {t}, draft \"{s}\"\n", .{ state.filter, state.draft });
+    std.debug.print("  filter {t}, draft \"{s}\"\n", .{ state.filter, state.draft.text() });
     for (state.todos[0..state.count], 0..) |*item, index| {
         std.debug.print("  {d}: [{s}] \"{s}\"\n", .{
             index,

@@ -60,16 +60,16 @@ comptime {
 }
 
 pub const State = struct {
-    notes: []const u8 = "",
+    notes: gooey.TextBuffer(notes_bytes_max) = .{},
 
     pub fn loadSample(self: *State) void {
-        self.notes = sample;
-        assert(self.notes.len == sample.len);
+        self.notes.set(sample);
+        assert(self.notes.text().len == sample.len);
     }
 
     pub fn clear(self: *State) void {
-        self.notes = "";
-        assert(self.notes.len == 0);
+        self.notes.clear();
+        assert(self.notes.text().len == 0);
     }
 };
 
@@ -94,7 +94,7 @@ pub fn render(cx: *Cx) void {
         ui.text("Notes", .{ .size = 18, .weight = .bold }),
         TextArea{
             .key = "notes",
-            .bind = &s.notes,
+            .bind = s.notes.binding(),
             .placeholder = "Write notes here",
             .width = null,
             .rows = rows,
@@ -115,7 +115,8 @@ const Preview = struct {
     pub fn render(_: Preview, cx: *Cx) void {
         const s = cx.state(State);
         const theme = cx.theme();
-        const content = if (s.notes.len == 0) preview_placeholder else s.notes;
+        const notes = s.notes.text();
+        const content = if (notes.len == 0) preview_placeholder else notes;
         cx.render(ui.box(.{ .key = .{ .name = "preview-scroll" }, .style = .{
             .width = .fill,
             .height = .fill,

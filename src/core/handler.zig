@@ -105,6 +105,8 @@ pub const entity_pool_count_max: u32 = 16;
 
 pub const Store = struct {
     root_state: *anyopaque,
+    root_size: usize,
+    document_sequence: u32 = 0,
     root_type_id: usize,
     pools: []EntityPool,
     pool_count: u32,
@@ -114,6 +116,7 @@ pub const Store = struct {
         assert(pools.len <= entity_pool_count_max);
         return .{
             .root_state = @ptrCast(state),
+            .root_size = @sizeOf(State),
             .root_type_id = typeId(State),
             .pools = pools,
             .pool_count = 0,
@@ -153,6 +156,23 @@ pub const Store = struct {
         for (self.pools[0..self.pool_count]) |*pool| {
             if (pool.app_pool) |app_pool| app_pool.freeRemoved();
         }
+    }
+
+    pub fn target_stale(self: *const Store, target: Target, awaiting_flip: bool) bool {
+        if (target.isRoot()) return false;
+        if (self.findPool(target.type_id)) |pool| {
+            if (pool.app_pool) |app_pool| {
+                return app_pool.check(target.slot, target.generation) == .stale;
+            }
+            if (target.slot >= pool.generations.len) @panic("invalid text engine slot");
+            const current = pool.generations[target.slot];
+            if (current == target.generation) return false;
+            if (awaiting_flip and current == target.generation +% 1) return true;
+            @panic("invalid text engine generation");
+        }
+        if (!awaiting_flip) return false;
+        const retained = self.retained orelse return false;
+        return retained.was_swept(target);
     }
 
     pub fn resolve(self: *const Store, comptime State: type, target: Target) *State {
