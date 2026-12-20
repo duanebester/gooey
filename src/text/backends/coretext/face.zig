@@ -5,11 +5,6 @@ const types = @import("../../types.zig");
 const font_face_mod = @import("../../font_face.zig");
 const font_match = @import("../../font_match.zig");
 
-/// macOS registers San Francisco under its family name. iOS does not: asking for "SF Pro"
-/// there falls back to Helvetica, which lacks the medium and semibold faces, so iOS takes
-/// the system font itself, the same San Francisco, and its weights come from its traits.
-const sans_serif_name = if (builtin.os.tag == .ios) ".AppleSystemUIFont" else "SF Pro";
-
 const Metrics = types.Metrics;
 const GlyphMetrics = types.GlyphMetrics;
 const RasterizedGlyph = types.RasterizedGlyph;
@@ -44,27 +39,22 @@ pub const CoreTextFace = struct {
         std.debug.assert(size > 0);
 
         const base = switch (style) {
-            .monospace => blk: {
-                const f = ct.CTFontCreateUIFontForLanguage(
-                    ct.kCTFontUIFontUserFixedPitch,
+            .monospace => ct.CTFontCreateUIFontForLanguage(
+                ct.kCTFontUIFontUserFixedPitch,
+                @floatCast(size),
+                null,
+            ),
+            .serif => return init("New York", size, variant),
+            .sans_serif, .system => blk: {
+                if (builtin.os.tag != .macos) return init(".AppleSystemUIFont", size, variant);
+                // A named SF Pro lookup can resolve to Helvetica on macOS.
+                break :blk ct.CTFontCreateUIFontForLanguage(
+                    ct.kCTFontUIFontSystem,
                     @floatCast(size),
                     null,
-                ) orelse return error.FontNotFound;
-                break :blk f;
+                );
             },
-            else => blk: {
-                const name = switch (style) {
-                    .monospace => unreachable,
-                    .sans_serif => sans_serif_name,
-                    .serif => "New York",
-                    .system => ".AppleSystemUIFont",
-                };
-                const cf_name = ct.createCFStringRuntime(name) orelse return error.InvalidFontName;
-                defer ct.release(cf_name);
-                break :blk ct.CTFontCreateWithName(cf_name, @floatCast(size), null) orelse
-                    return error.FontNotFound;
-            },
-        };
+        } orelse return error.FontNotFound;
         const font = selectVariant(base, size, variant);
 
         return Self{
@@ -570,4 +560,18 @@ test "load system font" {
 
     try std.testing.expect(face.metrics.ascender > 0);
     try std.testing.expect(face.metrics.line_height > 0);
+}
+
+test "macOS default sans serif is the system UI face" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const size = 16;
+
+    const system = ct.CTFontCreateUIFontForLanguage(ct.kCTFontUIFontSystem, size, null) orelse
+        return error.FontNotFound;
+    defer ct.release(system);
+
+    var face = try CoreTextFace.initSystem(.sans_serif, size, .regular);
+    defer face.deinit();
+
+    try std.testing.expect(ct.CFEqual(face.ct_font, system));
 }
