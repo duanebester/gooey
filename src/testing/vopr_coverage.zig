@@ -14,6 +14,19 @@ pub fn seed(workload: Workload) u64 {
     };
 }
 
+const scoped_mounts_minimum = .{
+    .remounts = 10,
+    .foreign_reuses = 10,
+    .swaps = 10,
+    .trims = 10,
+    .replacements = 10,
+    .edits_a = 10,
+    .edits_b = 10,
+    .fills = 10,
+    .full_refusals = 10,
+    .counter_resets = 10,
+};
+
 const nested_overlay_minimum = .{
     .menu_opens = 10,
     .dialog_opens = 1,
@@ -115,18 +128,7 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
             .deferred = 100,
         },
         .todo => .{ .toggles = 1, .deletes = 1 },
-        .scoped_mounts => .{
-            .remounts = 10,
-            .foreign_reuses = 10,
-            .swaps = 10,
-            .trims = 10,
-            .replacements = 10,
-            .edits_a = 10,
-            .edits_b = 10,
-            .fills = 10,
-            .full_refusals = 10,
-            .counter_resets = 10,
-        },
+        .scoped_mounts => scoped_mounts_minimum,
         .chat => chat_minimum,
         .components => components_minimum,
         .drag_drop => .{ .drags_completed = 10, .drags_cancelled = 10, .clicks = 10 },

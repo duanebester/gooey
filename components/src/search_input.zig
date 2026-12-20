@@ -38,6 +38,7 @@ pub const SearchInput = struct {
         state.root = id;
         if (state.bind) |previous| {
             if (previous.resolve() == null or previous.binding.header != self.bind.header) {
+                if (state.version == std.math.maxInt(u32)) @panic("search version exhausted");
                 state.version += 1;
             }
         }
@@ -59,7 +60,7 @@ pub const SearchInput = struct {
                 .size = self.size,
                 .width = self.width,
             }),
-            .on_key = if (editable) cx.on(SearchState.onKey, target) else null,
+            .on_key = if (editable) cx.on(SearchState.on_key, target) else null,
         }, .{
             // Shadcn pairs 16 px icons with 36 px rows; the glyph keeps that ratio.
             Icon{
@@ -106,7 +107,7 @@ const SearchState = struct {
     }
 
     /// Escape bubbles up from the input, whose keymap leaves it unbound.
-    fn onKey(self: *SearchState, version: u32, effects: *Effects) void {
+    fn on_key(self: *SearchState, version: u32, effects: *Effects) void {
         assert(self.root.isKeyed());
         if (version != self.version) return;
         const bind = self.bind.?.resolve() orelse return;

@@ -1635,15 +1635,22 @@ pub fn Pool(comptime kind: Kind) type {
             assert(capacity.preedit_bytes_max > 0);
             const bytes_total = @as(usize, capacity.count) * capacity.bytes_max;
             const name = "text pool '" ++ @tagName(kind) ++ "'";
+
             try self.slab.initInPlace(gpa, name, stride, capacity.count);
             errdefer self.slab.deinit(gpa);
+
             self.history_bytes = try gpa.alloc(u8, bytes_total);
             errdefer gpa.free(self.history_bytes);
+
             const preedit_total = @as(usize, capacity.count) * capacity.preedit_bytes_max;
+
             self.preedit_bytes = try gpa.alloc(u8, preedit_total);
             errdefer gpa.free(self.preedit_bytes);
+
             const edit_count = @as(usize, capacity.count) * capacity.undo_depth_max;
+
             self.edits = try gpa.alloc(history_mod.Edit, edit_count);
+
             self.bytes_max = capacity.bytes_max;
             self.undo_depth_max = capacity.undo_depth_max;
             self.preedit_bytes_max = capacity.preedit_bytes_max;
@@ -1705,7 +1712,7 @@ pub fn Pool(comptime kind: Kind) type {
                 }
                 // Handlers in the displayed frame must not follow a key to a new draft.
                 engine.detach();
-                self.slab.generations[slot] += 1;
+                self.slab.advance_generation(slot);
                 @memset(self.slab.slotBytes(slot), 0);
             }
             header.window = @intFromPtr(store);
@@ -1742,7 +1749,7 @@ pub fn Pool(comptime kind: Kind) type {
                 self.slab.releaseSlot(slot);
                 released = true;
             }
-            if (released) self.slab.rebuildIndex();
+            if (released) self.slab.rebuild_index();
         }
 
         pub fn get(self: *Self, handle: retained.Handle(E)) *E {
@@ -1757,6 +1764,27 @@ pub fn Pool(comptime kind: Kind) type {
 pub const InputPool = Pool(.input);
 pub const AreaPool = Pool(.area);
 pub const EditorPool = Pool(.editor);
+
+// Fail each startup allocation in turn, including the slabs allocated before the history.
+test "text pool unwinds partial initialization" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, init_test_pool, .{});
+}
+
+fn init_test_pool(gpa: std.mem.Allocator) !void {
+    var pool: InputPool = undefined;
+
+    try pool.initInPlace(gpa, .{
+        .count = 2,
+        .bytes_max = 7,
+        .undo_depth_max = 3,
+        .preedit_bytes_max = 5,
+    });
+    defer pool.deinit(gpa);
+
+    try std.testing.expectEqual(14, pool.history_bytes.len);
+    try std.testing.expectEqual(10, pool.preedit_bytes.len);
+    try std.testing.expectEqual(6, pool.edits.len);
+}
 
 // Shorten both the preedit and undo history before release to expose stale tails.
 test "every text pool wipes editing state on rebind and sweep without erasing drafts" {

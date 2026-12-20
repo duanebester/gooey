@@ -167,7 +167,9 @@ pub const Store = struct {
             if (target.slot >= pool.generations.len) @panic("invalid text engine slot");
             const current = pool.generations[target.slot];
             if (current == target.generation) return false;
-            if (awaiting_flip and current == target.generation +% 1) return true;
+            if (awaiting_flip and current > 0) {
+                if (current - 1 == target.generation) return true;
+            }
             @panic("invalid text engine generation");
         }
         if (!awaiting_flip) return false;

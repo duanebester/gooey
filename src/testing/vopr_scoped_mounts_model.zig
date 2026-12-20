@@ -177,7 +177,10 @@ pub const Model = struct {
 
     pub fn queue(self: *Model, action: Action) void {
         assert(self.pending == null);
-        assert(action == .pointer or action == .text);
+        switch (self.intent) {
+            .insert => assert(action == .text),
+            .focus, .tap, .command => assert(action == .pointer),
+        }
         self.pending = action;
     }
 

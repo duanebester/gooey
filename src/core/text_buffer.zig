@@ -1,3 +1,4 @@
+//! Storage, per-edit work and per-frame sweep bounds are in docs/text-buffers.md.
 const std = @import("std");
 const assert = std.debug.assert;
 const clipboard = @import("clipboard.zig");
@@ -21,6 +22,8 @@ pub fn TextBuffer(comptime capacity: u32) type {
         pub fn init(comptime value: []const u8) Self {
             comptime assert(value.len <= capacity);
             comptime assert(std.unicode.utf8ValidateSlice(value));
+            // Large drafts must be initialized in place with set during on_init.
+            comptime assert(@sizeOf(Self) <= 50 * 1024);
             var result: Self = .{};
             @memcpy(result.bytes[0..value.len], value);
             result.header.len = value.len;
@@ -28,6 +31,8 @@ pub fn TextBuffer(comptime capacity: u32) type {
         }
 
         pub fn binding(self: *Self) TextBinding {
+            assert(self.header.len <= capacity);
+            assert(@intFromPtr(&self.bytes) == @intFromPtr(&self.header) + @sizeOf(Header));
             return .{ .header = &self.header, .capacity = capacity };
         }
 
@@ -43,6 +48,7 @@ pub fn TextBuffer(comptime capacity: u32) type {
 
         pub fn clear(self: *Self) void {
             self.set("");
+            assert(self.header.len == 0);
         }
     };
 }
@@ -63,6 +69,8 @@ pub const TextBinding = struct {
     pub const Checked = Owner;
 
     pub fn storage(self: TextBinding) []u8 {
+        assert(self.capacity > 0);
+        assert(self.header.len <= self.capacity);
         const base: [*]u8 = @ptrCast(self.header);
         return base[@sizeOf(Header)..][0..self.capacity];
     }
@@ -78,11 +86,13 @@ pub const TextBinding = struct {
         assert(std.unicode.utf8ValidateSlice(value[0..kept]));
         @memmove(self.storage()[0..kept], value[0..kept]);
         self.commit(@intCast(kept));
+        assert(self.header.len == kept);
     }
 
     pub fn commit(self: TextBinding, len: u32) void {
         assert(len <= self.capacity);
         assert(self.header.len <= self.capacity);
+        if (self.header.revision == std.math.maxInt(u64)) @panic("TextBuffer revision exhausted");
         if (len < self.header.len) @memset(self.storage()[len..self.header.len], 0);
         self.header.len = len;
         self.header.revision += 1;
@@ -94,6 +104,8 @@ pub const TextBinding = struct {
 
     // One range check per registered entity pool and retained size class, never per slot.
     pub fn locate(self: TextBinding, store: *const handler.Store) Owner {
+        assert(self.capacity > 0);
+        assert(store.pool_count <= store.pools.len);
         if (self.slot_in(.{
             .base = @intFromPtr(store.root_state),
             .stride = store.root_size,
@@ -140,14 +152,18 @@ pub const TextBinding = struct {
         count: u32,
     }) ?u32 {
         const address = @intFromPtr(self.header);
-        if (address < region.base or region.stride == 0) return null;
+        if (address < region.base) return null;
+        if (region.stride == 0) return null;
         const offset = address - region.base;
         const slot = @divFloor(offset, region.stride);
         if (slot >= region.count) return null;
         const room = region.stride - offset % region.stride;
-        if (room < @sizeOf(Header) or self.capacity > room - @sizeOf(Header)) {
+        if (room < @sizeOf(Header)) @panic("TextBuffer header crosses its owner's boundary");
+        if (self.capacity > room - @sizeOf(Header)) {
             @panic("TextBuffer crosses its owner's boundary");
         }
+        assert(slot < region.count);
+        assert(self.capacity <= room - @sizeOf(Header));
         return @intCast(slot);
     }
 };
@@ -160,8 +176,10 @@ pub const Owner = struct {
     expected: u32 = 0,
 
     pub fn resolve(self: *const Owner) ?TextBinding {
+        if (self.state != null) assert(self.generation != null);
         if (self.generation) |current| if (current.* != self.expected) return null;
         if (self.state) |state| if (state.* != .live) return null;
+        assert(self.binding.header.len <= self.binding.capacity);
         return self.binding;
     }
 };
@@ -172,9 +190,11 @@ test "a draft accepts exact capacity, trims in place and never splits a scalar" 
     try std.testing.expectEqualStrings("ab界", draft.text());
     draft.set(draft.text()[2..]);
     try std.testing.expectEqualStrings("界", draft.text());
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0 }, draft.bytes[3..]);
     draft.set("abc界");
     try std.testing.expectEqualStrings("abc", draft.text());
     draft.clear();
+    try std.testing.expect(std.mem.allEqual(u8, &draft.bytes, 0));
     try std.testing.expectEqualStrings("", draft.text());
     try std.testing.expectEqual(4, draft.header.revision);
 }

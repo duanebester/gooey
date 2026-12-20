@@ -4,6 +4,11 @@
 form, one buffer per room for chat, or an entity for a removable document. Retained state
 works too, but releasing that state releases the draft. Do not move a mounted buffer or
 replace its enclosing state by assignment. Use `set` and `clear`, which advance its revision.
+For buffers larger than 50 KiB including the header, use `.{}` and `set` during `on_init`
+instead of returning the buffer by value from `init`. Supply valid UTF-8. `set` keeps the
+longest whole-scalar prefix that fits. A full field refuses further insertions without
+evicting text. An app replacement clamps selection to scalar boundaries and drops undo and
+composition on synchronization.
 
 ## Only a live owner can receive edits
 
@@ -31,7 +36,9 @@ savings depend on pages touched: a full 128 KiB mirror touches 128 KiB of payloa
 reservation need not be resident. The application budgets its persistent buffers separately.
 
 The edit path allocates nothing. A mount checks at most 16 pools and four retained size classes.
-A frame sweeps each configured slot once. Each queued edit can move up to N document bytes,
+Budget `count_max` for the union of keys in consecutive builds. A frame sweeps each slot once
+and rebuilds the index once if it releases any slots. In the worst case each surviving key
+probes the entire index. Each queued edit can move up to N contiguous document bytes,
 plus history maintenance and clearing a shortened tail. History may compact once per evicted
 edit, bounded by `undo_depth_max`. The event queue bounds edits per drain. No document-sized
 stack temporary is needed for editing or remounting, including on the 1 MiB WASM stack.
