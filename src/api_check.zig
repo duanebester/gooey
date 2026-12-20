@@ -40,6 +40,7 @@ fn pinUi() void {
     comptime {
         _ = @TypeOf(gooey.ui.box);
         _ = @TypeOf(gooey.ui.row);
+        _ = @TypeOf(gooey.ui.column);
         _ = gooey.ui.Sizing.fill;
         _ = @TypeOf(gooey.Cx.fmt);
         _ = @TypeOf(gooey.Entity(struct {}).key);
@@ -329,7 +330,7 @@ fn pinExact() void {
             "PaintImage",   "PaintTexture",  "ObjectFit",   "Rect",            "ScrollAnchor",
             "ScrollTarget", "ScrollOffset",  "ScrollChild", "ScrollAlignment", "Grid",
             "Track",        "Cell",          "Fill",        "rich",            "Span",
-            "richLabel",    "Link",          "row",
+            "richLabel",    "Link",          "row",         "column",
         });
         expectDecls(gooey.Cx, "gooey.Cx", &.{
             "ScrollPosition", "state",        "titleBarInset",   "fontMetrics",
@@ -412,4 +413,17 @@ test "public API surface compiles" {
         pinExact();
         pinExactLeaves();
     }
+}
+
+test "ui.column only overrides direction in a shared row style" {
+    const ui = gooey.ui;
+    const style: ui.Style = .{ .direction = .row, .gap = 7, .width = .fill };
+    const children = .{ ui.text("first", .{}), ui.box(.{}, .{}) };
+    const column: ui.Box.Element(@TypeOf(children)) = ui.column(style, children);
+    const expected: ui.Box = .{ .style = .{ .direction = .column, .gap = 7, .width = .fill } };
+
+    try std.testing.expectEqualDeep(expected, column.box);
+    try std.testing.expectEqualDeep(children, column.children);
+    try std.testing.expectEqual(ui.Direction.row, style.direction);
+    try std.testing.expectEqual(ui.Direction.column, ui.column(.{}, .{}).box.style.direction);
 }

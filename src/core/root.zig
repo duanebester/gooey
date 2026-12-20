@@ -64,6 +64,7 @@ pub const FontSource = app.FontSource;
 
 pub const ui = struct {
     pub const box = element.box;
+    pub const column = element.column;
     pub const row = element.row;
     pub const text = element.text;
     pub const rich = element.rich;
