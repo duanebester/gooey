@@ -278,7 +278,8 @@ pub fn Engine(comptime kind: Kind) type {
         pub fn setText(self: *Self, value: []const u8) void {
             assert(value.len == 0 or @intFromPtr(value.ptr) != @intFromPtr(self.bytes.ptr));
             const kept = clipboard_mod.prefixFitting(value, self.bytes.len);
-            @memcpy(self.bytes[0..kept], value[0..kept]);
+            // Trimming a live binding can move a suffix over its own prefix.
+            @memmove(self.bytes[0..kept], value[0..kept]);
             self.len = @intCast(kept);
             self.revision +%= 1;
             self.cursor = self.len;
@@ -1665,6 +1666,29 @@ pub fn Pool(comptime kind: Kind) type {
             return .{ .slot = slot, .generation = self.slab.generations[slot] };
         }
 
+        /// The slot whose text range holds `bytes`, or null when `bytes` lies outside the
+        /// pool's text storage. A slice that straddles two slots or leaves the storage
+        /// partway is corrupt, not a binding, and panics.
+        pub fn textSlotOf(self: *const Self, bytes: []const u8) ?u32 {
+            const storage_start = @intFromPtr(self.text_bytes.ptr);
+            const storage_end = storage_start + self.text_bytes.len;
+            const start = @intFromPtr(bytes.ptr);
+            if (bytes.len == 0) {
+                if (start < storage_start) return null;
+                if (start >= storage_end) return null;
+            } else {
+                const end = start + bytes.len;
+                if (end <= storage_start) return null;
+                if (start >= storage_end) return null;
+                assert(start >= storage_start);
+                assert(end <= storage_end);
+            }
+            const slot: u32 = @intCast(@divFloor(start - storage_start, self.bytes_max));
+            const slot_end = storage_start + (@as(usize, slot) + 1) * self.bytes_max;
+            assert(start + bytes.len <= slot_end);
+            return slot;
+        }
+
         pub fn get(self: *Self, handle: retained.Handle(E)) *E {
             assert(handle.slot < self.slab.slotCount());
             assert(self.slab.meta[handle.slot].in_use);
@@ -1867,6 +1891,10 @@ test "a value the app binds keeps the caret's offset, as 0.3.1's did" {
     engine.syncBound(&bound);
     try std.testing.expectEqual(@as(u32, 5), engine.cursor);
     try std.testing.expectEqual(@as(u32, 1), engine.anchor);
+    bound = bound[1..];
+    engine.syncBound(&bound);
+    try std.testing.expectEqualStrings("hort", bound);
+    try std.testing.expectEqualStrings("hort", engine.text());
 }
 
 test "shift moves select, typing replaces the selection, and words and lines move" {

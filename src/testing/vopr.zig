@@ -23,6 +23,8 @@ const runtime_tree_model = @import("vopr_runtime_tree_model.zig");
 const scroll_axes = @import("vopr_scroll_axes_model.zig");
 const openui_stream_model = @import("vopr_openui_stream_model.zig");
 const counters_model = @import("vopr_dynamic_counters_model.zig");
+const scoped_mounts = @import("vopr_scoped_mounts_model.zig");
+const edit_races = @import("vopr_text_edit_races_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
 pub const diagnostics = @import("vopr_failure.zig");
@@ -50,7 +52,7 @@ const quiescence_round_max = gooey.internals.tick.quiescence_round_max;
 const busyReason = gooey.internals.tick.busyReason;
 const ringPending = gooey.internals.tick.ringPending;
 const text_unit_count_max: u32 = 8;
-const text_bytes_action_max: u32 = text_unit_count_max * 2;
+pub const text_bytes_action_max: u32 = text_unit_count_max * 2;
 const pointer_event_count_max: u32 = 3;
 const release_event_count: u32 = 2;
 const button_count = std.enums.values(input.MouseButton).len;
@@ -91,8 +93,8 @@ fn WorkloadApp(comptime workload: Workload) type {
         .virtual_list => virtual_list.App,
         .splitter => splitter.App,
         .actions => actions_model.App,
-        .nested_overlay => nested_overlay.App,
-        .text_area => text_area.App,
+        .nested_overlay, .nested_overlay_a11y => nested_overlay.App,
+        .text_area, .text_area_native => text_area.App,
         .images => images_model.App,
         .file_dialog => file_dialog_model.App,
         .jobs, .jobs_main_thread => jobs_model.App,
@@ -101,9 +103,10 @@ fn WorkloadApp(comptime workload: Workload) type {
         .dynamic_counters => counters_model.App,
         .retained_counters => counters_model.RetainedApp,
         .animation => animation_model.App,
-        .scroll_axes => scroll_axes.App,
+        .scroll_axes, .mixed_pointer => scroll_axes.App,
         .chat => @import("chat_example").App,
         .components => @import("vopr_components_model.zig").App,
+        .text_edit_races => edit_races.App,
     };
 }
 
@@ -114,8 +117,8 @@ fn WorkloadModel(comptime workload: Workload) type {
         .virtual_list => VirtualListModel,
         .splitter => SplitterModel,
         .actions => ActionsModel,
-        .nested_overlay => NestedOverlayModel,
-        .text_area => TextAreaModel,
+        .nested_overlay, .nested_overlay_a11y => NestedOverlayModel,
+        .text_area, .text_area_native => TextAreaModel,
         .images => images_model.ImagesModel,
         .file_dialog => file_dialog_model.FileDialogModel,
         .jobs => jobs_model.JobsModel(.stepped),
@@ -125,9 +128,10 @@ fn WorkloadModel(comptime workload: Workload) type {
         .dynamic_counters => counters_model.DynamicCountersModel,
         .retained_counters => counters_model.RetainedCountersModel,
         .animation => animation_model.AnimationModel,
-        .scroll_axes => scroll_axes.Model,
+        .scroll_axes, .mixed_pointer => scroll_axes.Model,
         .chat => @import("vopr_chat_model.zig").ChatModel,
         .components => @import("vopr_components_model.zig").ComponentsModel,
+        .text_edit_races => edit_races.Model,
     };
 }
 
@@ -136,7 +140,9 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
             "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation|" ++
-            "scroll_axes|chat|components] [seed] [--steps 0..12000] [--verbose] " ++
+            "scroll_axes|chat|components|nested_overlay_a11y|text_area_native|" ++
+            "mixed_pointer|text_edit_races] " ++
+            "[seed] [--steps 0..12000] [--verbose] " ++
             "[--require-coverage]\n" ++
             "       vopr --reduce [--app NAME] SEED [--steps 0..12000]\n", .{});
         return error.InvalidArguments;
@@ -322,7 +328,7 @@ pub fn runPaired(
 ) !Result(WorkloadModel(workload)) {
     // An empty prefix still checks initialization and final quiescence.
     assert(options.step_count <= step_count_cli);
-    const V = Vopr(WorkloadApp(workload), WorkloadModel(workload));
+    const V = Simulation(workload);
     var context: diagnostics.Context = .{ .workload = workload, .seed = options.seed };
     var smith_first: Smith = .{ .in = bytes };
     var smith_second: Smith = .{ .in = bytes };
@@ -491,6 +497,10 @@ pub const Action = union(enum) {
     image: ImageDecode,
     dialog: vopr_dialogs.Answer,
     job: JobStep,
+    command: internals.events.ActionCommand,
+    text_edit: input.events.TextEditEvent,
+    a11y: internals.accessibility.types.ActionRequest,
+    query,
 
     pub const JobStep = struct {
         slot: u32,
@@ -576,6 +586,18 @@ pub const Action = union(enum) {
             }),
             .text => |text| try writer.print("text \"{s}\"", .{text}),
             .compose => |text| try writer.print("compose \"{s}\"", .{text}),
+            .command => |command| try writer.print("command {x}:{d}", .{
+                command.action, command.arg,
+            }),
+            .text_edit => |edit| try writer.print("edit {x}@{d} [{d},{d}) {s}", .{
+                @backingInt(edit.owner),
+                edit.revision,
+                edit.range.start,
+                edit.range.end,
+                edit.replacement orelse "<selection>",
+            }),
+            .a11y => |request| try writer.print("a11y {t} {x}", .{ request.action, request.id }),
+            .query => try writer.writeAll("query IME and menu"),
             .scroll => |scroll| try writer.print("scroll ({d:.2}, {d:.2}) by ({d}, {d})", .{
                 scroll.x,
                 scroll.y,
@@ -742,7 +764,28 @@ pub const Swarm = struct {
     }
 };
 
+// Swarm weights consume random choices per kind. Keep the original kinds for the
+// recorded regression seeds, and run the same models with additional native routes.
+fn Simulation(comptime workload: Workload) type {
+    const Model = WorkloadModel(workload);
+    const kinds = switch (workload) {
+        .nested_overlay_a11y => Model.action_kinds ++ .{.a11y},
+        .mixed_pointer => Model.action_kinds ++ .{.drag},
+        .text_area_native => Model.action_kinds ++ .{ .command, .text_edit, .query },
+        else => Model.action_kinds,
+    };
+    return SimulationWithKinds(WorkloadApp(workload), Model, kinds);
+}
+
 pub fn Vopr(comptime App: type, comptime Model: type) type {
+    return SimulationWithKinds(App, Model, Model.action_kinds);
+}
+
+fn SimulationWithKinds(
+    comptime App: type,
+    comptime Model: type,
+    comptime action_kinds: []const ActionKind,
+) type {
     return struct {
         driver: Driver,
         model: Model,
@@ -780,9 +823,9 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         const holds_keys = Model == TextAreaModel or Model == NestedOverlayModel;
         const touch_as_pointer = @hasDecl(Model, "touch_as_pointer") and Model.touch_as_pointer;
         const Dialogs = vopr_dialogs.Dialogs(App.limits.events);
-        const lists_dialog = std.mem.indexOfScalar(ActionKind, Model.action_kinds, .dialog) != null;
-        const lists_image = std.mem.indexOfScalar(ActionKind, Model.action_kinds, .image) != null;
-        const lists_job = std.mem.indexOfScalar(ActionKind, Model.action_kinds, .job) != null;
+        const lists_dialog = std.mem.indexOfScalar(ActionKind, action_kinds, .dialog) != null;
+        const lists_image = std.mem.indexOfScalar(ActionKind, action_kinds, .image) != null;
+        const lists_job = std.mem.indexOfScalar(ActionKind, action_kinds, .job) != null;
         const job_runs: internals.jobs.Mode = if (@hasDecl(Model, "job_runs"))
             Model.job_runs
         else
@@ -908,11 +951,12 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 .job_runs = job_runs,
             });
             internals.window.useKeymapConvention(&self.driver.app.window, .pc);
+            self.driver.app.window.check_modal_delivery = invariants.check_modal_delivery;
             self.frame_number_rendered = 0;
             self.quiescence_round_count = 0;
             self.dump_hasher = .init(0);
             self.text_bytes = @splat(0);
-            self.swarm = .generate(smith, Model.action_kinds);
+            self.swarm = .generate(smith, action_kinds);
             self.left_touch = chooseLeftTouch(smith);
             self.finger = null;
             self.finger_count = 0;
@@ -987,12 +1031,11 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
         }
 
         pub fn perform(self: *Self, action: Action) void {
+            // The stationary fixture replays pointer as a finger and drag as a mouse.
+            if (Model == scroll_axes.Model) self.left_touch = action == .pointer;
             switch (action) {
-                .pointer, .key, .text, .compose, .scroll, .drag, .resize, .cancel => {
-                    self.model.queue(action);
-                },
-                .image, .dialog, .job => self.model.queue(action),
-                .wait_ns, .tick_main, .present => {},
+                .wait_ns, .tick_main, .present, .query => {},
+                else => self.model.queue(action),
             }
             switch (action) {
                 .pointer => |pointer| self.deliverPointer(pointer),
@@ -1003,6 +1046,17 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                     self.deliver(.{ .text_input = .{ .text = text } });
                 },
                 .compose => |text| self.deliver(.{ .composition = .{ .text = text } }),
+                .text_edit => |edit| self.deliver(.{ .text_edit = edit }),
+                .command => |command| self.window().queue.push(.{ .action = command }),
+                .a11y => |request| {
+                    if (!self.window().completions.pushA11yAction(request)) {
+                        @panic("vopr: accessibility action exceeded reserved queue capacity");
+                    }
+                },
+                .query => if (@hasDecl(Model, "checkQuery")) {
+                    const query: internals.router.Query = .{ .window = self.window() };
+                    self.model.checkQuery(&query);
+                } else unreachable,
                 .scroll => |scroll| self.deliver(.{ .scroll = .{
                     .position = .{ .x = scroll.x, .y = scroll.y },
                     .delta = .{ .x = scroll.delta_x, .y = scroll.delta_y },
@@ -1046,18 +1100,31 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
 
         pub fn generate(self: *Self, smith: *Smith) Action {
             if (self.action_count > 0 and self.action_count % swarm_epoch_step_count == 0) {
-                self.swarm = .generate(smith, Model.action_kinds);
+                self.swarm = .generate(smith, action_kinds);
                 self.left_touch = chooseLeftTouch(smith);
             }
             self.action_count += 1;
             if (@hasDecl(Model, "generateSettled")) {
                 const win = self.window();
-                if (win.frame_in_flight.load(.acquire)) return .present;
+                if (win.frame_in_flight.load(.acquire)) {
+                    if (@hasDecl(Model, "generate_in_flight")) {
+                        return self.model.generate_in_flight(smith);
+                    }
+                    return .present;
+                }
                 if (busyReason(win, self.driver.now_ns) != null) return .tick_main;
                 return self.model.generateSettled(smith, win);
             }
+            return self.generate_swarm(smith);
+        }
+
+        fn generate_swarm(self: *Self, smith: *Smith) Action {
             const kind = self.swarm.chooseKind(smith);
             const in_flight = self.window().frame_in_flight.load(.acquire);
+            if (Model == scroll_axes.Model and (kind == .pointer or kind == .drag)) {
+                if (!self.queueHasRoom(self.pointerEventCount(), 0)) return .tick_main;
+                return self.generateContact(kind);
+            }
             return switch (kind) {
                 .pointer => if (self.queueHasRoom(self.pointerEventCount(), 0))
                     .{ .pointer = self.generatePointer(smith) }
@@ -1076,6 +1143,10 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                     .{ .compose = self.generateText(smith, 0) }
                 else
                     .tick_main,
+                .command => if (self.queueHasRoom(1, 0)) generate_command(smith) else .tick_main,
+                .text_edit => self.generate_text_edit(smith),
+                .a11y => self.generate_accessibility(smith),
+                .query => .query,
                 .scroll => if (self.queueHasRoom(1, 0))
                     .{ .scroll = self.generateScroll(smith) }
                 else
@@ -1104,6 +1175,51 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
                 .dialog => if (!lists_dialog) unreachable else self.generateDialog(smith),
                 .job => if (!lists_job) unreachable else self.generateJob(smith),
             };
+        }
+
+        fn generate_command(smith: *Smith) Action {
+            const commands = [_]u64{ internals.actions.copy, internals.actions.select_all };
+            return .{ .command = .{
+                .action = commands[choose(smith, commands.len, "menu command")],
+                .arg = 0,
+            } };
+        }
+
+        fn generate_text_edit(self: *Self, smith: *Smith) Action {
+            // Read a revision after the previous batch drains. This keeps a native edit
+            // first in its batch without requiring an IME mirror of pending key events.
+            if (self.window().queue.count != 0) return .tick_main;
+            if (!self.queueHasRoom(1, text_bytes_action_max_model)) return .tick_main;
+            const query: internals.router.Query = .{ .window = self.window() };
+            const document = query.imeDocument() orelse return .tick_main;
+            assert(document.owner == self.window().focus);
+            assert(document.selection.end <= document.bytes.len);
+            // A native mirror can be one revision behind the live engine. Keep the
+            // owner and offsets in the action so replay never re-queries at dispatch.
+            const stale = choose(smith, 4, "stale edit") == 0;
+            return .{ .text_edit = .{
+                .owner = document.owner,
+                .revision = document.revision -% @as(u64, @intFromBool(stale)),
+                .range = document.selection,
+                .replacement = alphabet[choose(smith, alphabet.len, "replacement")],
+            } };
+        }
+
+        fn generate_accessibility(self: *Self, smith: *Smith) Action {
+            const window_now = self.window();
+            if (window_now.queue.count != 0) return .tick_main;
+            const pending = window_now.completions.a11y_pending.load(.acquire);
+            assert(pending <= internals.events.a11y_action_pending_max);
+            if (pending == internals.events.a11y_action_pending_max) return .tick_main;
+            if (self.model.pendingRoom() == 0) return .tick_main;
+            const frame = window_now.rendered();
+            if (frame.a11y_count == 0) return .tick_main;
+            const node = frame.a11y[choose(smith, frame.a11y_count, "accessible node")];
+            if (node.id == .root) return .tick_main;
+            return .{ .a11y = .{
+                .id = @backingInt(node.id),
+                .action = if (choose(smith, 2, "accessible action") == 0) .focus else .press,
+            } };
         }
 
         fn generateJob(self: *Self, smith: *Smith) Action {
@@ -1632,8 +1748,25 @@ pub fn Vopr(comptime App: type, comptime Model: type) type {
             }
         }
 
+        // The next contact action finishes the current owner's drag, even across epochs.
+        // A platform touch cancellation clears only the finger, never the held mouse.
+        fn generateContact(self: *Self, kind: ActionKind) Action {
+            const mouse = self.held.isDown(.left);
+            if (mouse) assert(self.finger == null);
+            assert(kind == .drag or kind == .pointer);
+            const point = scroll_axes.contact(mouse or self.finger != null);
+            if (self.finger != null or (!mouse and kind == .pointer)) return .{ .pointer = point };
+            if (mouse) self.releaseHeld(.left) else self.held.press(.left);
+            return .{ .drag = .{
+                .kind = if (mouse) .release else .press,
+                .button = .left,
+                .x = point.x,
+                .y = point.y,
+                .releases_held = false,
+            } };
+        }
+
         fn generatePointer(self: *Self, smith: *Smith) Action.Pointer {
-            if (Model == scroll_axes.Model) return scroll_axes.contact(self.finger != null);
             const Kind = @FieldType(Action.Pointer, "kind");
             const point = self.generatePoint(smith);
             const click = choose(smith, 100, "pointer kind") < self.swarm.click_percent;
@@ -2088,7 +2221,7 @@ pub fn choose(smith: *Smith, count: u64, comptime site: []const u8) u32 {
 fn FuzzTarget(comptime workload: Workload) type {
     return struct {
         fn run(_: void, smith: *Smith) anyerror!void {
-            const V = Vopr(WorkloadApp(workload), WorkloadModel(workload));
+            const V = Simulation(workload);
             const vopr = try std.testing.allocator.create(V);
             defer std.testing.allocator.destroy(vopr);
             try vopr.initInPlace(std.testing.allocator, std.testing.io, smith);
@@ -2128,6 +2261,22 @@ test "fuzz: drag_drop vopr" {
 
 test "fuzz: scroll_axes vopr" {
     try fuzzCorpus(.scroll_axes);
+}
+
+test "fuzz: text_edit_races vopr" {
+    try fuzzCorpus(.text_edit_races);
+}
+
+test "fuzz: mixed_pointer vopr" {
+    try fuzzCorpus(.mixed_pointer);
+}
+
+test "fuzz: text_area_native vopr" {
+    try fuzzCorpus(.text_area_native);
+}
+
+test "fuzz: nested_overlay_a11y vopr" {
+    try fuzzCorpus(.nested_overlay_a11y);
 }
 
 test "fuzz: virtual_list vopr" {
@@ -2231,6 +2380,111 @@ test "mixed-button capture cancellation agrees with the todo and text area model
         .step_count = 4608,
         .verbose = false,
     });
+}
+
+test "scoped mounts distinguish actual slot reuse, native edits and stale revisions" {
+    // The second edit has a valid range but a stale revision, so only the revision
+    // check can prevent it from changing A. Neither operation may change B.
+    const V = Vopr(scoped_mounts.App, scoped_mounts.ScopedMountsModel);
+
+    const instance = try std.testing.allocator.create(V);
+    defer std.testing.allocator.destroy(instance);
+
+    const bytes: [bytes_swarm]u8 = @splat(0);
+    var smith: Smith = .{ .in = &bytes };
+    try instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    defer instance.deinit();
+
+    const window = instance.window();
+    const query: internals.router.Query = .{ .window = window };
+    for ([_][]const u8{ "Trim", "Toggle A", "Toggle B", "Toggle A", "Replace" }) |name| {
+        const frame = window.rendered();
+        const id = for (frame.a11y[0..frame.a11y_count]) |node| {
+            const label = frame.text(node.name) orelse continue;
+            if (std.mem.eql(u8, label, name)) break node.id;
+        } else return error.MissingButton;
+        instance.perform(.{ .a11y = .{ .id = @backingInt(id), .action = .press } });
+        instance.quiesce();
+    }
+    const state = &instance.driver.app.state;
+    try std.testing.expectEqualStrings(" alpha ", state.a_draft);
+    try std.testing.expectEqualStrings(" beta ", state.b_draft);
+    try std.testing.expectEqual(0, instance.model.counts.front_trims);
+    try std.testing.expectEqual(1, instance.model.counts.remounts);
+    try std.testing.expectEqual(1, instance.model.counts.owner_changes);
+    const id = gooey.ElementId.root.child(.{ .name = "mounts" }).child(.{ .name = "draft-a" });
+    instance.perform(.{ .a11y = .{ .id = @backingInt(id), .action = .focus } });
+    instance.quiesce();
+    instance.perform(.{ .command = .{ .action = internals.actions.select_all, .arg = 0 } });
+    instance.quiesce();
+    const document = query.imeDocument() orelse return error.MissingDocument;
+    try std.testing.expectEqual(7, document.selection.end);
+    const edit: Action = .{ .text_edit = .{
+        .owner = id,
+        .revision = document.revision,
+        .range = document.selection,
+        .replacement = "é",
+    } };
+    instance.perform(edit);
+    instance.perform(.tick_main);
+    instance.perform(.query);
+    var stale = edit;
+    stale.text_edit.range = .{ .start = 0, .end = 0 };
+    stale.text_edit.replacement = "wrong";
+    instance.perform(stale);
+    instance.perform(.tick_main);
+    instance.quiesce();
+    try std.testing.expectEqualStrings("é", state.a_draft);
+    try std.testing.expectEqualStrings(" beta ", state.b_draft);
+    try std.testing.expectEqual(1, instance.model.counts.native_edits);
+    try std.testing.expectEqual(1, instance.model.counts.stale_edits);
+    try std.testing.expectEqual(1, instance.model.counts.in_flight_queries);
+    try std.testing.expectEqual(1, instance.model.counts.in_flight_drains);
+}
+
+test "displayed controls cannot reach swept panel or input targets before flip" {
+    // Remove both targets in one build, then dispatch through their still-visible records.
+    const V = Vopr(scoped_mounts.App, scoped_mounts.ScopedMountsModel);
+
+    const instance = try std.testing.allocator.create(V);
+    defer std.testing.allocator.destroy(instance);
+
+    const bytes: [bytes_swarm]u8 = @splat(0);
+    var smith: Smith = .{ .in = &bytes };
+    try instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    defer instance.deinit();
+
+    const window = instance.window();
+    const query: internals.router.Query = .{ .window = window };
+    const id = gooey.ElementId.root.child(.{ .name = "mounts" }).child(.{ .name = "draft-a" });
+    const focus: Action = .{ .a11y = .{ .id = @backingInt(id), .action = .focus } };
+    instance.perform(focus);
+    instance.quiesce();
+    try std.testing.expect(query.imeDocument() != null);
+    const frame = window.rendered();
+    const button = for (frame.a11y[0..frame.a11y_count]) |node| {
+        const name = frame.text(node.name) orelse continue;
+        if (std.mem.eql(u8, name, "Press")) break node.id;
+    } else return error.MissingButton;
+
+    instance.driver.app.state.togglePanel();
+    instance.driver.app.state.toggleA();
+    window.render_requested = true;
+    instance.perform(.tick_main);
+    try std.testing.expect(window.awaiting_flip);
+    try std.testing.expect(window.rendered() == frame);
+    const calls = window.handler_run_count;
+    instance.perform(.{ .a11y = .{ .id = @backingInt(button), .action = .press } });
+    instance.perform(.tick_main);
+    instance.perform(focus);
+    instance.perform(.tick_main);
+    try std.testing.expect(query.imeDocument() == null);
+    try std.testing.expect(!query.actionClaims(internals.actions.select_all));
+    instance.perform(.{ .text = "late" });
+    instance.perform(.tick_main);
+    try std.testing.expectEqual(calls, window.handler_run_count);
+    instance.quiesce();
+    try std.testing.expectEqualStrings("", instance.driver.app.state.a_draft);
 }
 
 // Goal: quiescence finishes the run's last input and the stable rebuild's flip. Method:

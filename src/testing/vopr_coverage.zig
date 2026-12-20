@@ -107,6 +107,12 @@ const jobs_minimum = .{
 pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !void {
     const minimum = comptime switch (workload) {
         .scroll_axes => scroll_axes_minimum,
+        .mixed_pointer => .{
+            .touch_cancels = 10,
+            .recoveries = 10,
+            .mouse_preserved = 10,
+            .mouse_completed = 10,
+        },
         .animation => .{
             .before = 100,
             .exact = 100,
@@ -122,7 +128,34 @@ pub fn check(comptime workload: Workload, replay_seed: u64, stats: anytype) !voi
         .splitter => .{ .drags_moved = 10, .cancels = 10, .presses_during_capture = 1 },
         .actions => .{ .save_outside = 1, .field_history = 1 },
         .nested_overlay => nested_overlay_minimum,
+        .nested_overlay_a11y => .{
+            .accessible_opens = 1,
+            .accessible_closes = 1,
+            .background_presses = 1,
+            .background_focuses = 1,
+        },
         .text_area => text_area_minimum,
+        .text_edit_races => .{
+            .accepted = 10,
+            .stale = 10,
+            .unfocused = 1,
+            .swept = 1,
+            .reused = 1,
+            .split_start = 1,
+            .split_end = 1,
+            .past_end = 1,
+            .selections = 1,
+            .deletions = 1,
+            .composing = 1,
+            .in_flight = 1,
+        },
+        .text_area_native => .{
+            .native_edits = 1,
+            .stale_edits = 1,
+            .native_commands = 1,
+            .composing_commands = 1,
+            .pending_queries = 1,
+        },
         .images => .{ .landed = 1, .failed = 1, .landed_offscreen = 1, .scale_clears = 1 },
         .file_dialog => .{ .selected_many = 1, .cancelled = 1, .failed = 1, .refused_full = 1 },
         .jobs => jobs_minimum,

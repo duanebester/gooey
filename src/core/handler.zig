@@ -155,6 +155,24 @@ pub const Store = struct {
         }
     }
 
+    // A displayed frame can outlive a sweep only until the next flip. App entities
+    // have a separate removal queue and may expire without a pending flip.
+    pub fn target_stale(self: *const Store, target: Target, awaiting_flip: bool) bool {
+        assert(target.type_id != 0);
+        if (target.isRoot()) return false;
+        if (self.findPool(target.type_id)) |pool| {
+            if (pool.app_pool) |app_pool| {
+                return app_pool.check(target.slot, target.generation) == .stale;
+            }
+            if (!awaiting_flip) return false;
+            assert(target.slot < pool.generations.len);
+            return pool.generations[target.slot] != target.generation;
+        }
+        if (!awaiting_flip) return false;
+        const retained = self.retained orelse return false;
+        return !retained.is_live(target);
+    }
+
     pub fn resolve(self: *const Store, comptime State: type, target: Target) *State {
         assert(target.type_id == typeId(State));
         if (target.isRoot()) {

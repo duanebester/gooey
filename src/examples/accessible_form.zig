@@ -19,6 +19,8 @@ pub const State = struct {
     name: []const u8 = "",
     email: []const u8 = "",
     phone: []const u8 = "",
+    submitted: [3][gooey.ResourceLimits.small.text.input.bytes_max]u8 = undefined,
+    submitted_lengths: [3]u32 = @splat(0),
 
     contact_method: ContactMethod = .email,
     newsletter: bool = true,
@@ -88,9 +90,16 @@ pub const State = struct {
     }
 
     pub fn submit(self: *State, effects: *Effects) void {
+        if (self.form_submitted) return;
         if (self.validate()) {
+            // Freeze the validated values before another queued edit can change them.
+            const fields = [_][]const u8{ self.name, self.email, self.phone };
+            for (fields, &self.submitted, &self.submitted_lengths) |value, *bytes, *length| {
+                assert(value.len <= bytes.len);
+                @memcpy(bytes[0..value.len], value);
+                length.* = @intCast(value.len);
+            }
             self.form_submitted = true;
-            self.show_success = true;
             effects.announce("Form submitted successfully!", .polite);
         } else {
             effects.announce("Please fix the errors in the form", .assertive);
@@ -121,6 +130,15 @@ pub const main = App.main;
 
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
+    // Detach the bindings only after the last drain that can edit the mounted inputs.
+    if (s.form_submitted and !s.show_success) {
+        const fields = [_]*[]const u8{ &s.name, &s.email, &s.phone };
+        for (fields, &s.submitted, s.submitted_lengths) |field, *bytes, length| {
+            assert(length <= bytes.len);
+            field.* = bytes[0..length];
+        }
+        s.show_success = true;
+    }
     cx.render(ui.box(.{
         .key = .{ .name = "form-scroll" },
         .style = .{
