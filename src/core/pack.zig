@@ -16,6 +16,14 @@ pub fn pack(frame: *const records.Frame, packed_frame: *PackedFrame) void {
     assert(frame.paint_count <= frame.paint.len);
     assert(frame.mesh_point_count <= frame.mesh_points.len);
     packed_frame.reset(frame.frame_number, frame.mesh_points[0..frame.mesh_point_count]);
+    // Nothing outside the window can show, so the root clip is the viewport: content that
+    // overflows it, such as a column taller than the window, is culled like any clipped
+    // content instead of reaching the GPU. Emit keeps its own unbounded root, because its
+    // clips also decide hit regions and accessibility.
+    assert(frame.viewport_width > 0);
+    assert(frame.viewport_height > 0);
+    const viewport: packed_mod.Rect = .{ 0, 0, frame.viewport_width, frame.viewport_height };
+    packed_frame.clips[packed_mod.clip_none] = viewport;
     assert(frame.params_stride == packed_frame.params_stride or frame.params_count == 0);
     packed_frame.params = frame.paramsUsed();
     const triangle_points = frame.mesh_point_counts[@backingInt(records.Mesh.Topology.triangles)];
@@ -30,6 +38,15 @@ pub fn pack(frame: *const records.Frame, packed_frame: *PackedFrame) void {
     assert(packed_frame.triangle_count * 3 <= triangle_points);
 }
 
+/// A packed clip resolved to the edges culling compares against.
+const ClipEdges = struct {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    empty: bool,
+};
+
 const Packer = struct {
     target: *PackedFrame,
     clip_stack: [limits_mod.MAX_CLIP_STACK_DEPTH]u32,
@@ -38,22 +55,24 @@ const Packer = struct {
     fn packRecords(self: *Packer, paint: []const records.Record) void {
         assert(self.clip_depth <= self.clip_stack.len);
         const depth_start = self.clip_depth;
-        var clip_empty = self.currentClipEmpty();
+        // Resolve the clip once per push and pop rather than once per record: a text-heavy
+        // frame culls thousands of glyph sprites under each clip.
+        var clip = self.currentClipEdges();
         for (paint) |*record| {
             switch (record.*) {
                 .clip_push => |bounds| {
                     self.pushClip(bounds);
-                    clip_empty = self.currentClipEmpty();
+                    clip = self.currentClipEdges();
                 },
                 .clip_pop => {
                     self.popClip();
-                    clip_empty = self.currentClipEmpty();
+                    clip = self.currentClipEdges();
                 },
-                .quad => |*quad| if (!clip_empty) self.packQuad(quad),
-                .sprite => |*sprite| if (!clip_empty) self.packSprite(sprite),
-                .mesh => |*mesh| if (!clip_empty) self.packMesh(mesh),
-                .custom => |*custom| if (!clip_empty) self.packCustom(custom),
-                .texture => |*texture| if (!clip_empty) self.packTexture(texture),
+                .quad => |*quad| if (!clip.empty) self.packQuad(quad, &clip),
+                .sprite => |*sprite| if (!clip.empty) self.packSprite(sprite, &clip),
+                .mesh => |*mesh| if (!clip.empty) self.packMesh(mesh),
+                .custom => |*custom| if (!clip.empty) self.packCustom(custom, &clip),
+                .texture => |*texture| if (!clip.empty) self.packTexture(texture, &clip),
             }
         }
         assert(self.clip_depth == depth_start);
@@ -67,11 +86,17 @@ const Packer = struct {
         return clip;
     }
 
-    fn currentClipEmpty(self: *const Packer) bool {
+    fn currentClipEdges(self: *const Packer) ClipEdges {
         const clip = self.target.clips[self.currentClip()];
         assert(clip[2] >= 0);
         assert(clip[3] >= 0);
-        return clip[2] == 0 or clip[3] == 0;
+        return .{
+            .left = clip[0],
+            .top = clip[1],
+            .right = clip[0] + clip[2],
+            .bottom = clip[1] + clip[3],
+            .empty = clip[2] == 0 or clip[3] == 0,
+        };
     }
 
     fn pushClip(self: *Packer, bounds: records.Rect) void {
@@ -107,12 +132,12 @@ const Packer = struct {
         self.clip_depth -= 1;
     }
 
-    fn packQuad(self: *Packer, quad: *const records.Quad) void {
+    fn packQuad(self: *Packer, quad: *const records.Quad, clip: *const ClipEdges) void {
         const target = self.target;
         assert(quad.blur >= 0);
         assert(quad.border.width >= 0);
         const bounds = quad.bounds;
-        if (outside(drawnExtent(quad), target.clips[self.currentClip()])) return;
+        if (outside(drawnExtent(quad), clip)) return;
         claim(target, if (quad.blur > 0) .shadows else .quads);
         const width = quad.border.width;
         const radii = quad.corners;
@@ -129,7 +154,7 @@ const Packer = struct {
         target.quad_count += 1;
     }
 
-    fn packSprite(self: *Packer, sprite: *const records.Sprite) void {
+    fn packSprite(self: *Packer, sprite: *const records.Sprite, clip: *const ClipEdges) void {
         const target = self.target;
         const pipeline: Pipeline, const pool: Pool = switch (sprite.atlas) {
             .glyph => .{ .glyph, .glyphs },
@@ -140,8 +165,9 @@ const Packer = struct {
                 target.frame_number,
             }),
         };
-        claim(target, pool);
         const bounds = sprite.bounds;
+        if (outside(drawnSpriteExtent(sprite), clip)) return;
+        claim(target, pool);
         const uv = sprite.uv;
         const radii = sprite.corners;
         assert(uv.x >= 0);
@@ -202,13 +228,13 @@ const Packer = struct {
         target.mesh_count += 1;
     }
 
-    fn packCustom(self: *Packer, custom: *const records.Custom) void {
+    fn packCustom(self: *Packer, custom: *const records.Custom, clip: *const ClipEdges) void {
         const target = self.target;
         assert(custom.opacity >= 0);
         assert(custom.opacity <= 1);
         assert(custom.shader < target.limits.shader_count_max);
         assert((@as(u64, custom.params_slot) + 1) * target.params_stride <= target.params.len);
-        if (outside(custom.bounds, target.clips[self.currentClip()])) return;
+        if (outside(custom.bounds, clip)) return;
         if (custom.opacity == 0) return;
         claim(target, .customs);
         const bounds = custom.bounds;
@@ -223,7 +249,7 @@ const Packer = struct {
         target.custom_count += 1;
     }
 
-    fn packTexture(self: *Packer, texture: *const records.Texture) void {
+    fn packTexture(self: *Packer, texture: *const records.Texture, clip: *const ClipEdges) void {
         const target = self.target;
         assert(texture.opacity >= 0);
         assert(texture.opacity <= 1);
@@ -232,7 +258,7 @@ const Packer = struct {
         assert(texture.uv.x + texture.uv.width <= 1);
         assert(texture.uv.y >= 0);
         assert(texture.uv.y + texture.uv.height <= 1);
-        if (outside(texture.bounds, target.clips[self.currentClip()])) return;
+        if (outside(texture.bounds, clip)) return;
         if (texture.opacity == 0) return;
         if (target.texture_count == target.textures.len) failTexturePool(target);
         const bounds = texture.bounds;
@@ -255,7 +281,7 @@ const Packer = struct {
     fn appendDraw(self: *Packer, pipeline: Pipeline, shader: u8, first: u32) void {
         const target = self.target;
         const clip = self.currentClip();
-        assert(!self.currentClipEmpty());
+        assert(!self.currentClipEdges().empty);
         assert(target.draw_count <= target.draws.len);
         if (pipeline != .custom and pipeline != .texture) assert(shader == 0);
         if (target.draw_count > 0) {
@@ -357,15 +383,33 @@ fn drawnExtent(quad: *const records.Quad) records.Rect {
     };
 }
 
-fn outside(bounds: records.Rect, clip: Rect) bool {
+/// Sprite shaders widen the quad by one logical pixel of antialiasing fringe.
+fn drawnSpriteExtent(sprite: *const records.Sprite) records.Rect {
+    const fringe: f32 = 1;
+    const bounds = sprite.bounds;
     assert(bounds.width >= 0);
     assert(bounds.height >= 0);
-    assert(clip[2] >= 0);
-    assert(clip[3] >= 0);
-    if (bounds.x + bounds.width < clip[0]) return true;
-    if (bounds.x > clip[0] + clip[2]) return true;
-    if (bounds.y + bounds.height < clip[1]) return true;
-    return bounds.y > clip[1] + clip[3];
+    return .{
+        .x = bounds.x - fringe,
+        .y = bounds.y - fringe,
+        .width = bounds.width + 2 * fringe,
+        .height = bounds.height + 2 * fringe,
+    };
+}
+
+fn outside(bounds: records.Rect, clip: *const ClipEdges) bool {
+    assert(bounds.width >= 0);
+    assert(bounds.height >= 0);
+    assert(clip.left <= clip.right);
+    assert(clip.top <= clip.bottom);
+    const near: @Vector(4, f32) = .{
+        bounds.x + bounds.width,
+        bounds.y + bounds.height,
+        clip.right,
+        clip.bottom,
+    };
+    const far: @Vector(4, f32) = .{ clip.left, clip.top, bounds.x, bounds.y };
+    return @reduce(.Or, near < far);
 }
 
 fn fillHash(fill: records.Color, clip: Rect) u32 {
@@ -504,6 +548,45 @@ test "pack resolves clips into draws, culls, and classifies shared triangle edge
     try testing.expectEqual(@as(u32, 1 | 1 << 2 | 1 << 4), modes[2]);
 }
 
+// The root clip is the viewport, so content past either window edge is never packed. A
+// 200 x 100 viewport is wide, so a swapped width and height would keep (40, 150) and cull
+// (150, 40). Sprites keep their one-pixel fringe: one ending half a pixel short of a clip
+// can still antialias into it, one a pixel and a half short cannot.
+test "pack culls quads and sprites outside the viewport and their clip" {
+    const testing = std.testing;
+    var frame: records.Frame = undefined;
+    try frame.initInPlace(testing.allocator, &testFrameCapacity(16, 1));
+    defer frame.deinit(testing.allocator);
+    frame.reset(1, .{ .width = 200, .height = 100, .scale_factor = 1 });
+    frame.appendPaint(.{ .quad = testQuad(150, 40, 0) });
+    frame.appendPaint(.{ .quad = testQuad(40, 150, 0) });
+    frame.appendPaint(.{ .quad = testQuad(205, 40, 0) });
+    frame.appendPaint(.{ .quad = testQuad(40, 95, 0) });
+    frame.appendPaint(.{ .sprite = testGlyph(150, 40) });
+    frame.appendPaint(.{ .sprite = testGlyph(40, 120) });
+    frame.appendPaint(.{ .clip_push = .{ .x = 0, .y = 0, .width = 50, .height = 50 } });
+    frame.appendPaint(.{ .sprite = testGlyph(50.5, 10) });
+    frame.appendPaint(.{ .sprite = testGlyph(51.5, 10) });
+    frame.appendPaint(.clip_pop);
+
+    var target: PackedFrame = undefined;
+    try target.initInPlace(&.{
+        .paint = limits_mod.PaintLimits.nano,
+        .paint_record_count_max = 16,
+    });
+    defer target.deinit();
+    pack(&frame, &target);
+
+    try testing.expectEqualSlices(f32, &.{ 0, 0, 200, 100 }, &target.clips[packed_mod.clip_none]);
+    try testing.expectEqual(@as(u32, 2), target.quad_count);
+    try testing.expectEqualSlices(f32, &.{ 150, 40 }, target.quads[0].bounds[0..2]);
+    try testing.expectEqualSlices(f32, &.{ 40, 95 }, target.quads[1].bounds[0..2]);
+    try testing.expectEqual(@as(u32, 2), target.sprite_count);
+    try testing.expectEqual(@as(u32, 2), target.counts[@backingInt(Pool.glyphs)]);
+    try testing.expectEqualSlices(f32, &.{ 150, 40 }, target.sprites[0].bounds[0..2]);
+    try testing.expectEqualSlices(f32, &.{ 50.5, 10 }, target.sprites[1].bounds[0..2]);
+}
+
 test "pack skips every instance under a clip with zero area" {
     const testing = std.testing;
     var frame: records.Frame = undefined;
@@ -615,7 +698,7 @@ test "pack fills its draws and clips exactly at the paint record budget" {
 test "pack merges custom fills by shader and clip, culls, and keeps each params slot" {
     const testing = std.testing;
     var frame: records.Frame = undefined;
-    var capacity = testFrameCapacity(16, 0);
+    var capacity = testFrameCapacity(16, 1);
     capacity.params_slot_count_max = 8;
     capacity.params_stride = 16;
     try frame.initInPlace(testing.allocator, &capacity);
@@ -673,7 +756,7 @@ test "pack merges custom fills by shader and clip, culls, and keeps each params 
 test "pack merges texture draws by slot and clip, culls, and marks the slots it draws" {
     const testing = std.testing;
     var frame: records.Frame = undefined;
-    try frame.initInPlace(testing.allocator, &testFrameCapacity(16, 0));
+    try frame.initInPlace(testing.allocator, &testFrameCapacity(16, 1));
     defer frame.deinit(testing.allocator);
     frame.reset(1, .{ .width = 200, .height = 200, .scale_factor = 1 });
     frame.appendPaint(.{ .texture = testTexture(0, 2, 1) });

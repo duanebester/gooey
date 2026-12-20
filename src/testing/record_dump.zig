@@ -67,7 +67,9 @@ pub fn writePacked(
     var glyphs: GlyphRun = .{};
     var meshes: MeshRun = .{};
     for (frame.drawList()) |*draw| {
-        const clip = frame.clips[draw.clip];
+        // The root clip is the viewport, which every frame has; draws under it print no clip.
+        const root = draw.clip == packed_mod.clip_none;
+        const clip = if (root) packed_mod.clip_unbounded else frame.clips[draw.clip];
         if (draw.pipeline != .glyph) glyphs.flush(out);
         if (draw.pipeline != meshes.pipeline) meshes.flush(out);
         switch (draw.pipeline) {
