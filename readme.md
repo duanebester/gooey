@@ -53,7 +53,7 @@ and Dark themes.
 Fetch the release and commit `build.zig.zon` so everyone builds against the same revision.
 
 ```bash
-zig fetch --save git+https://github.com/duanebester/gooey#v0.7.3
+zig fetch --save git+https://github.com/duanebester/gooey#v0.7.4
 ```
 
 Use examples from the same tag as your dependency. If you are upgrading from v0.6.11,
