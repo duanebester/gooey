@@ -83,6 +83,7 @@ pub const kCTFontTraitColorGlyphs: CTFontSymbolicTraits = 1 << 13;
 
 pub const CTFontUIFontType = u32;
 pub const kCTFontUIFontUserFixedPitch: CTFontUIFontType = 1;
+pub const kCTFontUIFontSystem: CTFontUIFontType = 2;
 
 pub extern "c" fn CTFontCreateUIFontForLanguage(uiType: CTFontUIFontType, size: CGFloat, language: ?CFStringRef) ?CTFontRef;
 
