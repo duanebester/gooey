@@ -86,6 +86,7 @@ pub fn expandStroke(
         closed,
         &left_offsets,
         &right_offsets,
+        .{},
     );
 
     if (!closed) {
@@ -137,6 +138,7 @@ pub fn expandStrokeToTriangles(
 
     var left_offsets: FixedArray(Vec2, MAX_STROKE_OUTPUT / 2) = .{};
     var right_offsets: FixedArray(Vec2, MAX_STROKE_OUTPUT / 2) = .{};
+    var starts: [MAX_STROKE_INPUT]OffsetStart = undefined;
 
     try generateOffsetPoints(
         points,
@@ -146,47 +148,96 @@ pub fn expandStrokeToTriangles(
         closed,
         &left_offsets,
         &right_offsets,
+        .{ .starts = starts[0..n] },
     );
 
-    const left_start: u32 = 0;
-    for (left_offsets.constSlice()) |pt| {
-        if (result.vertices.len >= MAX_STROKE_OUTPUT) return error.TooManyOutputPoints;
-        result.vertices.appendAssumeCapacity(pt);
-    }
-    const right_start: u32 = @intCast(result.vertices.len);
-    for (right_offsets.constSlice()) |pt| {
-        if (result.vertices.len >= MAX_STROKE_OUTPUT) return error.TooManyOutputPoints;
-        result.vertices.appendAssumeCapacity(pt);
-    }
-
-    const num_offsets: u32 = @intCast(left_offsets.len);
-
-    const seg_count: u32 = if (closed) num_offsets else num_offsets - 1;
-    for (0..seg_count) |i_usize| {
-        const i: u32 = @intCast(i_usize);
-        const next_i: u32 = if (i + 1 >= num_offsets) 0 else i + 1;
-
-        const l0 = left_start + i;
-        const l1 = left_start + next_i;
-        const r0 = right_start + i;
-        const r1 = right_start + next_i;
-
-        if (result.indices.len + 6 > MAX_STROKE_INDICES) return error.TooManyOutputPoints;
-        result.indices.appendAssumeCapacity(l0);
-        result.indices.appendAssumeCapacity(l1);
-        result.indices.appendAssumeCapacity(r1);
-
-        result.indices.appendAssumeCapacity(l0);
-        result.indices.appendAssumeCapacity(r1);
-        result.indices.appendAssumeCapacity(r0);
-    }
+    for (left_offsets.constSlice()) |point| try appendPoint(&result.vertices, point);
+    for (right_offsets.constSlice()) |point| try appendPoint(&result.vertices, point);
+    const right_start: u32 = @intCast(left_offsets.len);
+    try triangulate_offsets(&result, starts[0..n], right_start, closed);
 
     if (!closed) {
-        try addCapTriangles(&result, points[0], points[1], half_width, cap, true, left_start, right_start);
-        try addCapTriangles(&result, points[n - 2], points[n - 1], half_width, cap, false, left_start + num_offsets - 1, right_start + num_offsets - 1);
+        const right_end: u32 = @intCast(result.vertices.len - 1);
+        try addCapTriangles(&result, points[0], points[1], half_width, cap, true, 0, right_start);
+        try addCapTriangles(
+            &result,
+            points[n - 2],
+            points[n - 1],
+            half_width,
+            cap,
+            false,
+            right_start - 1,
+            right_end,
+        );
     }
 
     return result;
+}
+
+// Four bytes per input point, only for indexed strokes. The next start bounds both spans.
+const OffsetStart = struct {
+    left: u16,
+    right: u16,
+
+    comptime {
+        std.debug.assert(MAX_STROKE_OUTPUT / 2 <= std.math.maxInt(u16));
+    }
+};
+
+fn triangulate_offsets(
+    result: *StrokeTriangles,
+    starts: []const OffsetStart,
+    right_start: u32,
+    closed: bool,
+) StrokeError!void {
+    std.debug.assert(starts.len >= 3);
+    std.debug.assert(starts.len <= MAX_STROKE_INPUT);
+    std.debug.assert(right_start >= starts.len);
+    std.debug.assert(result.vertices.len >= right_start + starts.len);
+    std.debug.assert(result.indices.len == 0);
+
+    // Two triangles per segment plus one per extra join vertex. This bounds all writes
+    // in one linear pass by MAX_STROKE_OUTPUT triangles before adding caps.
+    const vertex_count: u32 = @intCast(result.vertices.len);
+    const triangle_count = if (closed) vertex_count else vertex_count - 2;
+    if (triangle_count > MAX_STROKE_TRIANGLES) return error.TooManyOutputPoints;
+
+    for (starts, 0..) |start, index| {
+        const last = index + 1 == starts.len;
+        const next = if (last) starts[0] else starts[index + 1];
+        const left_next: u32 = next.left;
+        const right_next = right_start + next.right;
+        const left_end = (if (last) right_start else left_next) - 1;
+        const right_end = (if (last) vertex_count else right_next) - 1;
+        var left: u32 = start.left;
+        var right = right_start + start.right;
+        std.debug.assert(left <= left_end);
+        std.debug.assert(right <= right_end);
+        std.debug.assert(left_end < right_start);
+        std.debug.assert(right_end < vertex_count);
+        std.debug.assert(left == left_end or right == right_end);
+
+        // Advance only the outer edge around the fixed inner vertex, then bridge the
+        // outgoing pair to the next incoming pair with the usual two triangles.
+        while (left < left_end) : (left += 1) {
+            result.indices.appendAssumeCapacity(left);
+            result.indices.appendAssumeCapacity(left + 1);
+            result.indices.appendAssumeCapacity(right);
+        }
+        while (right < right_end) : (right += 1) {
+            result.indices.appendAssumeCapacity(left);
+            result.indices.appendAssumeCapacity(right + 1);
+            result.indices.appendAssumeCapacity(right);
+        }
+        if (last and !closed) break;
+        result.indices.appendAssumeCapacity(left);
+        result.indices.appendAssumeCapacity(left_next);
+        result.indices.appendAssumeCapacity(right_next);
+        result.indices.appendAssumeCapacity(left);
+        result.indices.appendAssumeCapacity(right_next);
+        result.indices.appendAssumeCapacity(right);
+    }
+    std.debug.assert(result.indices.len == triangle_count * 3);
 }
 
 fn expandSingleSegmentToTriangles(
@@ -421,22 +472,26 @@ fn generateOffsetPoints(
     closed: bool,
     left_offsets: *FixedArray(Vec2, MAX_STROKE_OUTPUT / 2),
     right_offsets: *FixedArray(Vec2, MAX_STROKE_OUTPUT / 2),
+    options: struct { starts: ?[]OffsetStart = null },
 ) StrokeError!void {
     std.debug.assert(points.len >= 2);
     std.debug.assert(half_width > 0);
+    if (options.starts) |starts| std.debug.assert(starts.len == points.len);
 
     const n = points.len;
 
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const curr = points[i];
+        if (options.starts) |starts| {
+            starts[i] = .{
+                .left = @intCast(left_offsets.len),
+                .right = @intCast(right_offsets.len),
+            };
+        }
 
         const has_prev = (i > 0) or closed;
         const has_next = (i < n - 1) or closed;
-
-        if (!has_prev and !has_next) {
-            continue;
-        }
 
         var prev_normal: Vec2 = undefined;
         var next_normal: Vec2 = undefined;
@@ -829,4 +884,102 @@ test "single segment creates valid polygon" {
     const d32 = p2.sub(p3);
     const dot = d01.dot(d32);
     try std.testing.expect(dot > 0);
+}
+
+test "alternating bevel joins pair segment ends even when total side counts match" {
+    const points = [_]Vec2{
+        Vec2.zero, Vec2.init(50, 0), Vec2.init(50, 50), Vec2.init(100, 50),
+    };
+    const mesh = try expandStrokeToTriangles(&points, 10, .butt, .bevel, 4, false);
+    try std.testing.expectEqualSlices(u32, &.{
+        0, 1, 6, 0, 6, 5,
+        1, 2, 6, 2, 3, 7,
+        2, 7, 6, 3, 8, 7,
+        3, 4, 9, 3, 9, 8,
+    }, mesh.indices.constSlice());
+}
+
+test "uneven stroke joins cover both sides, closed seams and caps" {
+    const square = [_]Vec2{
+        Vec2.zero, Vec2.init(50, 0), Vec2.init(50, 50), Vec2.init(0, 50),
+    };
+    const reverse = [_]Vec2{ Vec2.zero, Vec2.init(50, 0), Vec2.init(50, -50) };
+    const repeated = [_]Vec2{ Vec2.zero, Vec2.zero, Vec2.init(0, 50), Vec2.zero };
+    const cases = [_]struct { points: []const Vec2, closed: bool = false }{
+        .{ .points = square[0..3] },
+        .{ .points = &reverse },
+        .{ .points = &square, .closed = true },
+        .{ .points = &repeated },
+    };
+    for (cases) |case| {
+        const closed = case.closed;
+        for ([_]LineJoin{ .bevel, .round, .miter }) |join| {
+            for ([_]LineCap{ .butt, .square, .round }) |cap| {
+                // A limit below one forces bevel fallback even on an exact reversal.
+                const mesh = try expandStrokeToTriangles(case.points, 10, cap, join, 0.5, closed);
+                const segments = if (closed) case.points.len else case.points.len - 1;
+                const corners = if (closed) case.points.len else case.points.len - 2;
+                const fan_size: u32 = if (join == .round) ROUND_SEGMENTS else 1;
+                const cap_size: u32 = if (closed) 0 else switch (cap) {
+                    .butt => 0,
+                    .square => 2,
+                    .round => ROUND_SEGMENTS,
+                };
+                const triangles = 2 * segments + corners * fan_size + 2 * cap_size;
+                try std.testing.expectEqual(triangles * 3, mesh.indices.len);
+                var used: [MAX_STROKE_OUTPUT]bool = @splat(false);
+                for (mesh.indices.constSlice()) |index| {
+                    try std.testing.expect(index < mesh.vertices.len);
+                    used[index] = true;
+                }
+                for (mesh.vertices.constSlice(), 0..) |point, index| {
+                    try std.testing.expect(used[index]);
+                    try std.testing.expect(std.math.isFinite(point.x));
+                    try std.testing.expect(std.math.isFinite(point.y));
+                }
+                if (!closed and cap == .square) {
+                    const indices = mesh.indices.constSlice();
+                    const body_vertices = 2 * case.points.len + corners * fan_size;
+                    try std.testing.expectEqual(body_vertices - 1, indices[indices.len - 1]);
+                }
+            }
+        }
+    }
+}
+
+test "stroke triangle limits include the closing segment and caps" {
+    var points: [MAX_STROKE_INPUT + 1]Vec2 = undefined;
+    // Sample a rectangle without duplicating endpoints so no miter falls back to bevel.
+    const side = @divExact(MAX_STROKE_INPUT, 4);
+    for (0..side) |index| {
+        const distance: f32 = @floatFromInt(index);
+        points[index] = Vec2.init(distance, 0);
+        points[side + index] = Vec2.init(side, distance);
+        points[2 * side + index] = Vec2.init(side - distance, side);
+        points[3 * side + index] = Vec2.init(0, side - distance);
+    }
+    points[MAX_STROKE_INPUT] = Vec2.zero;
+    const full = points[0..MAX_STROKE_INPUT];
+    const mesh = try expandStrokeToTriangles(full, 2, .butt, .miter, 4, true);
+    try std.testing.expectEqual(MAX_STROKE_OUTPUT, mesh.vertices.len);
+    try std.testing.expectEqual(MAX_STROKE_INDICES, mesh.indices.len);
+
+    try std.testing.expectError(
+        error.TooManyOutputPoints,
+        expandStrokeToTriangles(full, 2, .butt, .bevel, 4, true),
+    );
+    try std.testing.expectError(
+        error.TooManyOutputPoints,
+        expandStrokeToTriangles(full, 2, .square, .miter, 4, false),
+    );
+    try std.testing.expectError(
+        error.TooManyInputPoints,
+        expandStrokeToTriangles(&points, 2, .butt, .miter, 4, false),
+    );
+    for (0..2) |count| {
+        try std.testing.expectError(
+            error.DegeneratePath,
+            expandStrokeToTriangles(points[0..count], 2, .butt, .miter, 4, false),
+        );
+    }
 }
