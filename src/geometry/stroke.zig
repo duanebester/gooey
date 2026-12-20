@@ -151,8 +151,12 @@ pub fn expandStrokeToTriangles(
         .{ .starts = starts[0..n] },
     );
 
-    for (left_offsets.constSlice()) |point| try appendPoint(&result.vertices, point);
-    for (right_offsets.constSlice()) |point| try appendPoint(&result.vertices, point);
+    // Each side occupies at most half the output. Copy both contiguous spans once.
+    result.vertices.len = left_offsets.len + right_offsets.len;
+    std.debug.assert(result.vertices.len <= MAX_STROKE_OUTPUT);
+    const vertices = result.vertices.slice();
+    @memcpy(vertices[0..left_offsets.len], left_offsets.constSlice());
+    @memcpy(vertices[left_offsets.len..], right_offsets.constSlice());
     const right_start: u32 = @intCast(left_offsets.len);
     try triangulate_offsets(&result, starts[0..n], right_start, closed);
 
@@ -480,6 +484,10 @@ fn generateOffsetPoints(
 
     const n = points.len;
 
+    // Adjacent joins share a segment. Carry its normal in a register rather than
+    // normalizing both edges at every point. Only closed paths have a seam.
+    var normal = if (closed) segmentNormal(points[n - 1], points[0]) else Vec2.zero;
+    const seam = normal;
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const curr = points[i];
@@ -490,44 +498,24 @@ fn generateOffsetPoints(
             };
         }
 
-        const has_prev = (i > 0) or closed;
-        const has_next = (i < n - 1) or closed;
-
-        var prev_normal: Vec2 = undefined;
-        var next_normal: Vec2 = undefined;
-
-        if (has_prev) {
-            const prev_idx = if (i > 0) i - 1 else n - 1;
-            const prev = points[prev_idx];
-            prev_normal = segmentNormal(prev, curr);
-        }
-
-        if (has_next) {
-            const next_idx = if (i < n - 1) i + 1 else 0;
-            const next = points[next_idx];
-            next_normal = segmentNormal(curr, next);
-        }
-
-        if (!has_prev) {
-            const offset = next_normal.scale(half_width);
-            try appendPointToHalf(left_offsets, curr.add(offset));
-            try appendPointToHalf(right_offsets, curr.sub(offset));
-            continue;
-        }
-
-        if (!has_next) {
-            const offset = prev_normal.scale(half_width);
-            try appendPointToHalf(left_offsets, curr.add(offset));
-            try appendPointToHalf(right_offsets, curr.sub(offset));
-            continue;
+        const previous = normal;
+        normal = if (i + 1 < n) segmentNormal(curr, points[i + 1]) else seam;
+        if (!closed) {
+            if (i == 0 or i + 1 == n) {
+                const edge = if (i == 0) normal else previous;
+                const offset = edge.scale(half_width);
+                try appendPointToHalf(left_offsets, curr.add(offset));
+                try appendPointToHalf(right_offsets, curr.sub(offset));
+                continue;
+            }
         }
 
         try addJoinPoints(
             left_offsets,
             right_offsets,
             curr,
-            prev_normal,
-            next_normal,
+            previous,
+            normal,
             half_width,
             join,
             miter_limit,
