@@ -164,7 +164,9 @@ const Packer = struct {
     }
 
     fn packSprite(self: *Packer, sprite: *const records.Sprite, clip: *const ClipEdges) void {
-        // Cull before the atlas switch, so the switch feeds claim directly.
+        // Cull before the atlas switch, so the switch feeds claim directly. The assert keeps
+        // the switch's check on unemitted atlases for sprites the cull drops.
+        assert(sprite.atlas != .glyph_color);
         if (outside(sprite.bounds, clip.sprite_edges)) return;
         const target = self.target;
         const pipeline: Pipeline, const pool: Pool = switch (sprite.atlas) {
