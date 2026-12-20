@@ -1233,6 +1233,39 @@ without debugger headroom. It never resizes pools. Exercise your busiest screens
 the workload after changing a limit: the session peak is a starting point, not a bound on
 future use.
 
+### Dump the element tree without a window
+
+In Debug and ReleaseSafe, every app accepts `--tree PATH` (`-` writes to stdout). It runs the
+app headless at 2x scale, settles the first frame on a virtual clock, writes each element with
+its bounds, sizing, text and handlers, then the accessibility tree, and exits. It needs no
+display or GPU, so an agent can check a layout change by reading text. Images decode before the
+dump; jobs never run, and the header counts them in `jobs_pending`. The output is the same on
+every run, though bounds depend on the platform's fonts; this is macOS:
+
+```bash
+zig build run-counter -- --tree -
+```
+
+```text
+tree 580x350@2.00 frame=1 nodes=26 jobs_pending=0
+  box (0.00 0.00 580.00 350.00) w=fixed:580 h=fixed:350 column
+    box (0.00 0.00 580.00 350.00) w=grow h=grow column pad=32,32,32,32 bg=#24273aff
+      box (32.00 64.81 516.00 220.38) w=grow[<=560] h=fit column gap=20
+        box (32.00 64.81 516.00 32.00) w=grow h=fit row gap=8
+          text (32.00 67.69 80.19 26.25) "Counter"
+  ...
+a11y
+  button (442.63 64.81 26.22 32.00) name="1"
+```
+
+Add `--size WIDTHxHEIGHT` (in points) and `--scale FACTOR` to lay out another window, such as
+`--tree - --size 360x480 --scale 1`. The dump refuses a size below the app's `min_width` or
+`min_height`, or one whose pixels exceed `ResourceLimits.window`, since no window could show
+it. Without `--tree`, the app receives these flags unchanged.
+
+Boxes with `.source = @src()` end with `src=file.zig:line`. Text longer than 80 bytes is cut
+and shows how many bytes it left out.
+
 `gooey.log` works on native and WASM without configuration:
 
 ```zig

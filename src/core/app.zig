@@ -6,6 +6,7 @@ const element = @import("element.zig");
 const window_mod = @import("window.zig");
 const tick_mod = @import("tick.zig");
 const debugger = @import("debugger.zig");
+const tree_dump = @import("tree_dump.zig");
 const lifecycle = @import("lifecycle.zig");
 const cx_mod = @import("cx.zig");
 const keymap_mod = @import("keymap.zig");
@@ -412,6 +413,9 @@ pub fn App(
                     "Windows, and the web"),
             };
             comptime shader_mod.requireSources(config.shaders, hostBackend());
+            if (comptime debugger.enabled) {
+                if (try tree_dump.run(Self, init)) return;
+            }
             const self = try init.gpa.create(Self);
             defer init.gpa.destroy(self);
             self.process = .{ .io = init.io, .environ = init.environ_map };

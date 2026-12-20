@@ -1,7 +1,7 @@
 //! Bounded headless scripts. See docs/simulation.md for the resource sketch.
 const std = @import("std");
 const assert = std.debug.assert;
-const backend = @import("test_backend.zig");
+const tick = @import("../core/tick.zig");
 const input = @import("../input/mod.zig");
 const records = @import("../core/records.zig");
 const Window = @import("../core/window.zig").Window;
@@ -82,9 +82,9 @@ pub fn simulate(comptime App: type, seed: u64, comptime steps: []const Step) !vo
 fn settle(app: anytype, now_ns: u64) !void {
     assert(app.guard.lifecycle == .running);
     assert(now_ns >= app.window.now_ns);
-    for (0..backend.quiescence_round_max) |_| {
+    for (0..tick.quiescence_round_max) |_| {
         app.tick(now_ns);
-        if (backend.busy_reason(&app.window, now_ns) == null) return;
+        if (tick.busyReason(&app.window, now_ns) == null) return;
     }
     return error.SimulationNotIdle;
 }
