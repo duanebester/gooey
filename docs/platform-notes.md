@@ -54,11 +54,16 @@ a redraw. Other hosts rebuild at display rate while a frame holds a pulse, as
 | macOS (Metal) | Yes: the display link keeps running and `FramePresenter` redraws |
 | Web (WebGPU) | Yes: each animation frame checks for changes |
 | iOS (Metal) | Yes: as on macOS |
-| Linux (Vulkan, CPU, fbdev, EVE) | No |
+| Linux Wayland (Vulkan, CPU) | Yes: the render thread redraws each changed step |
+| Linux (fbdev, EVE) | No |
 | Windows (Vulkan, DX11) | No |
+
+The Linux Wayland host waits for the compositor's frame callback before each pulse redraw,
+without the 50 ms timeout a built frame gets, so a window the compositor stops drawing
+stops animating.
 
 Remaining work:
 
-- [ ] Linux and Windows: redraw the last packed frame on a vsync-paced timer while
+- [ ] Windows: redraw the last packed frame on a vsync-paced timer while
   `packed_frame.pulse_count > 0`, then set `redraws_pulses`.
 - [ ] Move quads and sprites onto pulses, for loaders drawn as boxes or icons.

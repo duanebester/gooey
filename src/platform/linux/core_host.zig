@@ -17,6 +17,7 @@ const core_handler = @import("../../core/handler.zig");
 const core_limits = @import("../../core/limits.zig");
 const backend = @import("../../core/backend.zig");
 const records = @import("../../core/records.zig");
+const shader_mod = @import("../../core/shader.zig");
 
 const assert = std.debug.assert;
 
@@ -133,6 +134,9 @@ pub const Host = struct {
     frame_callback: ?*wayland.Callback,
     frame_callback_deadline_ns: u64,
     presented_ns: ?u64,
+    /// The shown frame's clear color, owned by the render thread like `packed_frame`;
+    /// null until the first frame is drawn. A pulse redraw reuses it.
+    shown_clear: ?records.Color,
     surface_width: u32,
     surface_height: u32,
     surface_scale: f32,
@@ -176,6 +180,7 @@ pub const Host = struct {
         self.frame_callback = null;
         self.frame_callback_deadline_ns = 0;
         self.presented_ns = null;
+        self.shown_clear = null;
         self.surface_width = self.window.width_px;
         self.surface_height = self.window.height_px;
         self.surface_scale = @floatCast(self.window.scale_factor);
@@ -240,6 +245,7 @@ pub const Host = struct {
         self.window.setUserData(self);
         self.window.setCloseCallback(onClose);
         self.core.presenter = .{ .context = self, .draw = draw };
+        self.core.redraws_pulses = true;
         self.core.file_dialog = .{ .context = self, .open = openDialog };
         self.core.bindWake(.{ .context = self, .wake = scheduleTickErased });
         self.core.clipboard.service = .{
@@ -520,13 +526,25 @@ pub const Host = struct {
         self.ime_rect = null;
     }
 
+    /// A built frame waits at most `frame_callback_timeout_ms` for the compositor; a pulse
+    /// redraw waits for the frame callback itself, so a hidden window stops animating.
     fn presentDue(self: *const Host) bool {
-        if (!self.core.frame_in_flight.load(.acquire)) return false;
+        const in_flight = self.core.frame_in_flight.load(.acquire);
+        if (!in_flight and !self.pulsing()) return false;
         if (cpu_renderer and !self.window.renderer.hasFreeSlot()) return false;
         const now_ns = self.nowNs();
         if (now_ns < self.pacedNs()) return false;
         if (self.frame_callback == null) return true;
+        if (!in_flight) return false;
         return now_ns >= self.frame_callback_deadline_ns;
+    }
+
+    /// Whether the shown frame has pulsed meshes to redraw. Render thread only: it packs
+    /// and draws `packed_frame`, so it reads the frame without synchronization.
+    fn pulsing(self: *const Host) bool {
+        if (self.shown_clear == null) return false;
+        assert(self.core.packed_frame.pulse_count <= self.core.packed_frame.mesh_count);
+        return self.core.packed_frame.pulse_count > 0;
     }
 
     fn pacedNs(self: *const Host) u64 {
@@ -537,19 +555,40 @@ pub const Host = struct {
     }
 
     fn presentFrame(self: *Host) void {
-        assert(self.core.frame_in_flight.load(.acquire));
+        const in_flight = self.core.frame_in_flight.load(.acquire);
+        assert(in_flight or self.pulsing());
+        const now_ns = self.nowNs();
+        if (!in_flight and !self.advancePulses(now_ns)) {
+            // Nothing changed, so nothing is drawn or committed. A frame callback must not
+            // be requested either: one on a surface that never commits never fires.
+            self.presented_ns = now_ns;
+            return;
+        }
         if (self.frame_callback) |callback| wayland.callbackDestroy(callback);
         self.frame_callback = wayland.surfaceFrame(self.surface_wrapper);
         if (self.frame_callback) |callback| {
             _ = wayland.callbackAddListener(callback, &frame_callback_listener, self);
         }
         const timeout_ns = @as(u64, frame_callback_timeout_ms) * std.time.ns_per_ms;
-        const now_ns = self.nowNs();
         self.frame_callback_deadline_ns = now_ns + timeout_ns;
         self.presented_ns = now_ns;
-        core_tick.presentBuilt(self.core);
+        if (in_flight) {
+            core_tick.presentBuilt(self.core);
+            assert(!self.core.frame_in_flight.load(.acquire));
+            self.scheduleTick();
+        } else {
+            drawPacked(self, &self.core.packed_frame, self.shown_clear.?);
+            assert(self.core.render_phase == .idle);
+        }
+    }
+
+    /// Advances the shown frame's pulsed meshes to `now_ns` without a rebuild: one alpha
+    /// write per pulsed mesh. Returns whether any alpha changed; a stepped pulse such as
+    /// the spinner's changes every 75 ms, so most display frames need no redraw.
+    fn advancePulses(self: *Host, now_ns: u64) bool {
         assert(!self.core.frame_in_flight.load(.acquire));
-        self.scheduleTick();
+        assert(self.core.render_phase == .idle);
+        return self.core.packed_frame.animate(shader_mod.timeSeconds(now_ns));
     }
 
     fn renderWait(self: *Host) bool {
@@ -589,10 +628,15 @@ pub const Host = struct {
     }
 
     fn renderTimeoutMs(self: *const Host) i32 {
-        if (!self.core.frame_in_flight.load(.acquire)) return -1;
+        const in_flight = self.core.frame_in_flight.load(.acquire);
+        if (!in_flight and !self.pulsing()) return -1;
         if (cpu_renderer and !self.window.renderer.hasFreeSlot()) return -1;
         var wake_ns = self.pacedNs();
-        if (self.frame_callback != null) wake_ns = @max(wake_ns, self.frame_callback_deadline_ns);
+        if (self.frame_callback != null) {
+            // The frame callback arrives on the display fd, which the poll watches.
+            if (!in_flight) return -1;
+            wake_ns = @max(wake_ns, self.frame_callback_deadline_ns);
+        }
         const now_ns = self.nowNs();
         if (now_ns >= wake_ns) return 0;
         const remaining_ms = std.math.divCeil(u64, wake_ns - now_ns, std.time.ns_per_ms) catch
@@ -709,12 +753,25 @@ fn draw(
     const uploads = host.core.resources.atlas_uploads;
     backend.uploadPendingAtlases(renderer, uploads, host.core.atlas_consumer_key);
     backend.checkCapabilities(renderer.capabilities(), packed_frame);
+    drawPacked(host, packed_frame, clear);
+    host.shown_clear = clear;
+    assert(host.core.render_phase == .draw);
+}
+
+/// Draws a packed frame at the host's viewport, for a built frame or a pulse redraw.
+fn drawPacked(
+    host: *Host,
+    packed_frame: *const core_window.PackedFrame,
+    clear: records.Color,
+) void {
+    assert(packed_frame.draw_count <= packed_frame.draws.len);
+    assert(host.viewport.scale_factor > 0);
+    const renderer = &host.window.renderer;
     if (cpu_renderer) assert(renderer.hasFreeSlot());
     renderer.draw(packed_frame, host.viewport, clear);
     if (!cpu_renderer and renderer.swapchain_needs_recreate) {
         renderer.draw(packed_frame, host.viewport, clear);
     }
-    assert(host.core.render_phase == .draw);
 }
 
 fn onClose(window: *PlatformWindow) bool {
