@@ -38,14 +38,21 @@ pub fn pack(frame: *const records.Frame, packed_frame: *PackedFrame) void {
     assert(packed_frame.triangle_count * 3 <= triangle_points);
 }
 
-/// A packed clip resolved to the edges culling compares against.
+/// Left, top, right and bottom, in one vector so a cull is a single compare.
+const Edges = @Vector(4, f32);
+
+/// A packed clip resolved once per push and pop to the edges culling compares against.
 const ClipEdges = struct {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
+    /// The clip's slot in the packed frame, which every draw under it records.
+    index: u32,
+    edges: Edges,
+    /// Widened by the sprite fringe here rather than widening every sprite.
+    sprite_edges: Edges,
     empty: bool,
 };
+
+/// Sprite shaders widen the quad by one logical pixel of antialiasing fringe.
+const sprite_fringe: f32 = 1;
 
 const Packer = struct {
     target: *PackedFrame,
@@ -70,7 +77,7 @@ const Packer = struct {
                 },
                 .quad => |*quad| if (!clip.empty) self.packQuad(quad, &clip),
                 .sprite => |*sprite| if (!clip.empty) self.packSprite(sprite, &clip),
-                .mesh => |*mesh| if (!clip.empty) self.packMesh(mesh),
+                .mesh => |*mesh| if (!clip.empty) self.packMesh(mesh, &clip),
                 .custom => |*custom| if (!clip.empty) self.packCustom(custom, &clip),
                 .texture => |*texture| if (!clip.empty) self.packTexture(texture, &clip),
             }
@@ -87,14 +94,16 @@ const Packer = struct {
     }
 
     fn currentClipEdges(self: *const Packer) ClipEdges {
-        const clip = self.target.clips[self.currentClip()];
+        const index = self.currentClip();
+        const clip = self.target.clips[index];
         assert(clip[2] >= 0);
         assert(clip[3] >= 0);
+        const edges: Edges = .{ clip[0], clip[1], clip[0] + clip[2], clip[1] + clip[3] };
+        const fringe: Edges = .{ -sprite_fringe, -sprite_fringe, sprite_fringe, sprite_fringe };
         return .{
-            .left = clip[0],
-            .top = clip[1],
-            .right = clip[0] + clip[2],
-            .bottom = clip[1] + clip[3],
+            .index = index,
+            .edges = edges,
+            .sprite_edges = edges + fringe,
             .empty = clip[2] == 0 or clip[3] == 0,
         };
     }
@@ -137,7 +146,7 @@ const Packer = struct {
         assert(quad.blur >= 0);
         assert(quad.border.width >= 0);
         const bounds = quad.bounds;
-        if (outside(drawnExtent(quad), clip)) return;
+        if (outside(drawnExtent(quad), clip.edges)) return;
         claim(target, if (quad.blur > 0) .shadows else .quads);
         const width = quad.border.width;
         const radii = quad.corners;
@@ -150,11 +159,13 @@ const Packer = struct {
             .offset = .{ quad.offset_x, quad.offset_y },
             .blur = quad.blur,
         };
-        self.appendDraw(.quad, 0, target.quad_count);
+        self.appendDraw(.quad, 0, target.quad_count, clip);
         target.quad_count += 1;
     }
 
     fn packSprite(self: *Packer, sprite: *const records.Sprite, clip: *const ClipEdges) void {
+        // Cull before the atlas switch, so the switch feeds claim directly.
+        if (outside(sprite.bounds, clip.sprite_edges)) return;
         const target = self.target;
         const pipeline: Pipeline, const pool: Pool = switch (sprite.atlas) {
             .glyph => .{ .glyph, .glyphs },
@@ -166,7 +177,6 @@ const Packer = struct {
             }),
         };
         const bounds = sprite.bounds;
-        if (outside(drawnSpriteExtent(sprite), clip)) return;
         claim(target, pool);
         const uv = sprite.uv;
         const radii = sprite.corners;
@@ -183,11 +193,11 @@ const Packer = struct {
             .grayscale = sprite.grayscale,
             .opacity = sprite.opacity,
         };
-        self.appendDraw(pipeline, 0, target.sprite_count);
+        self.appendDraw(pipeline, 0, target.sprite_count, clip);
         target.sprite_count += 1;
     }
 
-    fn packMesh(self: *Packer, mesh: *const records.Mesh) void {
+    fn packMesh(self: *Packer, mesh: *const records.Mesh, clip: *const ClipEdges) void {
         const target = self.target;
         assert(mesh.range.count > 0);
         assert(mesh.range.first + mesh.range.count <= target.mesh_points.len);
@@ -204,7 +214,7 @@ const Packer = struct {
             target.triangle_count += @divExact(mesh.range.count, 3);
             assert(target.triangle_count <= target.edge_modes.len);
             const path_index = target.counts[@backingInt(Pool.triangle_meshes)] - 1;
-            const fill = fillHash(mesh.fill, target.clips[self.currentClip()]);
+            const fill = fillHash(mesh.fill, target.clips[clip.index]);
             insertEdges(target, mesh.range, @intCast(path_index), fill);
         }
         target.meshes[target.mesh_count] = .{
@@ -224,7 +234,7 @@ const Packer = struct {
             };
             target.pulse_count += 1;
         }
-        self.appendDraw(pipeline, 0, target.mesh_count);
+        self.appendDraw(pipeline, 0, target.mesh_count, clip);
         target.mesh_count += 1;
     }
 
@@ -234,7 +244,7 @@ const Packer = struct {
         assert(custom.opacity <= 1);
         assert(custom.shader < target.limits.shader_count_max);
         assert((@as(u64, custom.params_slot) + 1) * target.params_stride <= target.params.len);
-        if (outside(custom.bounds, clip)) return;
+        if (outside(custom.bounds, clip.edges)) return;
         if (custom.opacity == 0) return;
         claim(target, .customs);
         const bounds = custom.bounds;
@@ -245,7 +255,7 @@ const Packer = struct {
             .opacity = custom.opacity,
             .params_index = custom.params_slot,
         };
-        self.appendDraw(.custom, custom.shader, target.custom_count);
+        self.appendDraw(.custom, custom.shader, target.custom_count, clip);
         target.custom_count += 1;
     }
 
@@ -258,7 +268,7 @@ const Packer = struct {
         assert(texture.uv.x + texture.uv.width <= 1);
         assert(texture.uv.y >= 0);
         assert(texture.uv.y + texture.uv.height <= 1);
-        if (outside(texture.bounds, clip)) return;
+        if (outside(texture.bounds, clip.edges)) return;
         if (texture.opacity == 0) return;
         if (target.texture_count == target.textures.len) failTexturePool(target);
         const bounds = texture.bounds;
@@ -273,15 +283,24 @@ const Packer = struct {
             .quarter_turns = texture.quarter_turns,
         };
         target.texture_mask |= @as(u16, 1) << @intCast(texture.slot);
-        self.appendDraw(.texture, texture.slot, target.texture_count);
+        self.appendDraw(.texture, texture.slot, target.texture_count, clip);
         target.texture_count += 1;
         assert(target.texture_mask != 0);
     }
 
-    fn appendDraw(self: *Packer, pipeline: Pipeline, shader: u8, first: u32) void {
+    /// Takes the clip packRecords resolved, rather than walking the clip stack again for
+    /// every instance.
+    fn appendDraw(
+        self: *Packer,
+        pipeline: Pipeline,
+        shader: u8,
+        first: u32,
+        clip_edges: *const ClipEdges,
+    ) void {
         const target = self.target;
-        const clip = self.currentClip();
-        assert(!self.currentClipEdges().empty);
+        const clip = clip_edges.index;
+        assert(clip == self.currentClip());
+        assert(!clip_edges.empty);
         assert(target.draw_count <= target.draws.len);
         if (pipeline != .custom and pipeline != .texture) assert(shader == 0);
         if (target.draw_count > 0) {
@@ -383,33 +402,21 @@ fn drawnExtent(quad: *const records.Quad) records.Rect {
     };
 }
 
-/// Sprite shaders widen the quad by one logical pixel of antialiasing fringe.
-fn drawnSpriteExtent(sprite: *const records.Sprite) records.Rect {
-    const fringe: f32 = 1;
-    const bounds = sprite.bounds;
+/// A rect is outside when its right or bottom edge lies before the clip's left or top, or
+/// its left or top lies past the clip's right or bottom. One vector compare tests all four
+/// without a branch per edge: every visible instance pays for the test.
+fn outside(bounds: records.Rect, edges: Edges) bool {
     assert(bounds.width >= 0);
     assert(bounds.height >= 0);
-    return .{
-        .x = bounds.x - fringe,
-        .y = bounds.y - fringe,
-        .width = bounds.width + 2 * fringe,
-        .height = bounds.height + 2 * fringe,
-    };
-}
-
-fn outside(bounds: records.Rect, clip: *const ClipEdges) bool {
-    assert(bounds.width >= 0);
-    assert(bounds.height >= 0);
-    assert(clip.left <= clip.right);
-    assert(clip.top <= clip.bottom);
-    const near: @Vector(4, f32) = .{
-        bounds.x + bounds.width,
-        bounds.y + bounds.height,
-        clip.right,
-        clip.bottom,
-    };
-    const far: @Vector(4, f32) = .{ clip.left, clip.top, bounds.x, bounds.y };
-    return @reduce(.Or, near < far);
+    assert(edges[0] <= edges[2]);
+    assert(edges[1] <= edges[3]);
+    const rect: Edges = .{ bounds.x, bounds.y, bounds.width, bounds.height };
+    const swapped = @shuffle(f32, rect, undefined, @Vector(4, i32){ 2, 3, 0, 1 });
+    const far = rect + swapped;
+    const low_lanes: @Vector(4, bool) = .{ true, true, false, false };
+    const near = @select(f32, low_lanes, far, edges);
+    const limit = @select(f32, low_lanes, edges, swapped);
+    return @reduce(.Or, near < limit);
 }
 
 fn fillHash(fill: records.Color, clip: Rect) u32 {
