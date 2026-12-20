@@ -107,11 +107,21 @@ pub const Uniforms = extern struct {
     }
 };
 
+/// Mirrors `Draw` in shaders/packed.glsl: the mesh a mesh draw reads, and where the draw
+/// sits in the frame's paint order for the depth every vertex shader writes.
 pub const PushConstants = extern struct {
     mesh: u32,
+    /// A primitive's sequence number is its buffer index plus this offset.
+    seq_offset: i32,
+    seq_total: u32,
+    /// The opaque prepass reads instance `reverse_sum - index` to walk front to back.
+    reverse_sum: u32,
+    /// `1 / (seq_total + 1)`, computed once so both passes multiply by the same value.
+    depth_scale: f32,
 
     comptime {
-        assert(@sizeOf(PushConstants) == 4);
+        assert(@sizeOf(PushConstants) == 20);
+        assert(@offsetOf(PushConstants, "depth_scale") == 16);
     }
 };
 

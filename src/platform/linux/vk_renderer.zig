@@ -12,6 +12,8 @@ const vk_swapchain = @import("vk_swapchain.zig");
 const vk_buffers = @import("vk_buffers.zig");
 const vk_descriptors = @import("vk_descriptors.zig");
 const vk_draw = @import("vk_draw.zig");
+const vk_depth = @import("vk_depth.zig");
+const vk_timing = @import("vk_timing.zig");
 pub const NativeSurface = @import("vk_surface.zig").NativeSurface;
 
 const PackedFrame = backend.PackedFrame;
@@ -72,6 +74,12 @@ const pipeline_shaders = [pipeline_count]PipelineShaders{
     .{ .vert = spirv("point_instanced.vert"), .frag = spirv("mesh.frag"), .blend = .premultiplied },
 };
 
+const opaque_shaders: PipelineShaders = .{
+    .vert = spirv("opaque.vert"),
+    .frag = spirv("opaque.frag"),
+    .blend = .none,
+};
+
 comptime {
     assert(@backingInt(Pipeline.quad) == 0);
     assert(@backingInt(Pipeline.glyph) == 1);
@@ -112,6 +120,7 @@ pub const VulkanRenderer = struct {
     swapchain_needs_recreate: bool = false,
     render_pass: vk.RenderPass = null,
     framebuffers: [swapchain_image_count_max]vk.Framebuffer = @splat(null),
+    depth: vk_depth.DepthTarget = .{},
 
     window_limits: WindowLimits = undefined,
     size_px: backend.SizePx = .{ .width = 0, .height = 0 },
@@ -119,11 +128,13 @@ pub const VulkanRenderer = struct {
     pipeline_cache: vk.PipelineCache = null,
     pipeline_layout: vk.PipelineLayout = null,
     pipelines: [pipeline_count]vk.Pipeline = @splat(null),
+    opaque_pipeline: vk.Pipeline = null,
     descriptor_layout: vk.DescriptorSetLayout = null,
     descriptor_pool: vk.DescriptorPool = null,
     atlas_sampler: vk.Sampler = null,
 
     command_pool: vk.CommandPool = null,
+    timing: vk_timing.GpuTiming = .{},
 
     frames: [frame_count_max]FrameResources = @splat(.{}),
     frame_count: u32 = 0,
@@ -172,6 +183,13 @@ pub const VulkanRenderer = struct {
 
         try self.initDevice();
         errdefer self.destroyDevice();
+        try self.depth.init(.{
+            .device = self.device,
+            .physical_device = self.physical_device,
+            .mem_properties = &self.mem_properties,
+            .window = &self.window_limits,
+        });
+        errdefer self.depth.deinit(self.device);
         try self.initSwapchainTargets(.{
             .width = surface.size_px.width,
             .height = surface.size_px.height,
@@ -179,6 +197,13 @@ pub const VulkanRenderer = struct {
         errdefer self.destroySwapchainTargets();
         try self.initCommands();
         errdefer self.destroyCommands();
+        try self.timing.init(.{
+            .device = self.device,
+            .physical_device = self.physical_device,
+            .graphics_family = self.graphics_family,
+            .frame_count = self.frame_count,
+        });
+        errdefer self.timing.deinit(self.device);
         try self.initHostReservations();
         errdefer self.destroyHostReservations();
         try self.createAtlasImages(&limits.atlas);
@@ -193,12 +218,12 @@ pub const VulkanRenderer = struct {
         std.log.info(
             "VulkanRenderer initialized: {d}x{d} px (scale {d:.2}), 1 sample per pixel, " ++
                 "frames in flight: {d}, swapchain images: {d}, frame buffers {d} B, " ++
-                "atlas staging {d} B",
+                "atlas staging {d} B, depth {d} B",
             .{
                 self.swapchain_extent.width, self.swapchain_extent.height,
                 surface.scale_factor,        self.frame_count,
                 self.swapchain_image_count,  self.capacity.frameBytes(),
-                self.staging_pool.size,
+                self.staging_pool.size,      self.depth.bytes,
             },
         );
     }
@@ -212,8 +237,10 @@ pub const VulkanRenderer = struct {
         self.destroyFrameBuffers();
         self.destroyAtlasImages();
         self.destroyHostReservations();
+        self.timing.deinit(self.device);
         self.destroyCommands();
         self.destroySwapchainTargets();
+        self.depth.deinit(self.device);
         self.destroyDevice();
         self.native_surface = null;
         self.initialized = false;
@@ -334,6 +361,7 @@ pub const VulkanRenderer = struct {
         assert(frame.command_buffer != null);
         if (self.recording) return frame;
         self.waitFrame(frame);
+        self.timing.collect(self.device, self.current_frame);
         _ = vk.vkResetCommandBuffer(frame.command_buffer, 0);
         const begin_info = vk.CommandBufferBeginInfo{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -418,16 +446,21 @@ pub const VulkanRenderer = struct {
         const cmd = resources.command_buffer;
         const extent = self.swapchain_extent;
         const clear = options.clear;
-        const clear_value = vk.clearColor(clear.r, clear.g, clear.b, clear.a);
+        // Depth 1 lies behind every primitive's paint-order depth.
+        const clear_values = [_]vk.ClearValue{
+            vk.clearColor(clear.r, clear.g, clear.b, clear.a),
+            .{ .depthStencil = .{ .depth = 1.0, .stencil = 0 } },
+        };
         const render_pass_info = vk.RenderPassBeginInfo{
             .sType = vk.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             .pNext = null,
             .renderPass = self.render_pass,
             .framebuffer = self.framebuffers[image_index],
             .renderArea = .{ .offset = .{ .x = 0, .y = 0 }, .extent = extent },
-            .clearValueCount = 1,
-            .pClearValues = (&clear_value)[0..1],
+            .clearValueCount = clear_values.len,
+            .pClearValues = &clear_values,
         };
+        self.timing.begin(cmd, self.current_frame);
         vk.vkCmdBeginRenderPass(cmd, &render_pass_info, vk.VK_SUBPASS_CONTENTS_INLINE);
         const viewport = vk.makeViewport(@floatFromInt(extent.width), @floatFromInt(extent.height));
         vk.vkCmdSetViewport(cmd, 0, 1, (&viewport)[0..1]);
@@ -435,12 +468,14 @@ pub const VulkanRenderer = struct {
             .command = cmd,
             .layout = self.pipeline_layout,
             .pipelines = &self.pipelines,
+            .opaque_pipeline = self.opaque_pipeline,
             .descriptor_set = resources.descriptor_set,
             .extent = extent,
             .scale_x = @as(f32, @floatFromInt(extent.width)) / options.logical_width,
             .scale_y = @as(f32, @floatFromInt(extent.height)) / options.logical_height,
         }, frame);
         vk.vkCmdEndRenderPass(cmd);
+        self.timing.end(cmd, self.current_frame);
     }
 
     fn submit(self: *Self, frame: *const FrameResources, image_index: ?u32) void {
@@ -564,6 +599,7 @@ pub const VulkanRenderer = struct {
             self.device,
             self.render_pass,
             &self.swapchain_image_views,
+            self.depth.view,
             self.swapchain_image_count,
             self.swapchain_extent,
             &self.framebuffers,
@@ -630,11 +666,16 @@ pub const VulkanRenderer = struct {
         const count = self.swapchain_image_count;
         try vk_buffers.createSemaphores(self.device, self.present_semaphores[0..count]);
 
-        self.render_pass = try vk_swapchain.createRenderPass(self.device, self.swapchain_format);
+        self.render_pass = try vk_swapchain.createRenderPass(
+            self.device,
+            self.swapchain_format,
+            self.depth.format,
+        );
         try vk_swapchain.createFramebuffers(
             self.device,
             self.render_pass,
             &self.swapchain_image_views,
+            self.depth.view,
             self.swapchain_image_count,
             self.swapchain_extent,
             &self.framebuffers,
@@ -841,13 +882,25 @@ pub const VulkanRenderer = struct {
             self.descriptor_layout,
         );
         for (&self.pipelines, pipeline_shaders) |*pipeline, shaders| {
-            pipeline.* = try vk_pipelines.createGraphicsPipeline(self.device, self.render_pass, .{
-                .vert_spv = shaders.vert,
-                .frag_spv = shaders.frag,
-                .pipeline_layout = self.pipeline_layout,
-                .blend_mode = shaders.blend,
-            }, self.pipeline_cache);
+            pipeline.* = try self.createPipeline(shaders, .test_only);
         }
+        self.opaque_pipeline = try self.createPipeline(opaque_shaders, .test_write);
+    }
+
+    fn createPipeline(
+        self: *const Self,
+        shaders: PipelineShaders,
+        depth_mode: vk_pipelines.DepthMode,
+    ) !vk.Pipeline {
+        assert(self.pipeline_layout != null);
+        assert(self.render_pass != null);
+        return vk_pipelines.createGraphicsPipeline(self.device, self.render_pass, .{
+            .vert_spv = shaders.vert,
+            .frag_spv = shaders.frag,
+            .pipeline_layout = self.pipeline_layout,
+            .blend_mode = shaders.blend,
+            .depth_mode = depth_mode,
+        }, self.pipeline_cache);
     }
 
     fn destroyPipelines(self: *Self) void {
@@ -855,6 +908,8 @@ pub const VulkanRenderer = struct {
             vk_pipelines.destroyPipeline(self.device, pipeline.*);
             pipeline.* = null;
         }
+        vk_pipelines.destroyPipeline(self.device, self.opaque_pipeline);
+        self.opaque_pipeline = null;
         if (self.pipeline_layout) |layout| vk.vkDestroyPipelineLayout(self.device, layout, null);
         self.pipeline_layout = null;
         if (self.pipeline_cache) |cache| vk.vkDestroyPipelineCache(self.device, cache, null);

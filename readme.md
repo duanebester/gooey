@@ -1427,6 +1427,9 @@ zig build compile-shaders   # only after editing GLSL; needs glslc
 ```
 
 Precompiled SPIR-V is checked in; pass `-Dskip-shader-compile=true` when `glslc` is missing.
+Pass `-Dgpu-timing=true` to log the Vulkan render pass's GPU time (minimum, median, maximum)
+every 120 frames.
+
 The fbdev backend still links FreeType, HarfBuzz, Fontconfig, libpng, and D-Bus. It covers the
 whole panel, reads 16 and 32 bpp framebuffers, takes input from `/dev/input/event*`, and
 completes file dialog requests with `error.FileDialogUnsupported`. Ctrl+Q or Alt+F4 exits.

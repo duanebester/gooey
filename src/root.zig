@@ -260,6 +260,7 @@ test {
         _ = @import("platform/linux/clipboard.zig");
         _ = @import("platform/linux/vk_buffers.zig");
         _ = @import("platform/linux/vk_renderer.zig");
+        _ = @import("platform/linux/vk_timing.zig");
     }
 }
 
