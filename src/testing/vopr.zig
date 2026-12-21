@@ -1113,7 +1113,7 @@ fn SimulationWithKinds(
                     return .present;
                 }
                 if (busyReason(win, self.driver.now_ns) != null) return .tick_main;
-                return self.model.generateSettled(smith, win);
+                return self.model.generateSettled(smith, win, self.driver.now_ns);
             }
             return self.generate_swarm(smith);
         }

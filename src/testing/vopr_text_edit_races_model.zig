@@ -178,7 +178,7 @@ pub const Model = struct {
         return .present;
     }
 
-    pub fn generateSettled(self: *const Model, smith: *Smith, window: *Window) Action {
+    pub fn generateSettled(self: *const Model, smith: *Smith, window: *Window, _: u64) Action {
         assert(self.pending == null);
         assert(!window.awaiting_flip);
         if (self.phase == .empty) return advance(window);
