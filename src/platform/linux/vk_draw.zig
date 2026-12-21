@@ -240,8 +240,13 @@ fn pushConstants(target: *const Target, constants: *const vk_types.PushConstants
     );
 }
 
-/// `constants` carries the draw's sequence offset; each mesh's own index selects both its
-/// record and, through that offset, its depth.
+/// `constants` carries the draw's sequence offset. A strip or point cloud uses the instance
+/// index for its own segments or points, so it records one draw per mesh, and its index
+/// in `constants.mesh` selects both its record and, through that offset, its depth.
+/// Consecutive triangle meshes with equal vertex counts share one instanced draw: the
+/// instance index is the mesh index, so each instance reads its own mesh and paint-order
+/// depth. Spinners paint 12 equal circles with distinct pulses, which emit cannot merge,
+/// so a screen of spinners records a few draws instead of one per circle.
 fn recordMeshes(
     target: *const Target,
     frame: *const PackedFrame,
@@ -250,18 +255,18 @@ fn recordMeshes(
 ) u32 {
     const meshes = frame.drawRange(draw, .mesh);
     assert(meshes.len == draw.count);
+    assert(meshes.len > 0);
+    if (draw.pipeline == .triangles) {
+        // The shader reads the mesh index from gl_InstanceIndex, not constants.mesh.
+        pushConstants(target, constants);
+        return recordTriangleBatches(target, frame, draw);
+    }
     for (meshes, draw.first..) |*mesh, index| {
         assert(mesh.count > 0);
         assert(mesh.first + mesh.count <= frame.mesh_points.len);
         constants.mesh = @intCast(index);
         pushConstants(target, constants);
         switch (draw.pipeline) {
-            .triangles => {
-                assert(mesh.count % 3 == 0);
-                assert(mesh.edge_first + @divExact(mesh.count, 3) <= frame.triangle_count);
-                const vertex_count = mesh_edges.draw_vertex_count(mesh.count);
-                vk.vkCmdDraw(target.command, vertex_count, 1, 0, 0);
-            },
             .strip_expanded => {
                 assert(mesh.count >= 2);
                 vk.vkCmdDraw(target.command, instance_vertex_count, mesh.count - 1, 0, 0);
@@ -269,10 +274,49 @@ fn recordMeshes(
             .point_instanced => {
                 vk.vkCmdDraw(target.command, instance_vertex_count, mesh.count, 0, 0);
             },
-            .quad, .glyph, .svg, .image, .custom, .texture => unreachable,
+            .triangles, .quad, .glyph, .svg, .image, .custom, .texture => unreachable,
         }
     }
     return draw.count;
+}
+
+/// Returns the draw calls: one per run of equal vertex counts.
+fn recordTriangleBatches(
+    target: *const Target,
+    frame: *const PackedFrame,
+    draw: *const packed_mod.Draw,
+) u32 {
+    assert(draw.pipeline == .triangles);
+    const meshes = frame.drawRange(draw, .mesh);
+    const mesh_count: u32 = @intCast(meshes.len);
+    var draw_calls: u32 = 0;
+    var start: u32 = 0;
+    while (start < mesh_count) {
+        const count = triangleBatchCount(meshes[start..]);
+        assert(count <= mesh_count - start);
+        // Every instance indexes its own points and edge modes: check each one, not
+        // only the batch's first, since the GPU does no bounds checks.
+        for (meshes[start..][0..count]) |*mesh| {
+            assert(mesh.first + mesh.count <= frame.mesh_points.len);
+            assert(mesh.edge_first + @divExact(mesh.count, 3) <= frame.triangle_count);
+        }
+        const vertex_count = mesh_edges.draw_vertex_count(meshes[start].count);
+        vk.vkCmdDraw(target.command, vertex_count, count, 0, draw.first + start);
+        start += count;
+        draw_calls += 1;
+    }
+    assert(start == mesh_count);
+    assert(draw_calls <= mesh_count);
+    return draw_calls;
+}
+
+fn triangleBatchCount(meshes: []const packed_mod.Mesh) u32 {
+    assert(meshes.len > 0);
+    assert(meshes[0].count % 3 == 0);
+    var count: u32 = 1;
+    while (count < meshes.len and meshes[count].count == meshes[0].count) count += 1;
+    assert(count <= meshes.len);
+    return count;
 }
 
 fn scissorRect(clip: packed_mod.Rect, target: *const Target) ?vk.Rect2D {
@@ -284,4 +328,21 @@ fn scissorRect(clip: packed_mod.Rect, target: *const Target) ?vk.Rect2D {
         .offset = .{ .x = @intCast(rect.x), .y = @intCast(rect.y) },
         .extent = .{ .width = rect.width, .height = rect.height },
     };
+}
+
+// A batch must end exactly where the vertex count changes, in either direction, and cover
+// the whole run when nothing changes. A count of one on a lone different mesh catches a
+// split that runs one past the boundary.
+test "triangle batches end at the first mesh with a different vertex count" {
+    var meshes: [8]packed_mod.Mesh = undefined;
+    for (&meshes) |*mesh| mesh.count = 63;
+    try std.testing.expectEqual(@as(u32, 8), triangleBatchCount(&meshes));
+    try std.testing.expectEqual(@as(u32, 1), triangleBatchCount(meshes[7..]));
+    meshes[3].count = 3;
+    meshes[5].count = 66;
+    try std.testing.expectEqual(@as(u32, 3), triangleBatchCount(&meshes));
+    try std.testing.expectEqual(@as(u32, 1), triangleBatchCount(meshes[3..]));
+    try std.testing.expectEqual(@as(u32, 1), triangleBatchCount(meshes[4..]));
+    try std.testing.expectEqual(@as(u32, 1), triangleBatchCount(meshes[5..]));
+    try std.testing.expectEqual(@as(u32, 2), triangleBatchCount(meshes[6..]));
 }

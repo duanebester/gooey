@@ -37,9 +37,10 @@ layout(std430, set = 0, binding = 3) readonly buffer MeshPoints { vec2 mesh_poin
 layout(std430, set = 0, binding = 4) readonly buffer EdgeModes { uint triangle_edge_modes[]; };
 layout(set = 0, binding = 5) uniform Viewport { vec2 size; } viewport;
 // vk_types.PushConstants. A primitive's sequence number is its position in paint order
-// across the frame: an instance's is its index plus seq_offset, a mesh's is draw.mesh
-// plus seq_offset. The opaque prepass reads instance reverse_sum - index, so it walks a
-// draw front to back.
+// across the frame: an instance's is its index plus seq_offset, and a triangle mesh is an
+// instance indexed by its mesh index. A strip's or point cloud's is draw.mesh plus
+// seq_offset. The opaque prepass reads instance reverse_sum - index, so it walks a draw
+// front to back.
 layout(push_constant) uniform Draw {
     uint mesh;
     int seq_offset;
