@@ -32,9 +32,12 @@ vec2 corner_shift(uint k, uint modes, vec2 normals[3]) {
     return shift;
 }
 
+// Each instance is one mesh of a batch with equal vertex counts: the draw's first
+// instance is its first mesh's index.
 void main() {
-    Mesh mesh = meshes[draw.mesh];
-    float depth = mesh_depth();
+    uint mesh_index = uint(gl_InstanceIndex);
+    Mesh mesh = meshes[mesh_index];
+    float depth = instance_depth(mesh_index);
     uint triangle = uint(gl_VertexIndex) / triangle_draw_vertex_count;
     uint slot = uint(gl_VertexIndex) - triangle * triangle_draw_vertex_count;
     uint first = mesh.first + triangle * 3u;
