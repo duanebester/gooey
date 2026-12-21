@@ -27,7 +27,21 @@ pub const Compiled = struct {
     action: u64,
     arg: u64,
     context: u64,
+    // A rolling mask of the last eight keys, including this entry, fits in existing padding.
+    // A collision only costs an exact comparison. Manual tables always take the exact path.
+    recent_keys: u32 = std.math.maxInt(u32),
 };
+
+const keys_per_group = 8;
+
+comptime {
+    assert(@sizeOf(Compiled) <= 32);
+}
+
+fn key_bit(key: input.KeyCode) u32 {
+    const bit: u5 = @truncate(@backingInt(key));
+    return @as(u32, 1) << bit;
+}
 
 pub const Tables = struct {
     mac: []const Compiled,
@@ -61,6 +75,11 @@ pub fn compile(
             }
             table[count] = compileOne(binding, convention);
             count += 1;
+            var mask: u32 = 0;
+            for (table[count -| keys_per_group..count]) |*entry| {
+                mask |= key_bit(entry.keystroke.key);
+            }
+            table[count - 1].recent_keys = mask;
         }
         assert(count == table.len);
         const final = table;
@@ -113,37 +132,25 @@ pub fn match(
     key: *const input.KeyEvent,
     path_has_context: anytype,
 ) ?Match {
-    // Most entries miss on key alone. Share one loop branch across four adjacent entries
-    // without changing last-binding priority. At most table.len probes, no extra storage.
-    const group = 4;
+    // Each probe consumes one entry or skips eight proven misses. Scan backwards so that
+    // context fallback and unbind keep their priority, including in a slice of the table.
+    const bit = key_bit(key.key);
     var index = table.len;
-    while (index >= group) {
-        inline for (0..group) |_| {
-            index -= 1;
-            const binding = &table[index];
-            if (matches(binding, key, path_has_context)) return resolve_match(binding);
-        }
-    }
-    assert(index < group);
     while (index > 0) {
+        const binding = &table[index - 1];
+        assert(binding.action != 0);
+        assert(binding.recent_keys & key_bit(binding.keystroke.key) != 0);
+        if (binding.recent_keys & bit == 0) {
+            index -|= keys_per_group;
+            continue;
+        }
         index -= 1;
-        const binding = &table[index];
-        if (matches(binding, key, path_has_context)) return resolve_match(binding);
+        if (!binding.keystroke.matches(key.key, key.modifiers)) continue;
+        if (binding.context != 0 and !path_has_context.contains(binding.context)) continue;
+        if (binding.action == unbind) return null;
+        return .{ .action = binding.action, .arg = binding.arg };
     }
-    assert(index == 0);
     return null;
-}
-
-inline fn matches(binding: *const Compiled, key: *const input.KeyEvent, path: anytype) bool {
-    assert(binding.action != 0);
-    if (!binding.keystroke.matches(key.key, key.modifiers)) return false;
-    return binding.context == 0 or path.contains(binding.context);
-}
-
-fn resolve_match(binding: *const Compiled) ?Match {
-    assert(binding.action != 0);
-    if (binding.action == unbind) return null;
-    return .{ .action = binding.action, .arg = binding.arg };
 }
 
 test "the last matching binding wins and contexts gate their bindings" {
@@ -154,6 +161,11 @@ test "the last matching binding wins and contexts gate their bindings" {
         .{ .keys = "cmd-a", .action = element.action(Undo) },
         .{ .keys = "cmd-b", .action = element.action(Undo) },
         .{ .keys = "cmd-c", .action = element.action(Undo) },
+        .{ .keys = "cmd-d", .action = element.action(Undo) },
+        .{ .keys = "cmd-e", .action = element.action(Undo) },
+        .{ .keys = "cmd-f", .action = element.action(Undo) },
+        .{ .keys = "cmd-g", .action = element.action(Undo) },
+        .{ .keys = "cmd-h", .action = element.action(Undo) },
         .{ .keys = "cmd-z", .action = element.action(EditorUndo), .key_context = .named("Editor") },
     }, .mac);
     const Path = struct {
@@ -175,6 +187,10 @@ test "the last matching binding wins and contexts gate their bindings" {
     try std.testing.expectEqual(element.action(Undo), match(table, &key, outside).?.action);
     try std.testing.expectEqual(null, match(table[1..], &key, outside));
     try std.testing.expectEqual(null, match(table[0..0], &key, inside));
+    var collision = key;
+    collision.key = .j;
+    try std.testing.expectEqual(key_bit(key.key), key_bit(collision.key));
+    try std.testing.expectEqual(null, match(table, &collision, inside));
     var shifted = key;
     shifted.modifiers.shift = true;
     try std.testing.expectEqual(@as(?Match, null), match(table, &shifted, outside));
