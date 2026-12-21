@@ -56,6 +56,8 @@ pub const Combobox = struct {
         const state = cx.get(ComboboxState, handle);
         const menu_key = state.update(cx, &self, id);
         const open = state.open;
+        // Handlers from a frame that showed another document must not act on this one.
+        const target = .{ .entity = handle, .arg = state.version };
         const theme = cx.theme();
         const metrics = theme.controlMetrics(self.size);
         const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
@@ -74,9 +76,9 @@ pub const Combobox = struct {
             .on_key = if (self.disabled)
                 null
             else
-                cx.on(ComboboxState.onKey, .{ .entity = handle }),
+                cx.on(ComboboxState.onKey, target),
             .on_click_outside = if (open)
-                cx.on(ComboboxState.close, .{ .entity = handle })
+                cx.on(ComboboxState.on_close, target)
             else
                 null,
             .a11y = .{
@@ -105,7 +107,7 @@ pub const Combobox = struct {
                 .key = "toggle",
                 .size = .small,
                 .disabled = self.disabled,
-                .on_click = cx.on(ComboboxState.toggle, .{ .entity = handle }),
+                .on_click = cx.on(ComboboxState.toggle, target),
             },
             if (open) ComboboxMenu{
                 .combobox = &self,
@@ -138,6 +140,10 @@ const ComboboxState = struct {
     options: selection.OptionKeys = .{},
     /// The latest build's binding and labels; key handlers choose through them.
     labels: []const []const u8 = &.{},
+    /// The document the last build showed. Another one resets selection and restore.
+    document: ?gooey.TextBinding.Identity = null,
+    /// Advances with each document switch. Handlers carry the version they were built with.
+    version: u32 = 0,
     query_hash: u64 = 0,
     /// False until the first build records the query, which must not open the menu.
     seen: bool = false,
@@ -162,6 +168,11 @@ const ComboboxState = struct {
         self.labels = selection.option_labels(&combobox.options);
         const frame = cx.frame_number();
         if (frame - self.options.last_frame != 1) self.open = false;
+        const document = combobox.query.identity();
+        if (self.document) |previous| {
+            if (!std.meta.eql(previous, document)) self.switch_document(combobox);
+        }
+        self.document = document;
         self.syncQuery(combobox);
         if (combobox.disabled) self.open = false;
         if (!self.open) {
@@ -172,6 +183,23 @@ const ComboboxState = struct {
         self.filter(combobox.query.text());
         self.reveal(cx);
         return key;
+    }
+
+    /// The query now edits another document. That document's text, not this one's
+    /// selection or pending restore, decides what shows: adopt the current selection
+    /// without writing its label, and record the new text without opening the list.
+    fn switch_document(self: *ComboboxState, combobox: *const Combobox) void {
+        assert(self.document != null);
+        // The version may wrap: handlers carry only the displayed frame's version, which is
+        // at most one switch behind.
+        self.version +%= 1;
+        self.open = false;
+        self.restore = false;
+        self.seen = false;
+        self.selected = if (combobox.selected) |index| @intCast(index) else selected_none;
+        self.active = 0;
+        self.revealed = active_none;
+        assert(self.selected == selected_none or self.selected < self.labels.len);
     }
 
     /// A new selection or a close writes the chosen label; any other change to the text
@@ -237,18 +265,31 @@ const ComboboxState = struct {
         effects.requestRender();
     }
 
+    /// A click outside or on an option row closes the list it was built with.
+    fn on_close(self: *ComboboxState, version: u32, effects: *Effects) void {
+        // Handlers exist only after a build recorded the document they act on.
+        assert(self.document != null);
+        if (version != self.version) return;
+        self.close(effects);
+        assert(self.restore);
+    }
+
     /// Focus moves to the field so arrow keys and typing continue from the button.
-    fn toggle(self: *ComboboxState, effects: *Effects) void {
+    fn toggle(self: *ComboboxState, version: u32, effects: *Effects) void {
         assert(self.root.isKeyed());
+        assert(self.document != null);
+        if (version != self.version) return;
         if (self.open) self.close(effects) else self.open = true;
         effects.focus(self.root.child(.{ .name = "input" }));
         effects.requestRender();
     }
 
     /// Keys bubble here from the field, whose keymap leaves arrows, Enter and Escape free.
-    fn onKey(self: *ComboboxState, effects: *Effects) void {
+    fn onKey(self: *ComboboxState, version: u32, effects: *Effects) void {
         assert(self.root.isKeyed());
         assert(self.match_count <= combobox_match_count_max);
+        assert(self.document != null);
+        if (version != self.version) return;
         const event = effects.inputEvent() orelse return;
         if (event.* != .key_down) return;
         const key = event.key_down;
@@ -348,6 +389,7 @@ const ComboboxRows = struct {
                 .active = position == state.active,
                 .set_size = state.match_count,
                 .keys = self.keys,
+                .version = state.version,
             });
         }
     }
@@ -364,6 +406,7 @@ const ComboboxOption = struct {
     active: bool,
     set_size: u16,
     keys: gooey.Handle(ComboboxState),
+    version: u32,
 
     pub fn render(self: ComboboxOption, cx: *Cx) void {
         const combobox = self.combobox;
@@ -383,7 +426,10 @@ const ComboboxOption = struct {
         cx.render(ui.box(.{
             .key = key,
             .style = .{ .width = .fill },
-            .on_click = cx.on(ComboboxState.close, .{ .entity = self.keys }),
+            .on_click = cx.on(ComboboxState.on_close, .{
+                .entity = self.keys,
+                .arg = self.version,
+            }),
         }, .{ui.box(.{
             .key = .{ .name = "row" },
             .style = select.option_row_style(theme, .{
@@ -487,5 +533,67 @@ test "a combobox with no matches shows an empty list and chooses nothing" {
         .{ .key = .escape },
         .{ .absent = .listbox },
         .{ .expect = .{ .role = .textbox, .value = "zz" } },
+    });
+}
+
+/// Holds two drafts; Tab moves the combobox's query from the first to the second.
+const SwitchState = struct {
+    first: gooey.TextBuffer(64) = .{},
+    second: gooey.TextBuffer(64) = .init("second draft"),
+    use_second: bool = false,
+    picked: ?u32 = null,
+
+    fn pick(self: *SwitchState, index: u32) void {
+        self.picked = index;
+    }
+
+    fn on_key(self: *SwitchState, effects: *Effects) void {
+        const event = effects.inputEvent() orelse return;
+        if (event.* != .key_down) return;
+        if (event.key_down.key != .tab) return;
+        self.use_second = true;
+        effects.requestRender();
+    }
+
+    fn render(cx: *Cx) void {
+        const state = cx.state(SwitchState);
+        const draft = if (state.use_second) &state.second else &state.first;
+        cx.render(ui.box(.{
+            .style = .{ .width = .fill, .height = .fill },
+            .on_key = cx.on(SwitchState.on_key, .{}),
+        }, .{
+            Combobox{
+                .key = "fruit",
+                .options = selection.choices(TestState.fruits, pick),
+                .query = draft.binding(cx),
+                .selected = if (state.picked) |index| index else null,
+                .accessible_name = "Fruit",
+            },
+            ui.box(.{ .a11y = .{ .role = .status, .value = state.second.text() } }, .{}),
+        }));
+    }
+};
+
+const SwitchApp = gooey.App(SwitchState, SwitchState.render, .{
+    .title = "Combobox",
+    .width = 300,
+    .height = 400,
+    .limits = .small,
+    .keymap = gooey.keymaps.text_default,
+});
+
+// Tab closes the list, which asks the next build to restore "Banana", and the app's own Tab
+// handler switches the query to another draft in the same drain. Restoring into the second
+// draft would overwrite it; the switch must drop the pending restore instead.
+test "switching the query's document drops a pending restore" {
+    try gooey.testing.simulate(SwitchApp, 5, &.{
+        .{ .click = .{ .x = 40, .y = 18 } },
+        .{ .text = "Ban" },
+        .{ .key = .@"return" },
+        .{ .key = .down },
+        .{ .expect = .{ .role = .listbox } },
+        .{ .key = .tab },
+        .{ .expect = .{ .role = .textbox, .value = "second draft" } },
+        .{ .expect = .{ .role = .status, .value = "second draft" } },
     });
 }
