@@ -207,6 +207,7 @@ pub const NestedOverlayModel = struct {
             return;
         }
         const node = vopr_frame.findA11y(frame, id) orelse return;
+        if (request.action == .press) self.observeFallbackClick(hit, node);
         if (node.role != .button or node.state.disabled) return;
         if (request.action == .focus) {
             if (!hit.focusable) return;
@@ -218,6 +219,29 @@ pub const NestedOverlayModel = struct {
         const name = frame.text(node.name) orelse return;
         if (std.mem.eql(u8, name, "Open dialog")) self.expected_dialog = true;
         if (std.mem.eql(u8, name, "Close")) self.expected_dialog = false;
+    }
+
+    // A press on a node without `on_click`, such as the dialog container, becomes a click at
+    // the center of its bounds. That click moves focus as a pointer press does, so record it
+    // as this drain's focus event: an earlier Close activation no longer owns focus.
+    fn observeFallbackClick(
+        self: *NestedOverlayModel,
+        hit: *const records.HitRecord,
+        node: *const records.A11yNode,
+    ) void {
+        assert(hit.id == node.id);
+        // Requests drain alone, so no queued press or Tab competes for focus.
+        assert(self.focus_event == null);
+        if (node.state.disabled) return;
+        if (hit.on_click != records.index_none) return;
+        if (node.bounds.width <= 0 or node.bounds.height <= 0) return;
+        self.focus_event = .{ .down = .{
+            .point = .{
+                .x = @floatCast(node.bounds.x + node.bounds.width / 2),
+                .y = @floatCast(node.bounds.y + node.bounds.height / 2),
+            },
+            .button = .left,
+        } };
     }
 
     fn checkFocusReturned(self: *NestedOverlayModel, window: *Window) void {
