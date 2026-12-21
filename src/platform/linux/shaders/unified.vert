@@ -18,6 +18,7 @@ void main() {
     uint iid = uint(gl_VertexIndex) / 6u;
     vec2 unit = unit_vertex(vid);
     Quad q = quads[iid];
+    float depth = instance_depth(iid);
 
     out_shadow = q.blur > 0.0 ? 1u : 0u;
     out_color = q.fill;
@@ -31,7 +32,7 @@ void main() {
     if (out_shadow == 0u) {
         float fringe = (size.x > 0.0 && size.y > 0.0) ? 1.0 : 0.0;
         vec2 pos = origin - fringe + unit * (size + 2.0 * fringe);
-        gl_Position = clip_position(pos);
+        gl_Position = clip_position(pos, depth);
         out_quad_coord = pos - origin;
         out_quad_size = size;
         out_content_size = size;
@@ -41,7 +42,7 @@ void main() {
         vec2 offset = q.offset;
         vec2 shadow_size = size + expand * 2.0;
         vec2 pos = origin + offset - expand + unit * shadow_size;
-        gl_Position = clip_position(pos);
+        gl_Position = clip_position(pos, depth);
         out_quad_coord = unit;
         out_quad_size = shadow_size;
         out_content_size = size;

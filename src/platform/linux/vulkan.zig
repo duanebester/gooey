@@ -155,6 +155,7 @@ pub const Sampler = ?*opaque {};
 pub const PipelineCache = ?*opaque {};
 pub const DebugUtilsMessengerEXT = ?*opaque {};
 pub const BufferView = ?*opaque {};
+pub const QueryPool = ?*opaque {};
 
 pub const WlDisplay = opaque {};
 pub const WlSurface = opaque {};
@@ -200,6 +201,7 @@ pub const VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR: StructureType = 100
 pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: StructureType = 1000001000;
 pub const VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO: StructureType = 15;
 pub const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: StructureType = 14;
+pub const VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO: StructureType = 11;
 pub const VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO: StructureType = 12;
 pub const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: StructureType = 5;
 pub const VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO: StructureType = 16;
@@ -209,6 +211,7 @@ pub const VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO: Structure
 pub const VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO: StructureType = 22;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO: StructureType = 23;
 pub const VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO: StructureType = 24;
+pub const VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO: StructureType = 25;
 pub const VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO: StructureType = 26;
 pub const VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO: StructureType = 27;
 pub const VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO: StructureType = 30;
@@ -242,6 +245,8 @@ pub const VK_FORMAT_R32_SFLOAT: Format = 100;
 pub const VK_FORMAT_R32G32_SFLOAT: Format = 103;
 pub const VK_FORMAT_R32G32B32_SFLOAT: Format = 106;
 pub const VK_FORMAT_R32G32B32A32_SFLOAT: Format = 109;
+pub const VK_FORMAT_X8_D24_UNORM_PACK32: Format = 125;
+pub const VK_FORMAT_D32_SFLOAT: Format = 126;
 
 pub const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: ColorSpaceKHR = 0;
 
@@ -253,6 +258,7 @@ pub const VK_PRESENT_MODE_FIFO_RELAXED_KHR: PresentModeKHR = 3;
 pub const VK_IMAGE_LAYOUT_UNDEFINED: ImageLayout = 0;
 pub const VK_IMAGE_LAYOUT_GENERAL: ImageLayout = 1;
 pub const VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: ImageLayout = 2;
+pub const VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: ImageLayout = 3;
 pub const VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: ImageLayout = 5;
 pub const VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: ImageLayout = 6;
 pub const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: ImageLayout = 7;
@@ -355,6 +361,7 @@ pub const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: ImageUsageFlagBits = 1;
 pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: ImageUsageFlagBits = 2;
 pub const VK_IMAGE_USAGE_SAMPLED_BIT: ImageUsageFlagBits = 4;
 pub const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: ImageUsageFlagBits = 16;
+pub const VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: ImageUsageFlagBits = 32;
 pub const VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT: ImageUsageFlagBits = 64;
 
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: MemoryPropertyFlagBits = 1;
@@ -369,15 +376,20 @@ pub const VK_COLOR_COMPONENT_ALL: ColorComponentFlags = VK_COLOR_COMPONENT_R_BIT
     VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
 
 pub const VK_IMAGE_ASPECT_COLOR_BIT: ImageAspectFlagBits = 1;
+pub const VK_IMAGE_ASPECT_DEPTH_BIT: ImageAspectFlagBits = 2;
 
 pub const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: PipelineStageFlagBits = 1;
 pub const VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT: PipelineStageFlagBits = 8192;
 pub const VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT: PipelineStageFlagBits = 1024;
 pub const VK_PIPELINE_STAGE_TRANSFER_BIT: PipelineStageFlagBits = 4096;
 pub const VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT: PipelineStageFlagBits = 128;
+pub const VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT: PipelineStageFlagBits = 256;
+pub const VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT: PipelineStageFlagBits = 512;
 
 pub const VK_ACCESS_COLOR_ATTACHMENT_READ_BIT: AccessFlagBits = 128;
 pub const VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT: AccessFlagBits = 256;
+pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT: AccessFlagBits = 512;
+pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT: AccessFlagBits = 1024;
 pub const VK_ACCESS_TRANSFER_READ_BIT: AccessFlagBits = 2048;
 pub const VK_ACCESS_TRANSFER_WRITE_BIT: AccessFlagBits = 4096;
 pub const VK_ACCESS_SHADER_READ_BIT: AccessFlagBits = 32;
@@ -397,6 +409,13 @@ pub const VK_DEPENDENCY_BY_REGION_BIT: DependencyFlagBits = 1;
 pub const VK_COMPONENT_SWIZZLE_IDENTITY: ComponentSwizzle = 0;
 
 pub const VK_COMPARE_OP_NEVER: CompareOp = 0;
+pub const VK_COMPARE_OP_LESS: CompareOp = 1;
+
+pub const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: u32 = 512;
+
+pub const VK_QUERY_TYPE_TIMESTAMP: u32 = 2;
+pub const VK_QUERY_RESULT_64_BIT: u32 = 1;
+pub const VK_QUERY_RESULT_WITH_AVAILABILITY_BIT: u32 = 4;
 
 pub const VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT: DebugUtilsMessageSeverityFlagBitsEXT = 1;
 pub const VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT: DebugUtilsMessageSeverityFlagBitsEXT = 16;
@@ -1131,6 +1150,19 @@ pub const CommandBufferInheritanceInfo = extern struct {
     queryFlags: QueryControlFlags,
     pipelineStatistics: QueryPipelineStatisticFlags,
 };
+pub const FormatProperties = extern struct {
+    linearTilingFeatures: u32,
+    optimalTilingFeatures: u32,
+    bufferFeatures: u32,
+};
+pub const QueryPoolCreateInfo = extern struct {
+    sType: StructureType,
+    pNext: ?*const anyopaque,
+    flags: Flags,
+    queryType: u32,
+    queryCount: u32,
+    pipelineStatistics: QueryPipelineStatisticFlags,
+};
 pub const ClearDepthStencilValue = extern struct {
     depth: f32,
     stencil: u32,
@@ -1721,6 +1753,44 @@ pub extern fn vkCmdCopyBufferToImage(
     regionCount: u32,
     pRegions: ?[*]const BufferImageCopy,
 ) callconv(.c) void;
+pub extern fn vkGetPhysicalDeviceFormatProperties(
+    physicalDevice: PhysicalDevice,
+    format: Format,
+    pFormatProperties: *FormatProperties,
+) callconv(.c) void;
+pub extern fn vkCreateQueryPool(
+    device: Device,
+    pCreateInfo: *const QueryPoolCreateInfo,
+    pAllocator: ?*const AllocationCallbacks,
+    pQueryPool: *QueryPool,
+) callconv(.c) Result;
+pub extern fn vkDestroyQueryPool(
+    device: Device,
+    queryPool: QueryPool,
+    pAllocator: ?*const AllocationCallbacks,
+) callconv(.c) void;
+pub extern fn vkCmdResetQueryPool(
+    commandBuffer: CommandBuffer,
+    queryPool: QueryPool,
+    firstQuery: u32,
+    queryCount: u32,
+) callconv(.c) void;
+pub extern fn vkCmdWriteTimestamp(
+    commandBuffer: CommandBuffer,
+    pipelineStage: PipelineStageFlagBits,
+    queryPool: QueryPool,
+    query: u32,
+) callconv(.c) void;
+pub extern fn vkGetQueryPoolResults(
+    device: Device,
+    queryPool: QueryPool,
+    firstQuery: u32,
+    queryCount: u32,
+    dataSize: usize,
+    pData: *anyopaque,
+    stride: DeviceSize,
+    flags: Flags,
+) callconv(.c) Result;
 pub extern fn vkCmdClearColorImage(
     commandBuffer: CommandBuffer,
     image: Image,
@@ -2190,4 +2260,10 @@ comptime {
     assert(@offsetOf(DebugUtilsMessengerCallbackDataEXT, "pCmdBufLabels") == 72);
     assert(@offsetOf(DebugUtilsMessengerCallbackDataEXT, "objectCount") == 80);
     assert(@offsetOf(DebugUtilsMessengerCallbackDataEXT, "pObjects") == 88);
+}
+comptime {
+    assert(@sizeOf(FormatProperties) == 12);
+    assert(@offsetOf(QueryPoolCreateInfo, "flags") == 16);
+    assert(@offsetOf(QueryPoolCreateInfo, "queryCount") == 24);
+    assert(@sizeOf(QueryPoolCreateInfo) == 32);
 }

@@ -2136,6 +2136,11 @@ test "a value the app binds keeps the caret's offset, as 0.3.1's did" {
     engine.sync(engine.document().?);
     try std.testing.expectEqual(@as(u32, 5), engine.cursor);
     try std.testing.expectEqual(@as(u32, 1), engine.anchor);
+    // Trimming a draft through its own text moves a suffix over its prefix.
+    t.draft.set(t.draft.text()[1..]);
+    engine.sync(engine.document().?);
+    try std.testing.expectEqualStrings("hort", t.draft.text());
+    try std.testing.expectEqualStrings("hort", engine.text());
 }
 
 test "shift moves select, typing replaces the selection, and words and lines move" {

@@ -14,6 +14,7 @@ const assert = std.debug.assert;
 const internals = gooey.internals;
 const records = internals.records;
 const window_mod = internals.window;
+const text_engine = internals.text_engine;
 const Window = window_mod.Window;
 const ElementId = records.ElementId;
 const Role = @TypeOf(@as(records.A11yNode, undefined).role);
@@ -217,8 +218,7 @@ fn checkModalAnchor(frame: *const records.Frame, modal_index: u32) void {
 
 /// What the router delivers to an ancestor by walking parents from the target: click,
 /// key, context menu, pointer drag, gesture and drop handlers, actions, drag sources and
-/// scroll boxes. Click-outside handlers are left out because the router runs them for
-/// every record, not by bubbling.
+/// scroll boxes. Click-outside handlers scan the active layer instead of bubbling.
 fn deliveredName(record: *const records.HitRecord) ?[]const u8 {
     if (record.on_click != index_none) return "clicks";
     if (record.on_key != index_none) return "keys";
@@ -296,6 +296,29 @@ fn dragFragment(window: *const Window, frame: *const records.Frame) ?u8 {
 
 fn handlerName(record: *const records.HitRecord) []const u8 {
     return if (record.on_click != index_none) "click" else "key";
+}
+
+/// A handler may have no visible effect, or another event may undo it in the same drain.
+/// Check the displayed frame at dispatch, even while the closing frame is in flight.
+/// One bounded hit scan per modal delivery, no history or allocation. Jobs, video and
+/// file completions have no element; a button bound to app state still has its own id.
+pub fn check_modal_delivery(
+    frame: *const records.Frame,
+    id: ElementId,
+    delivery: window_mod.ModalDelivery,
+) void {
+    assert(frame.modal_hit_start <= frame.hit_count);
+    if (frame.modal_hit_start == 0 or id == .root) return;
+    const index = findHit(frame, id) orelse std.debug.panic(
+        "vopr: frame {d}: {t} target {x} missing during modal delivery",
+        .{ frame.frame_number, delivery, @backingInt(id) },
+    );
+    assert(frame.hits[index].id == id);
+    if (index < frame.modal_hit_start) {
+        std.debug.panic("vopr: frame {d}: {t} target {x} on record {d} behind modal start {d}", .{
+            frame.frame_number, delivery, @backingInt(id), index, frame.modal_hit_start,
+        });
+    }
 }
 
 /// Only the target must be above the modal floor. Its structural ancestors can be below it.
@@ -440,6 +463,7 @@ pub const Difference = struct {
         drag,
         viewport,
         modal_hit_start,
+        modal_fragment,
         hit_count,
         hit,
         action_id,
@@ -610,6 +634,9 @@ fn layoutDifference(context: Context) ?Difference {
     }
     if (before.modal_hit_start != after.modal_hit_start) {
         return context.differ(.modal_hit_start, .{}, before.modal_hit_start, after.modal_hit_start);
+    }
+    if (before.modal_fragment != after.modal_fragment) {
+        return context.differ(.modal_fragment, .{}, before.modal_fragment, after.modal_fragment);
     }
     if (!std.meta.eql(before.ime, after.ime)) {
         return context.differ(.ime, .{}, before.ime, after.ime);

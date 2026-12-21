@@ -302,19 +302,16 @@ pub const Retained = struct {
         return @ptrCast(slab.slotBytes(slot).ptr);
     }
 
-    // Scope sweeps happen after the last claim in a build. The released slot therefore
-    // still identifies its last type until the displayed frame has been replaced.
-    pub fn was_swept(self: *const Retained, target: handler_mod.Target) bool {
+    // Untyped handlers carry no size class. Probe one slot per fixed size class.
+    pub fn is_live(self: *const Retained, target: handler_mod.Target) bool {
         assert(target.type_id != 0);
         assert(!target.isRoot());
+        const slot = target.slot;
         for (&self.slabs) |*slab| {
-            if (target.slot >= slab.slotCount()) continue;
-            const meta = &slab.meta[target.slot];
-            if (meta.in_use) continue;
-            const generation = slab.generations[target.slot];
-            if (generation == 0) continue;
-            if (generation - 1 != target.generation) continue;
-            if (meta.type_id == target.type_id) return true;
+            if (slot >= slab.slotCount()) continue;
+            if (!slab.meta[slot].in_use) continue;
+            if (slab.meta[slot].type_id != target.type_id) continue;
+            return slab.generations[slot] == target.generation;
         }
         return false;
     }

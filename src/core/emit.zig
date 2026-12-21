@@ -382,7 +382,7 @@ fn emitFragment(window: *Window, layers_open: *LayerQueue, root: *const LayerRoo
     var takes_pointer = true;
     if (root.fragment != layers.content_fragment) {
         const kind = nodes[root.node_index].layer.?.kind;
-        if (kind == .modal) blockEarlierHits(window.built());
+        if (kind == .modal) blockEarlierHits(window.built(), root.fragment);
         takes_pointer = kind != .drag and kind != .tooltip;
     }
     var ring: ?FocusRing = null;
@@ -610,8 +610,10 @@ fn appendRing(frame: *records.Frame, bounds: Rect, corners: records.Corners, col
     } });
 }
 
-fn blockEarlierHits(frame: *records.Frame) void {
+fn blockEarlierHits(frame: *records.Frame, fragment: u8) void {
     assert(frame.modal_hit_start <= frame.hit_count);
+    assert(frame.modal_fragment < fragment);
+    frame.modal_fragment = fragment;
     frame.modal_hit_start = frame.hit_count;
     assert(frame.hit_count <= frame.hits.len);
 }
@@ -906,6 +908,16 @@ fn shadowBounds(bounds: Rect, shadow: element.Shadow) Rect {
 const HitPlace = struct { parent: u32, fragment: u8, takes_pointer: bool };
 
 fn emitHit(window: *Window, node: *const Node, bounds: Rect, place: HitPlace) u32 {
+    // Accessibility uses tree order. A labelled container may have no hit record,
+    // so its fallback press needs the fragment even when no pointer handler exists.
+    if (node.a11y) |*entry| {
+        if (entry.record_index != index_none) {
+            const frame = window.built();
+            assert(entry.record_index < frame.a11y_count);
+            assert(frame.a11y[entry.record_index].id == node.id);
+            frame.a11y[entry.record_index].fragment = place.fragment;
+        }
+    }
     // Even a bar without app handlers owns a draggable region in the presented frame.
     if (node.title_bar) {
         assert(window.built().title_bar == null);
@@ -948,8 +960,9 @@ fn emitHit(window: *Window, node: *const Node, bounds: Rect, place: HitPlace) u3
     });
 }
 
-fn emitA11y(window: *Window, node: *const Node, bounds: Rect, level: u8) u8 {
-    const a11y = node.a11y orelse return 0;
+fn emitA11y(window: *Window, node: *Node, bounds: Rect, level: u8) u8 {
+    const a11y = if (node.a11y) |*entry| entry else return 0;
+    a11y.record_index = window.built().a11y_count;
     const focused = window.isFocused(node.id);
     window.built().appendA11y(.{
         .id = node.id,
@@ -1279,6 +1292,7 @@ fn recordLink(
         assert(link.a11y < frame.a11y_count);
         const node = &frame.a11y[link.a11y];
         assert(node.id == link.id);
+        node.fragment = links.hit.fragment;
         node.bounds = if (link.visible) rectUnion(node.bounds, shown) else shown;
         link.visible = true;
     }

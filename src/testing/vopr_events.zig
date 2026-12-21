@@ -81,7 +81,8 @@ pub fn lower(action: *const Action) Events {
             .focus_lost => .other,
         }),
         .text, .compose, .scroll, .resize, .image, .dialog => events.push(.other),
-        .job => unreachable,
+        .command, .text_edit, .a11y => events.push(.other),
+        .query, .job => unreachable,
         .wait_ns, .tick_main, .present => unreachable,
     }
     assert(events.count > 0);

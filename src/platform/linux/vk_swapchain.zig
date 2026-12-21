@@ -61,24 +61,34 @@ pub fn createSwapchain(
     };
 }
 
-pub fn createRenderPass(device: vk.Device, format: vk.Format) RenderPassError!vk.RenderPass {
+/// Attachment 0 is the swapchain image; attachment 1 is the paint-order depth buffer,
+/// cleared to 1 (behind everything) and discarded after the pass.
+pub fn createRenderPass(
+    device: vk.Device,
+    format: vk.Format,
+    depth_format: vk.Format,
+) RenderPassError!vk.RenderPass {
     std.debug.assert(device != null);
     std.debug.assert(format != vk.VK_FORMAT_UNDEFINED);
+    std.debug.assert(depth_format != vk.VK_FORMAT_UNDEFINED);
 
-    const attachment = vk.AttachmentDescription{
-        .flags = 0,
-        .format = @intCast(format),
-        .samples = vk.VK_SAMPLE_COUNT_1_BIT,
-        .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
-        .stencilLoadOp = vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-        .stencilStoreOp = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
-        .finalLayout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    const attachments = [_]vk.AttachmentDescription{
+        attachmentDescription(format, .{
+            .store = vk.VK_ATTACHMENT_STORE_OP_STORE,
+            .final_layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        }),
+        attachmentDescription(depth_format, .{
+            .store = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .final_layout = vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        }),
     };
     const color_ref = vk.AttachmentReference{
         .attachment = 0,
         .layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    };
+    const depth_ref = vk.AttachmentReference{
+        .attachment = 1,
+        .layout = vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
     };
     const subpass = vk.SubpassDescription{
         .flags = 0,
@@ -88,7 +98,7 @@ pub fn createRenderPass(device: vk.Device, format: vk.Format) RenderPassError!vk
         .colorAttachmentCount = 1,
         .pColorAttachments = (&color_ref)[0..1],
         .pResolveAttachments = null,
-        .pDepthStencilAttachment = null,
+        .pDepthStencilAttachment = &depth_ref,
         .preserveAttachmentCount = 0,
         .pPreserveAttachments = null,
     };
@@ -97,8 +107,8 @@ pub fn createRenderPass(device: vk.Device, format: vk.Format) RenderPassError!vk
         .sType = vk.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         .pNext = null,
         .flags = 0,
-        .attachmentCount = 1,
-        .pAttachments = (&attachment)[0..1],
+        .attachmentCount = attachments.len,
+        .pAttachments = &attachments,
         .subpassCount = 1,
         .pSubpasses = (&subpass)[0..1],
         .dependencyCount = dependencies.len,
@@ -113,16 +123,41 @@ pub fn createRenderPass(device: vk.Device, format: vk.Format) RenderPassError!vk
     return render_pass;
 }
 
+const AttachmentOptions = struct {
+    store: vk.AttachmentStoreOp,
+    final_layout: vk.ImageLayout,
+};
+
+fn attachmentDescription(format: vk.Format, options: AttachmentOptions) vk.AttachmentDescription {
+    std.debug.assert(format != vk.VK_FORMAT_UNDEFINED);
+    std.debug.assert(options.final_layout != vk.VK_IMAGE_LAYOUT_UNDEFINED);
+    return .{
+        .flags = 0,
+        .format = @intCast(format),
+        .samples = vk.VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = options.store,
+        .stencilLoadOp = vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = options.final_layout,
+    };
+}
+
+/// Every framebuffer shares `depth_view`, which is at least as large as any extent the
+/// budget allows.
 pub fn createFramebuffers(
     device: vk.Device,
     render_pass: vk.RenderPass,
     image_views: []const vk.ImageView,
+    depth_view: vk.ImageView,
     image_count: u32,
     extent: vk.Extent2D,
     out_framebuffers: *[MAX_SWAPCHAIN_IMAGES]vk.Framebuffer,
 ) FramebufferError!void {
     std.debug.assert(device != null);
     std.debug.assert(render_pass != null);
+    std.debug.assert(depth_view != null);
     std.debug.assert(image_count <= MAX_SWAPCHAIN_IMAGES);
     std.debug.assert(image_count <= image_views.len);
 
@@ -130,7 +165,7 @@ pub fn createFramebuffers(
         out_framebuffers[i] = try createSingleFramebuffer(
             device,
             render_pass,
-            image_views[i],
+            .{ image_views[i], depth_view },
             extent,
         );
     }
@@ -378,17 +413,24 @@ fn createImageViews(
     return views;
 }
 
+/// The first dependency also orders this pass's depth clear and tests after the previous
+/// frame's depth writes: frames in flight share one depth image.
 fn renderPassDependencies() [2]vk.SubpassDependency {
     const color_output = vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     const color_write = vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    const depth_tests = vk.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+        vk.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    const depth_write = vk.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    const depth_read = vk.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
     const dependencies = [2]vk.SubpassDependency{
         .{
             .srcSubpass = vk.SUBPASS_EXTERNAL,
             .dstSubpass = 0,
-            .srcStageMask = color_output,
-            .dstStageMask = color_output,
-            .srcAccessMask = color_write,
-            .dstAccessMask = vk.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | color_write,
+            .srcStageMask = color_output | depth_tests,
+            .dstStageMask = color_output | depth_tests,
+            .srcAccessMask = color_write | depth_write,
+            .dstAccessMask = vk.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | color_write |
+                depth_read | depth_write,
             .dependencyFlags = 0,
         },
         .{
@@ -409,10 +451,11 @@ fn renderPassDependencies() [2]vk.SubpassDependency {
 fn createSingleFramebuffer(
     device: vk.Device,
     render_pass: vk.RenderPass,
-    image_view: vk.ImageView,
+    views: [2]vk.ImageView,
     extent: vk.Extent2D,
 ) FramebufferError!vk.Framebuffer {
-    std.debug.assert(image_view != null);
+    std.debug.assert(views[0] != null);
+    std.debug.assert(views[1] != null);
     std.debug.assert(extent.width > 0 and extent.height > 0);
 
     const framebuffer_info = vk.FramebufferCreateInfo{
@@ -420,8 +463,8 @@ fn createSingleFramebuffer(
         .pNext = null,
         .flags = 0,
         .renderPass = render_pass,
-        .attachmentCount = 1,
-        .pAttachments = (&image_view)[0..1],
+        .attachmentCount = views.len,
+        .pAttachments = &views,
         .width = extent.width,
         .height = extent.height,
         .layers = 1,

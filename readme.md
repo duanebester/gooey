@@ -1,8 +1,14 @@
 # Gooey
 
-A GPU-accelerated UI library for Zig. It targets macOS (Metal), Linux (Wayland with
-Vulkan or a CPU renderer, or the kernel framebuffer), Windows (Win32 with Vulkan or
-Direct3D 11), and the browser (WASM with WebGPU). iOS (Metal) is in progress.
+Gooey is a declarative UI framework for Zig with an immediate-mode API and retained state.
+When a frame is requested, your render function describes the UI in ordinary Zig. Gooey
+keeps focus, scroll positions, and text editing state between frames.
+
+Build GPU-accelerated native and web apps with a fixed memory budget. Test the same app
+headlessly with [deterministic simulation](#deterministic-simulation-testing).
+
+[Write a counter](#your-first-application) · [Test an app](#deterministic-simulation-testing) ·
+[Install Gooey](#add-gooey-to-an-application) · [Browse examples](#run-the-examples)
 
 Try the [interactive components gallery](https://duanebester.github.io/gooey/components/) in your browser (WebGPU).
 
@@ -24,23 +30,150 @@ and Dark themes.
     width="720px" />
 </a>
 
-## Features
+## Why Gooey?
 
-- **Small core.** An app is a state struct, a render function, and handlers. `gooey.App`,
-  `gooey.Cx`, and `gooey.ui` cover most of it.
-- **Static memory.** Each app declares a resource budget at compile time. Gooey reserves
-  everything before the first frame, never grows it, and fails fast naming the pool that ran
-  out.
-- **[Deterministic simulation with VOPR](#deterministic-simulation-with-vopr).** Replay
-  thousands of UI interactions from a single seed, without a window or GPU.
-- **Flexbox-style layout** with keyed identity, scrolling, popovers, and modals.
-- **Text input with IME**, undo, selection, and clipboard through the text engines.
-- **Components** (buttons, checkboxes, selects, modals, virtual lists, text inputs, a code
-  editor, Lucide icons) and **charts**, built as library code on the public API.
-- **Accessibility** through VoiceOver (macOS), UI Automation (Windows), and ARIA (web).
-- **Zero dependencies.** No Zig packages; only system frameworks and libraries.
+- **Declarative UI.** Compose layouts with Zig functions, loops, and conditionals. Give rows
+  stable keys so they keep their identity when a list changes order.
+- **Explicit state and effects.** Update state in a handler. Ask the runtime to move focus,
+  scroll a list, or open a file dialog through `Effects`.
+- **Static memory.** Gooey reserves storage before the first frame. Pools never grow at
+  runtime. Start with a named budget and adjust individual limits as your app grows.
+- **Deterministic tests.** Replay input with a virtual clock and check what the displayed
+  accessibility tree reports, including names, values, and focus.
+- **Background jobs.** Stream typed results through bounded queues and cancel work by job ID.
+- **Actions.** Route shortcuts and macOS menu commands to the same handler based on focus.
+- **Platform integration.** Text fields support IME, undo, selection, and the clipboard.
+  Accessibility bridges support VoiceOver on macOS, UI Automation on Windows, and ARIA on web.
+- **No third-party Zig packages.** Gooey uses Zig and system libraries.
+
+The [components](#components) and [charts](charts/) use the public API. Start with buttons,
+text inputs, virtual lists, or a code editor. [OpenUI](openui/README.md) can render a reply
+as it streams in.
+
+## Your first application
+
+Save this as `src/main.zig` and [add Gooey to your build](#add-gooey-to-an-application).
+Click **Increment** to update the count. Gooey requests a render after the handler runs.
+
+```zig
+const gooey = @import("gooey");
+const components = @import("gooey-components");
+const ui = gooey.ui;
+
+const State = struct {
+    count: u32 = 0,
+
+    fn increment(self: *State) void {
+        self.count +|= 1;
+    }
+};
+
+pub const App = gooey.App(State, render, .{
+    .title = "Counter",
+    .width = 400,
+    .height = 300,
+    .limits = .nano,
+});
+
+pub const main = App.main;
+
+fn render(cx: *gooey.Cx) void {
+    const state = cx.state(State);
+    cx.render(ui.row(.{
+        .width = .fill,
+        .height = .fill,
+        .alignment = .center,
+        .gap = 12,
+    }, .{
+        ui.text(cx.fmt("{d}", .{state.count}), .{ .size = 32 }),
+        components.Button{
+            .label = "Increment",
+            .on_click = cx.on(State.increment, .{}),
+        },
+    }));
+}
+```
+
+## The application model
+
+`gooey.App(State, render, config)` initializes state in place from its field defaults and
+generates the native entry point or browser exports. Declare `pub const main = App.main;`
+in the root file. The counter needs just one state struct and a handler.
+
+| Concept | Responsibility |
+| --- | --- |
+| `App` | Owns the runtime, root state, and resource budget. |
+| `State` | Holds your data and the methods that change it. |
+| `Cx` | Reads state, queries interactions, and builds the UI during render. |
+| `ui` | Describes layout, text, painting, and interactive elements. |
+| `Handler` | Connects an event to a typed method through `cx.on`. |
+| `Effects` | Lets a handler request work from the runtime. |
+| `Entity` | Gives a piece of state its own lifetime. |
+| `Job` | Posts typed results back to the app from a task. |
+
+For example, [Fieldnotes](src/examples/chat.zig) starts a job when you send a message.
+The handler scrolls the conversation through `Effects`. As chunks arrive, handlers update
+the reply in `State`, and the next render displays it.
+
+## Deterministic simulation testing
+
+### Test your application
+
+`gooey.testing.simulate` runs your app headlessly. This excerpt from the
+[Fieldnotes test](src/examples/chat_simulation.zig) clicks the composer, types a draft,
+and checks the displayed textbox without reading `State` or calling a handler directly.
+
+```zig
+try gooey.testing.simulate(chat.App, seed, &.{
+    .{ .click = .{ .x = 100, .y = 645 } },
+    .{ .text = "Wind tonight?" },
+    .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = true } },
+});
+```
+
+The script chooses the inputs. The seed varies the virtual time between them. The full test
+opens a dialog and checks that dismissing it preserves the draft. Run `zig build simulate-chat`
+from a macOS or Linux checkout. See [simulation](docs/simulation.md) for the single-window,
+64-step limit and how expectations match a unique role.
+
+### How Gooey tests itself
+
+Can a keystroke reach a button behind a dialog while the dialog is still visible?
+**VOPR caught exactly that.** In the nested overlay example, seed 6 restored focus to the
+button before Gooey presented the frame that removed the dialog. Gooey now blocks keyboard
+input to the button until that frame appears.
+
+Gooey's [VOPR runner](src/testing/vopr.zig) generates 12,000 steps per seed by default.
+It drives two copies of an app with virtual time and checks five properties:
+
+| Property | What VOPR checks |
+| --- | --- |
+| Determinism | Both copies agree on generated actions, frame and draw counts, and dump hashes. |
+| Correctness | A separate model predicts behavior, catching bugs both copies repeat. |
+| Invariants | Geometry, hit records, focus, and accessibility stay consistent. |
+| Stability | Rebuilding a settled frame without advancing time preserves paint and behavior. |
+| Coverage | A fixed seed must reach events such as a reply finishing in another conversation. |
+
+Replay the dialog regression or switch conversations while a reply streams in Fieldnotes.
+The [chat model](src/testing/vopr_chat_model.zig) checks that the reply stays with its sender's
+conversation. `--require-coverage` fails if the replay misses required transitions.
+
+```bash
+zig build vopr -- --app nested_overlay 6 --require-coverage
+zig build vopr -- --app chat 1 --require-coverage
+zig build vopr-gate
+```
+
+CI runs the gate across [19 workloads](src/testing/vopr_workload.zig) on Linux. These headless
+checks use synthetic text and controlled job execution. Native input, real worker scheduling,
+and GPU output need separate tests. See [Testing and CI](#testing-and-ci) for random runs
+and how to shorten a failing replay.
 
 ## Requirements
+
+Gooey targets macOS (Metal), Linux (Wayland with Vulkan or a CPU renderer, or the kernel
+framebuffer), Windows (Win32 with Vulkan or Direct3D 11), and browsers (WASM with WebGPU).
+[iOS](#ios-in-progress) support is in progress.
 
 - **Zig 0.17.1** (what CI uses); 0.17.0 is the minimum (`minimum_zig_version` in `build.zig.zon`).
 - **macOS:** 14.0 or newer.
@@ -53,11 +186,12 @@ and Dark themes.
 Fetch the release and commit `build.zig.zon` so everyone builds against the same revision.
 
 ```bash
-zig fetch --save git+https://github.com/duanebester/gooey#v0.7.3
+zig fetch --save git+https://github.com/duanebester/gooey#v0.7.4
 ```
 
-Use examples from the same tag as your dependency. If you are upgrading from v0.6.11,
-see the [choice control migration guide](docs/migration.md#choice-controls).
+Use examples from the same tag as your dependency. The counter above works with v0.7.3.
+`ui.column` is newer than v0.7.3. If upgrading from v0.6.11, see the
+[choice control migration guide](docs/migration.md#choice-controls).
 
 Import `gooey` in `build.zig`. Get optional modules (`gooey-components`, `gooey-charts`
 and `gooey-openui`) from the same dependency.
@@ -95,42 +229,34 @@ pub fn build(b: *std.Build) void {
 The `gooey` module carries its platform link requirements, so your build does not list
 frameworks or system libraries.
 
-## Hello world
-
-```zig
-const gooey = @import("gooey");
-
-const State = struct { count: i32 = 0 };
-
-pub const App = gooey.App(State, render, .{
-    .title = "Counter",
-    .width = 400,
-    .height = 300,
-    .limits = .nano,
-});
-
-pub const main = App.main;
-
-fn render(cx: *gooey.Cx) void {
-    cx.render(gooey.ui.text("Hello", .{}));
-}
-```
-
-`gooey.App(State, render, config)` owns the state, initializes it in place from its field
-defaults, and generates the entry point: `main` on native targets and the browser exports on
-WASM. The root file must declare `pub const main = App.main;`.
+Run `zig build` and launch `zig-out/bin/my-app` (`my-app.exe` on Windows).
 
 ## Run the examples
 
-Start with [Counter to Fieldnotes](docs/migration.md) for a five-example path through forms,
-lists and jobs, or go straight to [migrating choices](docs/migration.md#choice-controls)
-and [OpenUI budgets](openui/README.md#stream-a-reply). Run a complete app from `src/examples/`
-with `zig build <step>`.
+From a Gooey checkout, run `zig build run-counter` or pick a step below. Follow
+[Counter to Fieldnotes](docs/migration.md) for a walkthrough, or jump to
+[migrating choices](docs/migration.md#choice-controls) and
+[OpenUI budgets](openui/README.md#stream-a-reply).
+
+| To learn about… | Start with |
+| --- | --- |
+| State and rendering | [Counter](src/examples/counter.zig) |
+| Forms and collections | [Todo](src/examples/todo.zig) |
+| Independent state and identity | [Dynamic counters](src/examples/dynamic_counters.zig) |
+| Shortcuts and native menus | [Actions](src/examples/actions.zig) |
+| Background work and cancellation | [Background](src/examples/background.zig) |
+| Streaming replies in a complete app | [Fieldnotes](src/examples/chat.zig) |
+| Testing input and focus | [Fieldnotes simulation](src/examples/chat_simulation.zig) |
+
+### Example commands
+
+Run `zig build <step>` for the corresponding source in `src/examples/`.
 
 | Step                   | Source                     | Shows                                      |
 | ---------------------- | -------------------------- | ------------------------------------------ |
 | `run`                  | `todo.zig`                 | TextInput with IME, scroll box, filters    |
 | `run-counter`          | `counter.zig`              | State, handlers, components                |
+| `run-title-bar`        | `title_bar.zig`            | Custom desktop title bar                   |
 | `run-layout`           | `layout.zig`               | Popover layer, click outside, keymap       |
 | `run-layout-gallery`   | `layout_gallery.zig`       | Grow, wrap, aspect ratio, percent, shrink  |
 | `run-grid-layout`      | `grid_layout.zig`          | Grid: form, table rows, 12-column cards    |
@@ -162,38 +288,6 @@ are the board demos and the only examples it builds: an EVE app needs `.embedded
 as small), whose fullest frame fits the chip's 1536-command display list. Other profiles are
 refused at compile time.
 
-## Deterministic simulation with VOPR
-
-The `vopr` and `simulate-chat` build steps run on macOS and Linux.
-
-Can a keystroke reach a button behind a dialog while the dialog is still visible?
-**VOPR caught exactly that.** In the nested overlay example, seed 6 restored focus to the
-button before Gooey presented the frame that removed the dialog. Gooey now blocks keyboard
-input to the button until that frame appears.
-
-Replay the sequence against the fix from a Gooey checkout:
-
-```bash
-zig build vopr -- --app nested_overlay 6 --require-coverage
-```
-
-VOPR drives two copies of the app through 12,000 steps with the same generated inputs and
-virtual clock. It compares the copies for determinism. A separate model checks what *should*
-happen, so even a bug that repeats perfectly can fail the run.
-
-Try switching conversations while a reply streams in [Fieldnotes](src/testing/vopr_chat_model.zig):
-
-```bash
-zig build vopr -- --app chat 1 --require-coverage
-```
-
-This seed switches conversations 46 times during streaming. In 21 cases a reply finishes
-while another conversation is open. The model checks that the reply stays with its sender's
-conversation. `--require-coverage` fails if the run stops exercising required behavior.
-
-CI runs fixed seeds across 18 workloads. Longer random runs are manual. See
-[Testing and CI](#testing-and-ci) for running a soak and replaying a failure.
-
 ## Building blocks
 
 The public surface is `src/root.zig`, and `src/api_check.zig` lists every public name in it,
@@ -208,7 +302,7 @@ holds the `ui.A11y` enums.
 
 ### App, Config, and ResourceLimits
 
-`Config` has four required fields and ten reviewed defaults:
+`Config` requires `title`, `width`, `height`, and `limits`. All other fields have defaults:
 
 | Field        | Default         | Meaning                                                    |
 | ------------ | --------------- | ---------------------------------------------------------- |
@@ -221,6 +315,9 @@ holds the `ui.A11y` enums.
 | `entities`   | `&.{}`          | Entity types, one fixed pool each.                         |
 | `fonts`      | `.{}`           | App and mono families, and their size.                     |
 | `jobs`       | `&.{}`          | Background job types `effects.spawn` may start.            |
+| `shaders`    | `&.{}`          | Custom shaders available to the app (Metal).              |
+| `menus`      | `&.{.edit}`     | Native menu bar entries after the app menu (macOS).       |
+| `windows`    | `&.{}`          | Window kinds `effects.openWindow` can open (macOS).       |
 | `title_bar`  | `.standard`     | `.transparent` lets the app supply a desktop title bar.    |
 | `min_width`  | `0`             | Smallest content width a resize allows; 0 sets none.       |
 | `min_height` | `0`             | Smallest content height a resize allows; 0 sets none.      |
@@ -311,8 +408,9 @@ A render function takes `*gooey.Cx` and emits elements with `cx.render`:
   `layer`, `focusable`, `tab_stop`, `key_context`, `on_click`, `on_click_outside`,
   `on_context_menu`, `on_key`, `on_pointer_drag`, `draggable`, `drop_target`, `actions`,
   `a11y`).
-- `ui.row(style, children)`: a box that sets the style's direction to `.row`. Use `ui.box`
-  for a column (the default) or when you need a key, handlers or accessibility options.
+- `ui.row(style, children)` and `ui.column(style, children)` set the direction to `.row` or
+  `.column` without changing the supplied style. Use `ui.box` for keys, handlers, or
+  accessibility options. Its default direction is `.column`.
 - `ui.text(content, text)`: a text of any length. `ui.Text` has `size`, `color`, `weight`,
   `italic`, `family`, `wrap`, `line_height`, and `alignment`. Layout shapes a long text in
   runs split at spaces and line breaks, so it wraps and draws as one run would; its bytes
@@ -562,9 +660,11 @@ every path of a multiple selection.
 **Timers.** There is no timer API. A view that changes with the clock reads `cx.now()` and
 calls `cx.requestRenderAfter(delay_ms)` in every render that needs the next one.
 
-**Background work.** Handlers run on the main thread, so slow work (a request, a file read, a parse)
-goes into a job: a type listed in `Config.jobs` with an `Input`, a `Result`, `posts_max` (the most
-results one run posts), and a `run` that executes on a worker thread. `effects.spawn` copies the
+### Background jobs
+
+Handlers run on the main thread. Move slow work like file reads into a job: a type listed in
+`Config.jobs` with an `Input`, a `Result`, `posts_max`, and a `run` function. Native jobs run
+on workers. Web jobs share the main thread, as described below. `effects.spawn` copies the
 input into the job's slot; the job never sees `State`, and an `Input` holding a pointer or slice is
 a compile error. Each `job.post(&result)` copies a result and wakes the event loop, and the next
 drain calls `on_result` with it, in post order; when `run` returns, `on_done` runs once with
@@ -796,6 +896,11 @@ A binding with `.key_context = .named("Editor")` matches only inside a box with
 `.key_context = .named("Editor")`. `actions.zig` binds Save that way. Key strings name exact
 modifiers, such as `"cmd-shift-z"` or `"ctrl-s"`; `secondary-` means Cmd on macOS and Ctrl
 elsewhere. A binding is one keystroke: a chord such as `"ctrl-k ctrl-s"` is a compile error.
+
+On macOS, `Config.menus` can bind a menu item to the same action as a shortcut. In
+[Actions](src/examples/actions.zig), Save uses the editor's handler. `effects.openWindow`
+opens an Inspector registered in `Config.windows`. Both windows share the root state, but
+only the Inspector handles Close Window. Budget for both with `limits.window.count_max`.
 
 When several bindings match a key, the last one in `Config.keymap` wins, and the innermost
 box on the focus path that lists its action handles it. A handled key does not reach
@@ -1287,15 +1392,6 @@ the root file:
 pub const std_options = gooey.std_options;
 ```
 
-## Not yet in Gooey
-
-- **Known gaps:** the web host has no file dialogs and does not load images yet. The IME
-  candidate window is placed at the caret, whatever character range the input method asks
-  about. Linux has no screen reader bridge.
-- **Cut:** multi-window (one window per app), liquid glass, and post-processing.
-- **Deferred:** drag and drop between apps or with the OS, and edge auto-scroll during a
-  drag.
-
 ## Platforms
 
 ### macOS
@@ -1434,6 +1530,9 @@ zig build compile-shaders   # only after editing GLSL; needs glslc
 ```
 
 Precompiled SPIR-V is checked in; pass `-Dskip-shader-compile=true` when `glslc` is missing.
+Pass `-Dgpu-timing=true` to log the Vulkan render pass's GPU time (minimum, median, maximum)
+every 120 frames.
+
 The fbdev backend still links FreeType, HarfBuzz, Fontconfig, libpng, and D-Bus. It covers the
 whole panel, reads 16 and 32 bpp framebuffers, takes input from `/dev/input/event*`, and
 completes file dialog requests with `error.FileDialogUnsupported`. Ctrl+Q or Alt+F4 exits.
@@ -1472,10 +1571,18 @@ The browser needs WebGPU. The page runs every frame stage on the browser's one t
 avoids `std.Io.Threaded` on `wasm32-freestanding`; browser services use the JavaScript
 bridges in `src/platform/web/`.
 
+## Known limitations
+
+- Only macOS supports multiple windows per app and native menu bars.
+- The web host has no file dialogs and does not load images yet. Linux has no screen reader
+  bridge. The IME candidate window follows the caret regardless of the requested range.
+- Gooey does not support drag and drop between apps or with the OS, automatic scrolling at
+  the edge during a drag, liquid glass, or post-processing.
+
 ## Testing and CI
 
-Use the [headless simulation pilot](docs/simulation.md) to test an app's input and focus
-without a native window. The Fieldnotes example checks both ways to dismiss its draft dialog.
+See [deterministic simulation testing](#deterministic-simulation-testing) for a scripted
+app test and a VOPR regression replay. Both run on macOS and Linux.
 
 ```bash
 zig build test                  # unit tests, goldens, fail-fast checks, import ban

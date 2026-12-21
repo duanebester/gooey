@@ -71,6 +71,7 @@ pub fn busyReason(window: *const Window, now_ns: u64) ?[]const u8 {
 
 pub fn ringPending(window: *const Window) bool {
     const ring = &window.completions;
+    if (ring.a11y_pending.load(.acquire) != 0) return true;
     const head = ring.head.load(.acquire);
     const tail = ring.tail.load(.monotonic);
     assert(head -% tail <= ring.slots.len);

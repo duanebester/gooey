@@ -199,6 +199,7 @@ pub const HitRecord = struct {
 
 pub const A11yNode = struct {
     id: ElementId,
+    fragment: u8 = 0,
     role: a11y_types.Role,
     bounds: Rect,
     depth: u8,
@@ -452,6 +453,7 @@ pub const Frame = struct {
     title_bar: ?Rect,
     paint_opacity: f32,
     modal_hit_start: u32,
+    modal_fragment: u8,
     overlay_start: debugger.PaintMark,
     frame_number: u64,
     viewport_width: f32,
@@ -525,6 +527,7 @@ pub const Frame = struct {
         self.ime = null;
         self.title_bar = null;
         self.modal_hit_start = 0;
+        self.modal_fragment = 0;
         self.paint_opacity = 1;
         self.overlay_start = debugger.paint_mark_none;
         self.frame_number = frame_number;

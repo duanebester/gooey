@@ -158,9 +158,9 @@ pub const Store = struct {
         }
     }
 
-    /// True only for an expired entity, or for a slot the latest build released while the
-    /// previous frame is still displayed. Malformed handles are not stale: they reach the
-    /// diagnostics in `resolve`.
+    /// A displayed frame can outlive a sweep only until the next flip. App entities have a
+    /// separate removal queue and may expire without a pending flip. Malformed handles are
+    /// not stale: they reach the diagnostics in `resolve`.
     pub fn target_stale(self: *const Store, target: Target, awaiting_flip: bool) bool {
         assert(target.type_id != 0);
         assert(self.pool_count <= self.pools.len);
@@ -172,16 +172,13 @@ pub const Store = struct {
             }
             if (!awaiting_flip) return false;
             if (target.slot < pool.generations.len) {
-                // A mount or sweep advances a text slot at most once per build, and
-                // generations never wrap, so only the previous generation can be stale.
-                const current = pool.generations[target.slot];
-                if (current > 0) return current - 1 == target.generation;
+                return pool.generations[target.slot] != target.generation;
             }
             return false;
         }
         if (!awaiting_flip) return false;
         const retained = self.retained orelse return false;
-        return retained.was_swept(target);
+        return !retained.is_live(target);
     }
 
     pub fn resolve(self: *const Store, comptime State: type, target: Target) *State {

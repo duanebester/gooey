@@ -91,7 +91,10 @@ pub const State = struct {
     }
 
     pub fn submit(self: *State, effects: *Effects) void {
+        // A second click queued in the same drain must not announce again.
+        if (self.form_submitted) return;
         if (self.validate()) {
+            // The drafts live in State, so the values outlast the inputs' unmount.
             self.form_submitted = true;
             self.show_success = true;
             effects.announce("Form submitted successfully!", .polite);

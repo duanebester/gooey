@@ -2,15 +2,23 @@ const std = @import("std");
 const vk = @import("vulkan.zig");
 
 pub const BlendMode = enum {
+    /// The opaque prepass writes fully opaque fills, so blending would be a no-op.
+    none,
     standard,
     premultiplied,
 };
+
+/// Every pipeline tests the paint-order depth with strict less. Only the opaque prepass
+/// writes it; the main pass keeps the prepass's depths so a later opaque interior keeps
+/// hiding what lies under it.
+pub const DepthMode = enum { test_only, test_write };
 
 pub const PipelineConfig = struct {
     vert_spv: []align(4) const u8,
     frag_spv: []align(4) const u8,
     pipeline_layout: vk.PipelineLayout,
-    blend_mode: BlendMode = .standard,
+    blend_mode: BlendMode,
+    depth_mode: DepthMode,
 };
 
 pub const PipelineError = error{
@@ -95,6 +103,7 @@ pub fn createGraphicsPipeline(
     const multisampling = multisampleState();
     const blend_attachment = blendAttachment(config.blend_mode);
     const color_blending = colorBlendState(&blend_attachment);
+    const depth_stencil = depthStencilState(config.depth_mode);
     const dynamic_states = [_]vk.DynamicState{
         vk.VK_DYNAMIC_STATE_VIEWPORT,
         vk.VK_DYNAMIC_STATE_SCISSOR,
@@ -112,6 +121,7 @@ pub fn createGraphicsPipeline(
         &viewport,
         &rasterizer,
         &multisampling,
+        &depth_stencil,
         &color_blending,
         &dynamic_state,
     );
@@ -155,6 +165,7 @@ fn createPipeline(
     viewport: *const vk.PipelineViewportStateCreateInfo,
     rasterizer: *const vk.PipelineRasterizationStateCreateInfo,
     multisampling: *const vk.PipelineMultisampleStateCreateInfo,
+    depth_stencil: *const vk.PipelineDepthStencilStateCreateInfo,
     color_blending: *const vk.PipelineColorBlendStateCreateInfo,
     dynamic_state: *const vk.PipelineDynamicStateCreateInfo,
 ) PipelineError!vk.Pipeline {
@@ -173,7 +184,7 @@ fn createPipeline(
         .pViewportState = viewport,
         .pRasterizationState = rasterizer,
         .pMultisampleState = multisampling,
-        .pDepthStencilState = null,
+        .pDepthStencilState = depth_stencil,
         .pColorBlendState = color_blending,
         .pDynamicState = dynamic_state,
         .layout = layout,
@@ -293,14 +304,33 @@ fn multisampleState() vk.PipelineMultisampleStateCreateInfo {
     };
 }
 
+fn depthStencilState(mode: DepthMode) vk.PipelineDepthStencilStateCreateInfo {
+    const keep: vk.StencilOpState = std.mem.zeroes(vk.StencilOpState);
+    return .{
+        .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .pNext = null,
+        .flags = 0,
+        .depthTestEnable = vk.TRUE,
+        .depthWriteEnable = if (mode == .test_write) vk.TRUE else vk.FALSE,
+        .depthCompareOp = vk.VK_COMPARE_OP_LESS,
+        .depthBoundsTestEnable = vk.FALSE,
+        .stencilTestEnable = vk.FALSE,
+        .front = keep,
+        .back = keep,
+        .minDepthBounds = 0,
+        .maxDepthBounds = 1,
+    };
+}
+
 fn blendAttachment(mode: BlendMode) vk.PipelineColorBlendAttachmentState {
     const src_color_factor: vk.BlendFactor = switch (mode) {
+        .none => vk.VK_BLEND_FACTOR_ONE,
         .standard => vk.VK_BLEND_FACTOR_SRC_ALPHA,
         .premultiplied => vk.VK_BLEND_FACTOR_ONE,
     };
 
     return .{
-        .blendEnable = vk.TRUE,
+        .blendEnable = if (mode == .none) vk.FALSE else vk.TRUE,
         .srcColorBlendFactor = src_color_factor,
         .dstColorBlendFactor = vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         .colorBlendOp = vk.VK_BLEND_OP_ADD,

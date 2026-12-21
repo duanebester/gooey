@@ -61,6 +61,7 @@ pub const TextAreaModel = struct {
     pending_count: u32,
     pending_text: [pending_text_bytes_max]u8,
     pending_text_len: u32,
+    revision_before: u64,
     counts: Stats,
     step_last: u64,
 
@@ -85,6 +86,11 @@ pub const TextAreaModel = struct {
     };
 
     pub const Stats = struct {
+        native_edits: u32 = 0,
+        stale_edits: u32 = 0,
+        native_commands: u32 = 0,
+        composing_commands: u32 = 0,
+        pending_queries: u32 = 0,
         unicode_inputs: u32 = 0,
         ime_updates: u32 = 0,
         ime_commits: u32 = 0,
@@ -124,6 +130,11 @@ pub const TextAreaModel = struct {
         };
 
         pub fn format(self: Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            try writer.print("native: {d} edits, {d} stale, {d} commands ({d} composing), " ++
+                "{d} queries awaiting flip; ", .{
+                self.native_edits,       self.stale_edits,     self.native_commands,
+                self.composing_commands, self.pending_queries,
+            });
             try writer.print("{d} Unicode inputs, IME {d} updates, {d} commits, {d} cancels, " ++
                 "{d} repeats, {d} held losses, {d} Mac shortcuts, {d} capture releases; ", .{
                 self.unicode_inputs, self.ime_updates, self.ime_commits,   self.ime_cancels,
@@ -239,6 +250,7 @@ pub const TextAreaModel = struct {
         self.undone = false;
         self.pending_count = 0;
         self.pending_text_len = 0;
+        self.revision_before = 0;
         self.counts = .zero;
         self.step_last = 0;
         assert(self.field.known());
@@ -281,13 +293,13 @@ pub const TextAreaModel = struct {
         assert(self.pending_count < pending_count_max);
         var copy = action;
         switch (copy) {
-            .text, .compose => |*value| {
-                const target = self.pending_text[self.pending_text_len..][0..value.len];
-                @memcpy(target, value.*);
-                self.pending_text_len += @intCast(value.len);
-                value.* = target;
+            .text, .compose => |*value| value.* = self.copy_text(value.*),
+            .text_edit => |*edit| {
+                assert(self.pending_count == 0);
+                if (edit.replacement) |value| edit.replacement = self.copy_text(value);
             },
-            .pointer, .key, .scroll, .resize, .cancel => {},
+            .pointer, .key, .scroll, .resize, .cancel, .command => {},
+            .a11y, .query => unreachable,
             .wait_ns, .tick_main, .present, .drag, .image, .dialog, .job => unreachable,
         }
         self.pending[self.pending_count] = copy;
@@ -295,10 +307,64 @@ pub const TextAreaModel = struct {
         assert(self.pending_text_len <= pending_text_bytes_max);
     }
 
+    fn copy_text(self: *TextAreaModel, value: []const u8) []const u8 {
+        assert(self.pending_text_len <= pending_text_bytes_max);
+        assert(value.len <= pending_text_bytes_max - self.pending_text_len);
+        const target = self.pending_text[self.pending_text_len..][0..value.len];
+        @memcpy(target, value);
+        self.pending_text_len += @intCast(value.len);
+        return target;
+    }
+
+    // Query the displayed frame synchronously. Pending input has not run, and a new
+    // app assignment can affect menu eligibility before the IME document syncs.
+    pub fn checkQuery(self: *TextAreaModel, query: *const internals.router.Query) void {
+        const window = query.window;
+        assert(window.phase == .idle);
+        const id = areaId(window.rendered());
+        const document = query.imeDocument();
+        const copy = query.actionClaims(internals.actions.copy);
+        const select = query.actionClaims(internals.actions.select_all);
+        if (window.focus != id) {
+            assert(document == null);
+            assert(!copy);
+            assert(!select);
+            return;
+        }
+        const doc = document orelse @panic("vopr text_area: missing focused IME document");
+        assert(doc.owner == id);
+        assert(doc.kind == .area);
+        assert(doc.selection.start <= doc.selection.end);
+        assert(doc.selection.end <= doc.bytes.len);
+        const field = &self.field;
+        if (field.text_known) assert(std.mem.eql(u8, doc.bytes, field.text()));
+        if (field.preedit_known) {
+            assert(std.mem.eql(u8, doc.preedit, field.preedit[0..field.preedit_len]));
+        }
+        if (field.known()) {
+            assert(doc.selection.start == field.selectionStart());
+            assert(doc.selection.end == field.selectionEnd());
+        }
+        const value = self.assigned orelse doc.bytes;
+        const composing = doc.preedit.len > 0 and std.mem.eql(u8, value, doc.bytes);
+        const start = boundaryAtOrBefore(value, @min(value.len, doc.selection.start));
+        const end = boundaryAtOrBefore(value, @min(value.len, doc.selection.end));
+        assert(copy == (!composing and start < end));
+        if (select == composing) {
+            std.debug.panic("vopr text_area: Select All claimed={}, composing={} at step {d}", .{
+                select, composing, self.step_last,
+            });
+        }
+        if (window.awaiting_flip) self.counts.pending_queries += 1;
+    }
+
     pub fn beginDrain(self: *TextAreaModel, window: *Window) void {
         assert(window.phase == .idle);
         self.checkKeys(window);
         self.focus = window.focus;
+        if (self.pending_count > 0 and self.pending[0] == .text_edit) {
+            self.revision_before = findEngine(window).revision;
+        }
         for (self.pending[0..self.pending_count], 0..) |*action, index| {
             self.pending_on_scrollbar[index] = switch (action.*) {
                 .pointer => |press_or_click| vopr_frame.onScrollbar(
@@ -479,8 +545,64 @@ pub const TextAreaModel = struct {
                 const releases = cancel.kind != .pointer_cancelled and cancel.key_held != null;
                 if (releases and self.focus == area_id) self.sync();
             },
+            .command => |command| if (self.focus == area_id) self.menu(command.action),
+            .text_edit => |edit| if (self.focus == area_id and edit.owner == area_id) {
+                self.native_edit(&edit);
+            },
+            .a11y, .query => unreachable,
             .wait_ns, .tick_main, .present, .drag, .image, .dialog, .job => unreachable,
         }
+    }
+
+    fn menu(self: *TextAreaModel, action: u64) void {
+        assert(action == internals.actions.copy or action == internals.actions.select_all);
+        const command: Command = if (action == internals.actions.copy) .copy else .select_all;
+        const field = &self.field;
+        if (self.assigned) |value| {
+            if (command == .copy and field.known()) {
+                const start = boundaryAtOrBefore(value, @min(value.len, field.selectionStart()));
+                const end = boundaryAtOrBefore(value, @min(value.len, field.selectionEnd()));
+                if (start == end) return;
+            }
+        }
+        self.sync();
+        if (field.preedit_known and field.preedit_len > 0) {
+            self.counts.composing_commands += 1;
+            return;
+        }
+        if (!self.applyKey(command)) return;
+        self.counts.native_commands += 1;
+        if (command != .copy) {
+            self.dragging = false;
+            self.click_pending = false;
+        }
+    }
+
+    fn native_edit(self: *TextAreaModel, edit: *const input.events.TextEditEvent) void {
+        const field = &self.field;
+        assert(field.known());
+        assert(edit.range.start <= edit.range.end);
+        const changed = if (self.assigned) |value| !std.mem.eql(u8, value, field.text()) else false;
+        self.sync();
+        const revision = self.revision_before +% @as(u64, @intFromBool(changed));
+        if (edit.revision != revision) {
+            self.counts.stale_edits += 1;
+            return;
+        }
+        const range = edit.range;
+        if (range.end > field.len) return;
+        if (!isBoundary(field.text(), range.start)) return;
+        if (!isBoundary(field.text(), range.end)) return;
+        field.preedit_len = 0;
+        if (edit.replacement) |value| {
+            self.replace(range.start, range.end, value);
+            self.counts.native_edits += 1;
+        } else {
+            field.anchor = range.start;
+            self.moveTo(range.end, true);
+        }
+        self.dragging = false;
+        self.click_pending = false;
     }
 
     fn pointer(
@@ -1238,6 +1360,44 @@ fn startArea() !*AreaSimulation {
     try instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
     instance.quiesce();
     return instance;
+}
+
+test "native edits reject old revisions even when the UTF-8 range still fits" {
+    // Replace one scalar between ASCII sentinels, then replay the old revision
+    // while the new frame is in flight. Only the first replacement may land.
+    const instance = try startArea();
+    defer std.testing.allocator.destroy(instance);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    click(instance, areaCentre(window.rendered()));
+    instance.quiesce();
+    instance.perform(.{ .text = "a漢b" });
+    instance.quiesce();
+    var edit: Action = .{ .text_edit = .{
+        .owner = areaId(window.rendered()),
+        .revision = findEngine(window).revision,
+        .range = .{ .start = 1, .end = 4 },
+        .replacement = "中",
+    } };
+    instance.perform(edit);
+    instance.perform(.tick_main);
+    instance.perform(.query);
+    edit.text_edit.replacement = "X";
+    instance.perform(edit);
+    instance.perform(.tick_main);
+    instance.quiesce();
+    try std.testing.expectEqualStrings("a中b", instance.driver.app.state.notes.text());
+    instance.perform(.{ .command = .{ .action = internals.actions.select_all, .arg = 0 } });
+    instance.perform(.{ .command = .{ .action = internals.actions.copy, .arg = 0 } });
+    instance.quiesce();
+    instance.perform(.query);
+    try std.testing.expectEqualStrings("a中b", instance.model.platform.text());
+    const counts = instance.model.stats();
+    try std.testing.expectEqual(1, counts.native_edits);
+    try std.testing.expectEqual(1, counts.stale_edits);
+    try std.testing.expectEqual(1, counts.pending_queries);
+    try std.testing.expectEqual(2, counts.native_commands);
 }
 
 // Hold Backspace across a drain after an IME commit. Each down removes one codepoint,

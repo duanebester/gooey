@@ -450,10 +450,16 @@ pub fn build(b: *std.Build) void {
                 .{eve_options.spi_hz},
             );
         }
+        const gpu_timing = b.option(
+            bool,
+            "gpu-timing",
+            "Vulkan backend: log the render pass's GPU time every 120 frames (default false)",
+        ) orelse false;
         const gooey_options_mod = gooeyBuildOptionsModule(b, .{
             .linux_backend = linux_backend,
             .frame_trace = frame_trace.scenario,
             .frame_trace_seconds = frame_trace.seconds,
+            .gpu_timing = gpu_timing,
             .eve = eve_options,
         });
         const untraced_options_mod = gooeyBuildOptionsModule(b, .{
@@ -480,6 +486,8 @@ pub fn build(b: *std.Build) void {
                 .{ .source = "svg.frag", .output = "svg.frag.spv", .stage = "fragment" },
                 .{ .source = "image.vert", .output = "image.vert.spv", .stage = "vertex" },
                 .{ .source = "image.frag", .output = "image.frag.spv", .stage = "fragment" },
+                .{ .source = "opaque.vert", .output = "opaque.vert.spv", .stage = "vertex" },
+                .{ .source = "opaque.frag", .output = "opaque.frag.spv", .stage = "fragment" },
                 .{
                     .source = "triangles.vert",
                     .output = "triangles.vert.spv",
@@ -2530,6 +2538,7 @@ const GooeyBuildOptions = struct {
     windows_renderer: WindowsRenderer = .vulkan,
     frame_trace: FrameTrace = .off,
     frame_trace_seconds: u32 = 30,
+    gpu_timing: bool = false,
     eve: EveOptions = .default,
 };
 
@@ -2556,6 +2565,7 @@ fn gooeyBuildOptionsModule(b: *std.Build, choices: GooeyBuildOptions) *std.Build
     options.addOption(WindowsRenderer, "windows_renderer", choices.windows_renderer);
     options.addOption(FrameTrace, "frame_trace", choices.frame_trace);
     options.addOption(u32, "frame_trace_seconds", choices.frame_trace_seconds);
+    options.addOption(bool, "gpu_timing", choices.gpu_timing);
     options.addOption([]const u8, "eve_device", choices.eve.device);
     options.addOption(u32, "eve_spi_hz", choices.eve.spi_hz);
     return options.createModule();

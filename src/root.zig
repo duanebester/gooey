@@ -261,7 +261,9 @@ test {
     if (comptime builtin.os.tag == .linux and !isEmbeddedLinuxBackend()) {
         _ = @import("platform/linux/clipboard.zig");
         _ = @import("platform/linux/vk_buffers.zig");
+        _ = @import("platform/linux/vk_draw.zig");
         _ = @import("platform/linux/vk_renderer.zig");
+        _ = @import("platform/linux/vk_timing.zig");
     }
 }
 

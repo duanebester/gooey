@@ -22,4 +22,8 @@ pub const Workload = enum {
     chat,
     components,
     scoped_mounts,
+    nested_overlay_a11y,
+    text_area_native,
+    mixed_pointer,
+    text_edit_races,
 };
