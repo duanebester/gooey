@@ -331,6 +331,22 @@ pub const TextAreaModel = struct {
             assert(!select);
             return;
         }
+        // An app assignment awaiting its build retires the IME document until the engine
+        // syncs, so the IME never pairs the new bytes with the old selection. Menus still
+        // see the field: the assignment ends composition, and Copy follows the selection
+        // clamped to the assigned text.
+        if (self.assigned) |value| {
+            if (document != null) @panic("vopr text_area: IME document during assignment");
+            assert(select);
+            if (self.field.known()) {
+                const field = &self.field;
+                const start = boundaryAtOrBefore(value, @min(value.len, field.selectionStart()));
+                const end = boundaryAtOrBefore(value, @min(value.len, field.selectionEnd()));
+                assert(copy == (start < end));
+            }
+            if (window.awaiting_flip) self.counts.pending_queries += 1;
+            return;
+        }
         const doc = document orelse @panic("vopr text_area: missing focused IME document");
         assert(doc.owner == id);
         assert(doc.kind == .area);
