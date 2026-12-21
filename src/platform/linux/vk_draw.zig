@@ -240,13 +240,13 @@ fn pushConstants(target: *const Target, constants: *const vk_types.PushConstants
     );
 }
 
-/// `constants` carries the draw's sequence offset; each mesh's own index selects both its
-/// record and, through that offset, its depth.
+/// `constants` carries the draw's sequence offset. A strip or point cloud uses the instance
+/// index for its own segments or points, so it records one draw per mesh, and its index
+/// in `constants.mesh` selects both its record and, through that offset, its depth.
 /// Consecutive triangle meshes with equal vertex counts share one instanced draw: the
 /// instance index is the mesh index, so each instance reads its own mesh and paint-order
 /// depth. Spinners paint 12 equal circles with distinct pulses, which emit cannot merge,
-/// so a screen of spinners records a few draws instead of one per circle. A strip or
-/// point cloud uses the instance index for its own segments or points: one draw each.
+/// so a screen of spinners records a few draws instead of one per circle.
 fn recordMeshes(
     target: *const Target,
     frame: *const PackedFrame,
@@ -257,7 +257,7 @@ fn recordMeshes(
     assert(meshes.len == draw.count);
     assert(meshes.len > 0);
     if (draw.pipeline == .triangles) {
-        constants.mesh = draw.first;
+        // The shader reads the mesh index from gl_InstanceIndex, not constants.mesh.
         pushConstants(target, constants);
         return recordTriangleBatches(target, frame, draw);
     }
@@ -294,9 +294,12 @@ fn recordTriangleBatches(
     while (start < mesh_count) {
         const count = triangleBatchCount(meshes[start..]);
         assert(count <= mesh_count - start);
-        const last = &meshes[start + count - 1];
-        assert(last.first + last.count <= frame.mesh_points.len);
-        assert(last.edge_first + @divExact(last.count, 3) <= frame.triangle_count);
+        // Every instance indexes its own points and edge modes: check each one, not
+        // only the batch's first, since the GPU does no bounds checks.
+        for (meshes[start..][0..count]) |*mesh| {
+            assert(mesh.first + mesh.count <= frame.mesh_points.len);
+            assert(mesh.edge_first + @divExact(mesh.count, 3) <= frame.triangle_count);
+        }
         const vertex_count = mesh_edges.draw_vertex_count(meshes[start].count);
         vk.vkCmdDraw(target.command, vertex_count, count, 0, draw.first + start);
         start += count;
