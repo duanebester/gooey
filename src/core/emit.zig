@@ -46,6 +46,21 @@ pub const Painter = struct {
         );
     }
 
+    /// A rectangle whose opacity follows `pulse`, such as a blinking caret. Only meshes
+    /// pulse, so it is two triangles rather than a quad.
+    pub fn fillPulse(self: *Painter, bounds: Rect, color: Color, pulse: records.Pulse) void {
+        assert(bounds.width >= 0);
+        assert(bounds.height >= 0);
+        const left = bounds.x;
+        const top = bounds.y;
+        const right = bounds.x + bounds.width;
+        const bottom = bounds.y + bounds.height;
+        self.trianglesPulse(&.{
+            .{ left, top }, .{ right, top },    .{ right, bottom },
+            .{ left, top }, .{ right, bottom }, .{ left, bottom },
+        }, color, pulse);
+    }
+
     pub fn pushClip(self: *Painter, bounds: Rect) void {
         const paint_target = targetOf(self);
         assert(paint_target.clip_depth < clip_depth_max);

@@ -28,6 +28,9 @@ pub const Target = struct {
     opaque_pipeline: vk.Pipeline,
     descriptor_set: vk.DescriptorSet,
     extent: vk.Extent2D,
+    /// The render pass's area. Every scissor stays inside it: a partial redraw must not
+    /// touch the pixels it keeps.
+    area: vk.Rect2D,
     scale_x: f32,
     scale_y: f32,
 };
@@ -324,9 +327,20 @@ fn scissorRect(clip: packed_mod.Rect, target: *const Target) ?vk.Rect2D {
         .width = target.extent.width,
         .height = target.extent.height,
     }) orelse return null;
+    const area = target.area;
+    assert(area.offset.x >= 0);
+    assert(area.offset.y >= 0);
+    const area_x: u32 = @intCast(area.offset.x);
+    const area_y: u32 = @intCast(area.offset.y);
+    const left = @max(rect.x, area_x);
+    const top = @max(rect.y, area_y);
+    const right = @min(rect.x + rect.width, area_x + area.extent.width);
+    const bottom = @min(rect.y + rect.height, area_y + area.extent.height);
+    if (right <= left) return null;
+    if (bottom <= top) return null;
     return .{
-        .offset = .{ .x = @intCast(rect.x), .y = @intCast(rect.y) },
-        .extent = .{ .width = rect.width, .height = rect.height },
+        .offset = .{ .x = @intCast(left), .y = @intCast(top) },
+        .extent = .{ .width = right - left, .height = bottom - top },
     };
 }
 

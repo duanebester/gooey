@@ -5,6 +5,7 @@ const retained = @import("retained.zig");
 const history_mod = @import("text_history.zig");
 const clipboard_mod = @import("clipboard.zig");
 const input = @import("../input/mod.zig");
+const packed_mod = @import("packed_frame.zig");
 const cx_mod = @import("cx.zig");
 const Cx = cx_mod.Cx;
 const Color = @import("../geometry/geometry.zig").Color;
@@ -24,7 +25,35 @@ const Motion = actions_mod.Motion;
 
 pub const line_codepoint_count_max: u32 = text_mod.run_codepoint_count_max;
 
-pub const blink_interval_ms: u32 = 530;
+/// A blink is one shown and one hidden interval. Hosts that redraw pulses paint the caret
+/// as a square pulse of twice this period, which must divide the shader clock's period.
+pub const blink_interval_ms: u32 = 500;
+const blink_period_ms: u32 = 2 * blink_interval_ms;
+
+comptime {
+    assert(blink_period_ms <= packed_mod.pulse_period_ms_max);
+    assert(@as(u64, packed_mod.shader_time_period_s) * std.time.ms_per_s % blink_period_ms == 0);
+}
+
+/// A square pulse that shows the caret for the first interval after `moved_ns` and hides
+/// it for the next, as the timer path does: the phase cancels the pulse's progress at
+/// the move. Both clocks are the window's `now_ns`.
+pub fn blinkPulse(moved_ns: u64) packed_mod.Pulse {
+    const period_ns = @as(u64, blink_period_ms) * std.time.ns_per_ms;
+    const into_ns = moved_ns % period_ns;
+    assert(into_ns < period_ns);
+    const pulse: packed_mod.Pulse = .{
+        .period_ms = blink_period_ms,
+        .phase = -@as(f32, @floatFromInt(into_ns)) / @as(f32, @floatFromInt(period_ns)),
+        .depth = 1,
+        .steps = 2,
+        .square = true,
+    };
+    pulse.check();
+    assert(pulse.phase <= 0);
+    assert(pulse.phase > -1);
+    return pulse;
+}
 pub const autoscroll_interval_ms: u32 = 16;
 pub const caret_width_px: f32 = 1.5;
 const autoscroll_dt_ms_max: u64 = 100;
@@ -36,6 +65,9 @@ pub const EngineView = struct {
     id: ElementId,
     focused: bool,
     caret_visible: bool,
+    /// Active when the host redraws pulses: the caret is painted every build and blinks
+    /// by this pulse, so blinking rebuilds nothing.
+    caret_pulse: packed_mod.Pulse = .none,
     placeholder: []const u8,
     text_color: Color,
     placeholder_color: Color,
@@ -355,6 +387,7 @@ pub fn Engine(comptime kind: Kind) type {
             assert(now_ns >= self.caret_moved_ns);
             self.view.focused = focused;
             self.view.caret_visible = false;
+            self.view.caret_pulse = .none;
             if (!focused) return null;
             const interval_ns: u64 = @as(u64, blink_interval_ms) * std.time.ns_per_ms;
             const elapsed_ns = now_ns - self.caret_moved_ns;
@@ -388,6 +421,11 @@ pub fn Engine(comptime kind: Kind) type {
                 cx.requestRenderAfter(0);
             }
             const delay_ms = self.prepare(focused, cx.now()) orelse return;
+            if (cx_mod.windowOf(cx).redraws_pulses) {
+                self.view.caret_visible = true;
+                self.view.caret_pulse = blinkPulse(self.caret_moved_ns);
+                return;
+            }
             cx.requestRenderAfter(delay_ms);
         }
 
@@ -2080,18 +2118,18 @@ test "select and delete word forward follow word ends without eating trailing sp
     try std.testing.expectEqualStrings("", engine.text());
 }
 
-test "the caret shows after a move, then blinks at 530 ms" {
+test "the caret shows after a move, then blinks at 500 ms" {
     var t: TestEngine = undefined;
     t.init();
     const engine = &t.engine;
     const ms = std.time.ns_per_ms;
-    try std.testing.expectEqual(@as(?u32, 530), engine.prepare(true, 1000 * ms));
+    try std.testing.expectEqual(@as(?u32, 500), engine.prepare(true, 1000 * ms));
     try std.testing.expect(engine.view.caret_visible);
-    try std.testing.expectEqual(@as(?u32, 1), engine.prepare(true, 1529 * ms));
+    try std.testing.expectEqual(@as(?u32, 1), engine.prepare(true, 1499 * ms));
     try std.testing.expect(engine.view.caret_visible);
-    try std.testing.expectEqual(@as(?u32, 530), engine.prepare(true, 1530 * ms));
+    try std.testing.expectEqual(@as(?u32, 500), engine.prepare(true, 1500 * ms));
     try std.testing.expect(!engine.view.caret_visible);
-    try std.testing.expect(engine.prepare(true, 2060 * ms) != null);
+    try std.testing.expect(engine.prepare(true, 2000 * ms) != null);
     try std.testing.expect(engine.view.caret_visible);
     engine.insert("a");
     _ = engine.prepare(true, 2400 * ms);
@@ -2408,4 +2446,23 @@ test "an input scrolls for caret moves, Home/End, shrinking text, preedit, and s
     engine.backspace();
     engine.followHorizontalWith(fake, view);
     try std.testing.expectEqual(@as(f32, 0), engine.scroll_x);
+}
+
+// The pulse path must blink in step with the timer path: shown for the first interval
+// after a move, hidden for the second, whatever the move's offset into the shader clock.
+// A move just short of the period's end catches a phase taken from the wrong end.
+test "the blink pulse shows the caret from its move for one interval" {
+    const ms = std.time.ns_per_ms;
+    const shader_mod = @import("shader.zig");
+    for ([_]u64{ 0, 250 * ms, 999 * ms, 3_600_123 * ms }) |moved_ns| {
+        const pulse = blinkPulse(moved_ns);
+        for ([_]u64{ 1, 200, 499 }) |offset_ms| {
+            const time_s = shader_mod.timeSeconds(moved_ns + offset_ms * ms);
+            try std.testing.expectEqual(@as(f32, 1), pulse.scale(time_s));
+        }
+        for ([_]u64{ 501, 700, 999 }) |offset_ms| {
+            const time_s = shader_mod.timeSeconds(moved_ns + offset_ms * ms);
+            try std.testing.expectEqual(@as(f32, 0), pulse.scale(time_s));
+        }
+    }
 }

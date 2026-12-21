@@ -71,6 +71,7 @@ vkDestroySurfaceKHR
 vkDestroySwapchainKHR
 vkDeviceWaitIdle
 vkEndCommandBuffer
+vkEnumerateDeviceExtensionProperties
 vkEnumerateInstanceLayerProperties
 vkEnumeratePhysicalDevices
 vkFlushMappedMemoryRanges

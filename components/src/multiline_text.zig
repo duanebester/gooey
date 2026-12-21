@@ -223,6 +223,7 @@ pub const TextArea = struct {
         const style = ui.PaintText{ .size = size, .color = engine.view.caret_color };
         const cursor = engine.preeditRange().start;
         const start = engine.lineStart(cursor);
+        assert(start <= cursor);
         const row: f32 = @floatFromInt(engine.lineOf(cursor));
         const prefix = engine.text()[start..cursor];
         const caret = ui.Rect{
@@ -233,7 +234,12 @@ pub const TextArea = struct {
         };
         const preedit = engine.preeditText();
         if (preedit.len == 0 and engine.view.caret_visible) {
-            painter.fill(caret, engine.view.caret_color);
+            const view = &engine.view;
+            if (view.caret_pulse.active()) {
+                painter.fillPulse(caret, view.caret_color, view.caret_pulse);
+            } else {
+                painter.fill(caret, view.caret_color);
+            }
         }
         var ime_rect = caret;
         ime_rect.x += painter.measureText(preedit, style);

@@ -22,7 +22,29 @@ pub const DeviceResult = struct {
     device: vk.Device,
     graphics_queue: vk.Queue,
     present_queue: vk.Queue,
+    /// VK_KHR_incremental_present is enabled: a present can name the area it changed.
+    incremental_present: bool,
 };
+
+const incremental_present_name = "VK_KHR_incremental_present";
+/// Mesa lists about 200 device extensions; a longer list fails fast at init.
+const device_extension_count_max: u32 = 512;
+
+fn hasDeviceExtension(physical_device: vk.PhysicalDevice, name: []const u8) bool {
+    std.debug.assert(physical_device != null);
+    std.debug.assert(name.len > 0);
+    var properties: [device_extension_count_max]vk.ExtensionProperties = undefined;
+    var count: u32 = device_extension_count_max;
+    const result =
+        vk.vkEnumerateDeviceExtensionProperties(physical_device, null, &count, &properties);
+    // VK_INCOMPLETE would hide extensions; treat the list as authoritative only on success.
+    if (result != vk.SUCCESS) return false;
+    std.debug.assert(count <= device_extension_count_max);
+    for (properties[0..count]) |*extension| {
+        if (std.mem.eql(u8, std.mem.sliceTo(&extension.extensionName, 0), name)) return true;
+    }
+    return false;
+}
 
 const MAX_PHYSICAL_DEVICES: u32 = 16;
 const MAX_QUEUE_FAMILIES: u32 = 32;
@@ -178,7 +200,10 @@ pub fn createLogicalDevice(
         queue_create_count = 2;
     }
 
-    const device_extensions = [_][*:0]const u8{"VK_KHR_swapchain"};
+    // The swapchain is required; incremental present is an optional hint.
+    const incremental_present = hasDeviceExtension(physical_device, incremental_present_name);
+    const device_extensions = [_][*:0]const u8{ "VK_KHR_swapchain", incremental_present_name };
+    const extension_count: u32 = if (incremental_present) 2 else 1;
 
     const create_info = vk.DeviceCreateInfo{
         .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -188,7 +213,7 @@ pub fn createLogicalDevice(
         .pQueueCreateInfos = &queue_create_infos,
         .enabledLayerCount = 0,
         .ppEnabledLayerNames = null,
-        .enabledExtensionCount = device_extensions.len,
+        .enabledExtensionCount = extension_count,
         .ppEnabledExtensionNames = &device_extensions,
         .pEnabledFeatures = null,
     };
@@ -212,6 +237,7 @@ pub fn createLogicalDevice(
         .device = device,
         .graphics_queue = graphics_queue,
         .present_queue = present_queue,
+        .incremental_present = incremental_present,
     };
 }
 

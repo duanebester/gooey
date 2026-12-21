@@ -197,6 +197,7 @@ pub const VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO: StructureType = 2;
 pub const VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO: StructureType = 3;
 pub const VK_STRUCTURE_TYPE_SUBMIT_INFO: StructureType = 4;
 pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: StructureType = 1000001001;
+pub const VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR: StructureType = 1000084000;
 pub const VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR: StructureType = 1000006000;
 pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: StructureType = 1000001000;
 pub const VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO: StructureType = 15;
@@ -1304,6 +1305,26 @@ pub const MemoryHeap = extern struct {
     flags: MemoryHeapFlags,
 };
 pub const AllocationCallbacks = opaque {};
+pub const ExtensionProperties = extern struct {
+    extensionName: [256]u8,
+    specVersion: u32,
+};
+/// VK_KHR_incremental_present: the changed rectangles of one presented image.
+pub const RectLayerKHR = extern struct {
+    offset: Offset2D,
+    extent: Extent2D,
+    layer: u32,
+};
+pub const PresentRegionKHR = extern struct {
+    rectangleCount: u32,
+    pRectangles: ?[*]const RectLayerKHR,
+};
+pub const PresentRegionsKHR = extern struct {
+    sType: StructureType,
+    pNext: ?*const anyopaque,
+    swapchainCount: u32,
+    pRegions: ?[*]const PresentRegionKHR,
+};
 pub const LayerProperties = extern struct {
     layerName: [256]u8,
     specVersion: u32,
@@ -1381,6 +1402,12 @@ pub extern fn vkGetPhysicalDeviceQueueFamilyProperties(
     pQueueFamilyPropertyCount: *u32,
     pQueueFamilyProperties: ?[*]QueueFamilyProperties,
 ) callconv(.c) void;
+pub extern fn vkEnumerateDeviceExtensionProperties(
+    physicalDevice: PhysicalDevice,
+    pLayerName: ?[*:0]const u8,
+    pPropertyCount: *u32,
+    pProperties: ?[*]ExtensionProperties,
+) callconv(.c) Result;
 pub extern fn vkEnumerateInstanceLayerProperties(
     pPropertyCount: *u32,
     pProperties: ?[*]LayerProperties,
