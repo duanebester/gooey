@@ -50,6 +50,8 @@ pub const TextAreaModel = struct {
     dragging: bool,
     click_pending: bool,
     assigned: ?[]const u8,
+    /// A Copy the model could not predict may or may not have synced `assigned`.
+    assignment_unsure: bool,
     platform: Clip,
     clipboard: Clip,
     clipboard_known: bool,
@@ -242,6 +244,7 @@ pub const TextAreaModel = struct {
         self.dragging = false;
         self.click_pending = false;
         self.assigned = null;
+        self.assignment_unsure = false;
         self.platform.set(clipboard_seed);
         self.clipboard.set(clipboard_seed);
         self.clipboard_known = true;
@@ -335,8 +338,13 @@ pub const TextAreaModel = struct {
         // syncs, so the IME never pairs the new bytes with the old selection. Menus still
         // see the field: the assignment ends composition, and Copy follows the selection
         // clamped to the assigned text.
+        if (self.assigned != null and document != null) {
+            // Only an unpredictable Copy can have synced the assignment without the model.
+            if (!self.assignment_unsure) @panic("vopr text_area: IME document during assignment");
+            self.sync();
+        }
         if (self.assigned) |value| {
-            if (document != null) @panic("vopr text_area: IME document during assignment");
+            assert(document == null);
             assert(select);
             if (self.field.known()) {
                 const field = &self.field;
@@ -575,7 +583,15 @@ pub const TextAreaModel = struct {
         const command: Command = if (action == internals.actions.copy) .copy else .select_all;
         const field = &self.field;
         if (self.assigned) |value| {
-            if (command == .copy and field.known()) {
+            if (command == .copy) {
+                // The engine claims Copy, and syncs first, only when its selection survives
+                // the assignment. Without a known selection the outcome is unknown, so keep
+                // the assignment pending and let the next query or build settle it.
+                if (!field.known()) {
+                    self.assignment_unsure = true;
+                    self.clipboard_known = false;
+                    return;
+                }
                 const start = boundaryAtOrBefore(value, @min(value.len, field.selectionStart()));
                 const end = boundaryAtOrBefore(value, @min(value.len, field.selectionEnd()));
                 if (start == end) return;
@@ -986,6 +1002,7 @@ pub const TextAreaModel = struct {
     fn sync(self: *TextAreaModel) void {
         const value = self.assigned orelse return;
         self.assigned = null;
+        self.assignment_unsure = false;
         const field = &self.field;
         field.preedit_len = 0;
         field.preedit_known = true;
