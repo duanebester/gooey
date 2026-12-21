@@ -397,6 +397,13 @@ pub fn row(style: Style, children: anytype) Box.Element(@TypeOf(children)) {
     return box(options, children);
 }
 
+/// A style-only box that copies the caller's style by value and forces `.column` on the copy.
+pub fn column(style: Style, children: anytype) Box.Element(@TypeOf(children)) {
+    var options: Box = .{ .style = style };
+    options.style.direction = .column;
+    return box(options, children);
+}
+
 pub fn text(content: []const u8, style: Text) Text.Element {
     return .{ .content = content, .style = style };
 }
