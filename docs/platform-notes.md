@@ -51,7 +51,7 @@ a redraw. Other hosts rebuild at display rate while a frame holds a pulse, as
 
 | Host | Redraws pulses |
 | --- | --- |
-| macOS (Metal) | Yes: the display link keeps running and `FramePresenter` redraws |
+| macOS (Metal) | Yes: the display link runs for each changed step and `FramePresenter` redraws |
 | Web (WebGPU) | Yes: each animation frame checks for changes |
 | iOS (Metal) | Yes: as on macOS |
 | Linux Wayland (Vulkan, CPU) | Yes: the render thread redraws each changed step |
@@ -61,6 +61,12 @@ a redraw. Other hosts rebuild at display rate while a frame holds a pulse, as
 The Linux Wayland host waits for the compositor's frame callback before each pulse redraw,
 without the 50 ms timeout a built frame gets, so a window the compositor stops drawing
 stops animating.
+
+The Apple hosts pause the display link between steps more than 25 ms apart. The deadline
+timer wakes the main thread at the next step, which restarts the link, so the redraw still
+lands on vsync and an occluded window neither ticks nor draws. A blinking caret runs the link
+twice a second, and a spinner 13 times. Smooth pulses and animated custom shaders keep the
+link running.
 
 Remaining work:
 
