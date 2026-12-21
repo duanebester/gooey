@@ -707,7 +707,13 @@ const PackFixture = struct {
             .paint = limits.PaintLimits.standard,
             .paint_record_count_max = paint_record_count_max,
         });
-        self.frame.reset(1, .{ .width = 1200, .height = 800, .scale_factor = 1 });
+        // Tall enough that every card is in view: the root clip is the viewport, and the
+        // benchmark measures packing all of them.
+        self.frame.reset(1, .{
+            .width = 1200,
+            .height = @floatFromInt(pack_card_count * pack_card_pitch),
+            .scale_factor = 1,
+        });
         assert(self.frame.paint_count == 0);
         assert(self.target.draw_count == 0);
     }
@@ -718,11 +724,13 @@ const PackFixture = struct {
     }
 };
 
+const pack_card_pitch: u32 = 48;
+
 fn appendPackCards(frame: *records.Frame) void {
     assert(frame.paint_count == 0);
     const white = records.Color{ .r = 1, .g = 1, .b = 1, .a = 1 };
     for (0..pack_card_count) |card| {
-        const y: f32 = @floatFromInt(card * 48);
+        const y: f32 = @floatFromInt(card * pack_card_pitch);
         const bounds = records.Rect{ .x = 16, .y = y, .width = 400, .height = 40 };
         const shadow = records.Color{ .r = 0, .g = 0, .b = 0, .a = 0.3 };
         frame.appendPaint(.{ .quad = packCardQuad(bounds, 8, shadow) });

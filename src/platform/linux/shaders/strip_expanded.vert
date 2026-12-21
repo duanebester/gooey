@@ -32,7 +32,7 @@ void main() {
     float along = unit.x < 0.0 ? (cap_start ? -aa_fringe : 0.0) :
         distance + (cap_end ? aa_fringe : 0.0);
     screen_pos = start + along_unit * along + across_unit * across;
-    gl_Position = clip_position(screen_pos);
+    gl_Position = clip_position(screen_pos, mesh_depth());
     uv = vec2(0);
     color = mesh.fill;
     circle = 0u;

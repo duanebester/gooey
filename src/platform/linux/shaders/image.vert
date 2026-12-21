@@ -17,7 +17,7 @@ void main() {
     vec2 unit = unit_vertex(vid);
     Sprite s = sprites[iid];
     vec2 pos = s.bounds.xy + unit * s.bounds.zw;
-    gl_Position = clip_position(pos);
+    gl_Position = clip_position(pos, instance_depth(iid));
     out_tex_coord = vec2(mix(s.uv.x, s.uv.z, unit.x), mix(s.uv.y, s.uv.w, unit.y));
     out_tint_rgba = s.tint;
     out_screen_pos = pos;

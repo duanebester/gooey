@@ -17,7 +17,7 @@ void main() {
     vec2 unit = corner(uint(gl_VertexIndex));
     uv = unit * extent / max(radius, 1e-6);
     screen_pos = center + unit * extent;
-    gl_Position = clip_position(screen_pos);
+    gl_Position = clip_position(screen_pos, mesh_depth());
     color = mesh.fill;
     circle = 1u;
     edge_distance = vec4(1e4);

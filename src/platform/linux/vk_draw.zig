@@ -4,6 +4,7 @@ const vk_types = @import("vk_types.zig");
 const packed_mod = @import("../../core/packed_frame.zig");
 const mesh_edges = @import("../mesh_edges.zig");
 const scissor_rule = @import("../scissor.zig");
+const limits_mod = @import("../../core/limits.zig");
 
 const assert = std.debug.assert;
 
@@ -24,6 +25,7 @@ pub const Target = struct {
     command: vk.CommandBuffer,
     layout: vk.PipelineLayout,
     pipelines: *const [pipeline_count]vk.Pipeline,
+    opaque_pipeline: vk.Pipeline,
     descriptor_set: vk.DescriptorSet,
     extent: vk.Extent2D,
     scale_x: f32,
@@ -59,6 +61,15 @@ pub fn writeInstances(
     }
 }
 
+/// Records the frame in two passes over its draws. The opaque prepass walks quad draws
+/// back to front in reverse and paints each opaque interior with its paint-order depth;
+/// the main pass then draws every primitive in paint order with a strict less depth test,
+/// so pixels a later opaque interior covers are shaded once. Returns the draw calls.
+///
+/// Resource sketch: the prepass adds one draw call per quad draw (six vertices per quad,
+/// zero-area for quads with no opaque interior) and one push constant per draw. Its
+/// interiors cost one flat-colour fragment per covered pixel and then early depth tests
+/// reject every later-in-order fragment beneath them in both passes.
 pub fn recordDraws(target: *const Target, frame: *const PackedFrame) u32 {
     assert(target.command != null);
     assert(target.scale_x > 0);
@@ -73,14 +84,107 @@ pub fn recordDraws(target: *const Target, frame: *const PackedFrame) u32 {
         0,
         null,
     );
+    const order = DrawOrder.of(frame);
+    if (order.seq_total == 0) return 0;
+    const prepass_calls = recordOpaquePrepass(target, frame, order);
+    const main_calls = recordMainPass(target, frame, order);
+    return prepass_calls + main_calls;
+}
+
+/// The frame's paint-order total and the depth scale both passes share.
+const DrawOrder = struct {
+    seq_total: u32,
+    depth_scale: f32,
+
+    fn of(frame: *const PackedFrame) DrawOrder {
+        assert(frame.draw_count <= frame.draws.len);
+        var total: u32 = 0;
+        for (frame.drawList()) |*draw| {
+            assert(draw.count > 0);
+            total += draw.count;
+        }
+        assert(total <= frame.quad_count + frame.sprite_count + frame.mesh_count);
+        assert(total < depth_sequence_count_max);
+        const scale: f32 = 1.0 / @as(f32, @floatFromInt(total + 1));
+        return .{ .seq_total = total, .depth_scale = scale };
+    }
+
+    fn constants(self: DrawOrder, options: struct {
+        seq: u32,
+        first: u32,
+        reverse_sum: u32,
+    }) vk_types.PushConstants {
+        // Both bounds keep the i32 casts below exact: every pool's capacity is checked
+        // at comptime to stay under depth_sequence_count_max, far below the i32 range.
+        assert(options.seq < self.seq_total);
+        assert(options.first < depth_sequence_count_max);
+        return .{
+            .mesh = 0,
+            .seq_offset = @as(i32, @intCast(options.seq)) - @as(i32, @intCast(options.first)),
+            .seq_total = self.seq_total,
+            .reverse_sum = options.reverse_sum,
+            .depth_scale = self.depth_scale,
+        };
+    }
+};
+
+/// Sequence numbers must map to distinct, ordered depths in every depth format the
+/// renderer picks: X8_D24 resolves 2^24 steps, and keeping the total under 2^23 leaves
+/// two steps between neighbours. f32 depths resolve finer still.
+const depth_sequence_count_max: u32 = 1 << 23;
+
+comptime {
+    const ceiling = &limits_mod.PaintLimits.ceiling;
+    const primitive_count_max = @as(u64, packed_mod.quadCapacity(ceiling)) +
+        packed_mod.spriteCapacity(ceiling) + packed_mod.meshCapacity(ceiling);
+    assert(primitive_count_max < depth_sequence_count_max);
+}
+
+fn recordOpaquePrepass(target: *const Target, frame: *const PackedFrame, order: DrawOrder) u32 {
+    assert(target.opaque_pipeline != null);
+    vk.vkCmdBindPipeline(
+        target.command,
+        vk.VK_PIPELINE_BIND_POINT_GRAPHICS,
+        target.opaque_pipeline,
+    );
+    var bound_clip: ?u32 = null;
+    var draw_calls: u32 = 0;
+    var seq_end: u32 = order.seq_total;
+    var index: u32 = frame.draw_count;
+    while (index > 0) {
+        index -= 1;
+        const draw = &frame.draws[index];
+        assert(seq_end >= draw.count);
+        seq_end -= draw.count;
+        if (draw.pipeline != .quad) continue;
+        const scissor = scissorRect(frame.clips[draw.clip], target) orelse continue;
+        if (bound_clip != draw.clip) {
+            vk.vkCmdSetScissor(target.command, 0, 1, (&scissor)[0..1]);
+            bound_clip = draw.clip;
+        }
+        pushConstants(target, &order.constants(.{
+            .seq = seq_end,
+            .first = draw.first,
+            .reverse_sum = 2 * draw.first + draw.count - 1,
+        }));
+        drawInstances(target, draw);
+        draw_calls += 1;
+    }
+    assert(seq_end == 0);
+    return draw_calls;
+}
+
+fn recordMainPass(target: *const Target, frame: *const PackedFrame, order: DrawOrder) u32 {
     var bound_pipeline: ?Pipeline = null;
     var bound_clip: ?u32 = null;
     var draw_calls: u32 = 0;
+    var seq: u32 = 0;
     for (frame.drawList()) |*draw| {
-        assert(draw.count > 0);
         assert(draw.clip < frame.clip_count);
         assert(frame.clips[draw.clip][2] > 0);
         assert(frame.clips[draw.clip][3] > 0);
+        const draw_seq = seq;
+        seq += draw.count;
         const scissor = scissorRect(frame.clips[draw.clip], target) orelse continue;
         if (bound_clip != draw.clip) {
             vk.vkCmdSetScissor(target.command, 0, 1, (&scissor)[0..1]);
@@ -92,43 +196,65 @@ pub fn recordDraws(target: *const Target, frame: *const PackedFrame) u32 {
             vk.vkCmdBindPipeline(target.command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound_pipeline = draw.pipeline;
         }
+        var constants = order.constants(.{
+            .seq = draw_seq,
+            .first = draw.first,
+            .reverse_sum = 0,
+        });
         switch (draw.pipeline.kind()) {
             .quad, .sprite => {
-                vk.vkCmdDraw(
-                    target.command,
-                    instance_vertex_count * draw.count,
-                    1,
-                    instance_vertex_count * draw.first,
-                    0,
-                );
+                pushConstants(target, &constants);
+                drawInstances(target, draw);
                 draw_calls += 1;
             },
-            .mesh => draw_calls += recordMeshes(target, frame, draw),
+            .mesh => draw_calls += recordMeshes(target, frame, draw, &constants),
             .custom, .texture => unreachable,
         }
     }
+    assert(seq == order.seq_total);
     return draw_calls;
 }
 
+fn drawInstances(target: *const Target, draw: *const packed_mod.Draw) void {
+    assert(draw.count > 0);
+    assert(draw.pipeline.kind() == .quad or draw.pipeline.kind() == .sprite);
+    vk.vkCmdDraw(
+        target.command,
+        instance_vertex_count * draw.count,
+        1,
+        instance_vertex_count * draw.first,
+        0,
+    );
+}
+
+fn pushConstants(target: *const Target, constants: *const vk_types.PushConstants) void {
+    assert(constants.seq_total > 0);
+    assert(constants.depth_scale > 0);
+    vk.vkCmdPushConstants(
+        target.command,
+        target.layout,
+        vk.VK_SHADER_STAGE_VERTEX_BIT,
+        0,
+        @sizeOf(vk_types.PushConstants),
+        constants,
+    );
+}
+
+/// `constants` carries the draw's sequence offset; each mesh's own index selects both its
+/// record and, through that offset, its depth.
 fn recordMeshes(
     target: *const Target,
     frame: *const PackedFrame,
     draw: *const packed_mod.Draw,
+    constants: *vk_types.PushConstants,
 ) u32 {
     const meshes = frame.drawRange(draw, .mesh);
     assert(meshes.len == draw.count);
     for (meshes, draw.first..) |*mesh, index| {
         assert(mesh.count > 0);
         assert(mesh.first + mesh.count <= frame.mesh_points.len);
-        const push = vk_types.PushConstants{ .mesh = @intCast(index) };
-        vk.vkCmdPushConstants(
-            target.command,
-            target.layout,
-            vk.VK_SHADER_STAGE_VERTEX_BIT,
-            0,
-            @sizeOf(vk_types.PushConstants),
-            &push,
-        );
+        constants.mesh = @intCast(index);
+        pushConstants(target, constants);
         switch (draw.pipeline) {
             .triangles => {
                 assert(mesh.count % 3 == 0);

@@ -25,8 +25,10 @@ vkCmdDrawIndexed
 vkCmdEndRenderPass
 vkCmdPipelineBarrier
 vkCmdPushConstants
+vkCmdResetQueryPool
 vkCmdSetScissor
 vkCmdSetViewport
+vkCmdWriteTimestamp
 vkCreateBuffer
 vkCreateCommandPool
 vkCreateDescriptorPool
@@ -40,6 +42,7 @@ vkCreateImageView
 vkCreateInstance
 vkCreatePipelineCache
 vkCreatePipelineLayout
+vkCreateQueryPool
 vkCreateRenderPass
 vkCreateSampler
 vkCreateSemaphore
@@ -59,6 +62,7 @@ vkDestroyInstance
 vkDestroyPipeline
 vkDestroyPipelineCache
 vkDestroyPipelineLayout
+vkDestroyQueryPool
 vkDestroyRenderPass
 vkDestroySampler
 vkDestroySemaphore
@@ -77,6 +81,7 @@ vkGetDeviceQueue
 vkGetImageMemoryRequirements
 vkGetInstanceProcAddr
 vkGetPhysicalDeviceFeatures
+vkGetPhysicalDeviceFormatProperties
 vkGetPhysicalDeviceMemoryProperties
 vkGetPhysicalDeviceProperties
 vkGetPhysicalDeviceProperties2
@@ -86,6 +91,7 @@ vkGetPhysicalDeviceSurfaceFormatsKHR
 vkGetPhysicalDeviceSurfacePresentModesKHR
 vkGetPhysicalDeviceSurfaceSupportKHR
 vkGetPipelineCacheData
+vkGetQueryPoolResults
 vkGetSwapchainImagesKHR
 vkMapMemory
 vkQueuePresentKHR
