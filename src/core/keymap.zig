@@ -113,17 +113,37 @@ pub fn match(
     key: *const input.KeyEvent,
     path_has_context: anytype,
 ) ?Match {
+    // Most entries miss on key alone. Share one loop branch across four adjacent entries
+    // without changing last-binding priority. At most table.len probes, no extra storage.
+    const group = 4;
     var index = table.len;
+    while (index >= group) {
+        inline for (0..group) |_| {
+            index -= 1;
+            const binding = &table[index];
+            if (matches(binding, key, path_has_context)) return resolve_match(binding);
+        }
+    }
+    assert(index < group);
     while (index > 0) {
         index -= 1;
         const binding = &table[index];
-        assert(binding.action != 0);
-        if (!binding.keystroke.matches(key.key, key.modifiers)) continue;
-        if (binding.context != 0 and !path_has_context.contains(binding.context)) continue;
-        if (binding.action == unbind) return null;
-        return .{ .action = binding.action, .arg = binding.arg };
+        if (matches(binding, key, path_has_context)) return resolve_match(binding);
     }
+    assert(index == 0);
     return null;
+}
+
+inline fn matches(binding: *const Compiled, key: *const input.KeyEvent, path: anytype) bool {
+    assert(binding.action != 0);
+    if (!binding.keystroke.matches(key.key, key.modifiers)) return false;
+    return binding.context == 0 or path.contains(binding.context);
+}
+
+fn resolve_match(binding: *const Compiled) ?Match {
+    assert(binding.action != 0);
+    if (binding.action == unbind) return null;
+    return .{ .action = binding.action, .arg = binding.arg };
 }
 
 test "the last matching binding wins and contexts gate their bindings" {
@@ -131,6 +151,9 @@ test "the last matching binding wins and contexts gate their bindings" {
     const EditorUndo = struct {};
     const table = comptime compile(&.{
         .{ .keys = "cmd-z", .action = element.action(Undo) },
+        .{ .keys = "cmd-a", .action = element.action(Undo) },
+        .{ .keys = "cmd-b", .action = element.action(Undo) },
+        .{ .keys = "cmd-c", .action = element.action(Undo) },
         .{ .keys = "cmd-z", .action = element.action(EditorUndo), .key_context = .named("Editor") },
     }, .mac);
     const Path = struct {
@@ -150,6 +173,8 @@ test "the last matching binding wins and contexts gate their bindings" {
     try std.testing.expectEqual(element.action(EditorUndo), match(table, &key, inside).?.action);
     const outside = Path{ .context = KeyContext.named("Other").hash };
     try std.testing.expectEqual(element.action(Undo), match(table, &key, outside).?.action);
+    try std.testing.expectEqual(null, match(table[1..], &key, outside));
+    try std.testing.expectEqual(null, match(table[0..0], &key, inside));
     var shifted = key;
     shifted.modifiers.shift = true;
     try std.testing.expectEqual(@as(?Match, null), match(table, &shifted, outside));
