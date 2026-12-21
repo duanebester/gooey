@@ -63,10 +63,21 @@ pub fn createSwapchain(
 
 /// Attachment 0 is the swapchain image; attachment 1 is the paint-order depth buffer,
 /// cleared to 1 (behind everything) and discarded after the pass.
+/// Which pixels outside the render area survive the pass.
+pub const ColorStart = enum {
+    /// The image's earlier contents are discarded: every pixel is redrawn.
+    discard,
+    /// The image was presented before and keeps those pixels outside the render area:
+    /// the presentation engine never changes a presented image. The two passes differ
+    /// only in this layout, so they share pipelines and framebuffers.
+    keep,
+};
+
 pub fn createRenderPass(
     device: vk.Device,
     format: vk.Format,
     depth_format: vk.Format,
+    color_start: ColorStart,
 ) RenderPassError!vk.RenderPass {
     std.debug.assert(device != null);
     std.debug.assert(format != vk.VK_FORMAT_UNDEFINED);
@@ -75,10 +86,15 @@ pub fn createRenderPass(
     const attachments = [_]vk.AttachmentDescription{
         attachmentDescription(format, .{
             .store = vk.VK_ATTACHMENT_STORE_OP_STORE,
+            .initial_layout = switch (color_start) {
+                .discard => vk.VK_IMAGE_LAYOUT_UNDEFINED,
+                .keep => vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            },
             .final_layout = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
         }),
         attachmentDescription(depth_format, .{
             .store = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initial_layout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
             .final_layout = vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         }),
     };
@@ -125,6 +141,7 @@ pub fn createRenderPass(
 
 const AttachmentOptions = struct {
     store: vk.AttachmentStoreOp,
+    initial_layout: vk.ImageLayout,
     final_layout: vk.ImageLayout,
 };
 
@@ -139,7 +156,7 @@ fn attachmentDescription(format: vk.Format, options: AttachmentOptions) vk.Attac
         .storeOp = options.store,
         .stencilLoadOp = vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .stencilStoreOp = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
+        .initialLayout = options.initial_layout,
         .finalLayout = options.final_layout,
     };
 }

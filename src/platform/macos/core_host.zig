@@ -547,7 +547,10 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
         .deadline_ns = if (host.close_pending) null else host.core.renderDeadlineNs(),
         .now_ns = host.nowNs(),
         .textures_demanded = !host.close_pending and host.core.texture_slots.demanded(),
-        .animating = !host.close_pending and !in_flight and host.core.packed_frame.pulse_count > 0,
+        .pulse_change_ns = if (host.close_pending or in_flight)
+            null
+        else
+            host.frame_presenter.pulseChangeNs(),
     });
     if (host.close_pending) {
         // The display link presents the last frame and schedules the tick that hides it.
@@ -656,7 +659,7 @@ fn fallbackTick(context: ?*anyopaque) callconv(.c) void {
     host.presenting.store(true, .seq_cst);
     defer host.presenting.store(false, .seq_cst);
     if (!host.open.load(.seq_cst)) return;
-    const result = host.frame_presenter.tickFallback();
+    const result = host.frame_presenter.tickFallback(host.nowNs());
     if (result.wake_main) host.scheduleTick();
 }
 

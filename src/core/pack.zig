@@ -35,6 +35,8 @@ pub fn pack(frame: *const records.Frame, packed_frame: *PackedFrame) void {
     packer.packRecords(frame.paint[app_paint_count..frame.paint_count]);
     writeEdgeModes(packed_frame);
     _ = packed_frame.animate(frame.shader_time_s);
+    // A packed frame replaces every pixel; only a later animate may damage less.
+    packed_frame.damage = .full;
     assert(packed_frame.triangle_count * 3 <= triangle_points);
 }
 
@@ -229,10 +231,12 @@ const Packer = struct {
         if (mesh.pulse.active()) {
             mesh.pulse.check();
             assert(target.pulse_count < target.pulses.len);
+            const points = target.mesh_points[mesh.range.first..][0..mesh.range.count];
             target.pulses[target.pulse_count] = .{
                 .pulse = mesh.pulse,
                 .mesh = target.mesh_count,
                 .alpha = mesh.fill.a,
+                .bounds = intersect(meshExtent(points, mesh.width), target.clips[clip.index]),
             };
             target.pulse_count += 1;
         }
@@ -402,6 +406,31 @@ fn drawnExtent(quad: *const records.Quad) records.Rect {
         .width = quad.bounds.width + 2 * grow,
         .height = quad.bounds.height + 2 * grow,
     };
+}
+
+/// Mesh shaders push an edge out by at most four logical pixels of antialiasing miter
+/// (`miter_max` in mesh.glsl), and a strip by half its width.
+const mesh_fringe: f32 = 4;
+
+/// The logical area a mesh's pixels can cover. Bounded by the mesh's point count, which
+/// emit caps per mesh; only pulsed meshes pay for it.
+fn meshExtent(points: []const packed_mod.MeshPoint, width: f32) Rect {
+    assert(points.len > 0);
+    assert(width >= 0);
+    var left = points[0].x;
+    var top = points[0].y;
+    var right = left;
+    var bottom = top;
+    for (points[1..]) |point| {
+        left = @min(left, point.x);
+        top = @min(top, point.y);
+        right = @max(right, point.x);
+        bottom = @max(bottom, point.y);
+    }
+    const grow = mesh_fringe + width / 2;
+    assert(right >= left);
+    assert(bottom >= top);
+    return .{ left - grow, top - grow, right - left + 2 * grow, bottom - top + 2 * grow };
 }
 
 /// A rect is outside when its right or bottom edge lies before the clip's left or top, or

@@ -209,7 +209,13 @@ pub const TextInput = struct {
             .width = InputEngine.caret_width,
             .height = metrics.line_height,
         };
-        if (preedit.len == 0 and view.caret_visible) painter.fill(caret, view.caret_color);
+        if (preedit.len == 0 and view.caret_visible) {
+            if (view.caret_pulse.active()) {
+                painter.fillPulse(caret, view.caret_color, view.caret_pulse);
+            } else {
+                painter.fill(caret, view.caret_color);
+            }
+        }
         var ime_rect = caret;
         ime_rect.x += preedit_width;
         painter.imeCursor(.{

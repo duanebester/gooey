@@ -19,6 +19,7 @@ const core_window = @import("../../core/window.zig");
 const core_backend = @import("../../core/backend.zig");
 const records = @import("../../core/records.zig");
 const frame_trace = @import("../../core/frame_trace.zig");
+const packed_mod = @import("../../core/packed_frame.zig");
 const limits_mod = @import("../../core/limits.zig");
 const core_tick = @import("../../core/tick.zig");
 const texture_slots = @import("../../core/texture_slots.zig");
@@ -114,6 +115,14 @@ pub const in_flight_stall_ns: u64 = 250 * std.time.ns_per_ms;
 
 pub const texture_stall_poll_ns: u64 = std.time.ns_per_s;
 
+/// The display link keeps running through a pulse wait this short: three frames at 120 Hz
+/// cost less than pausing it, arming the timer, and waking both threads. A spinner's 75 ms
+/// step and a caret's 500 ms blink sleep; a smooth pulse never does.
+pub const pulse_link_wait_ns_max: u64 = 25 * std.time.ns_per_ms;
+
+/// `FramePresenter.pulse_change_ns` for a shown frame without pulses.
+const pulse_change_never: u64 = std.math.maxInt(u64);
+
 pub const PacingWatchdog = struct {
     kind: Kind = .none,
     armed_link_ticks: u64 = 0,
@@ -143,8 +152,9 @@ pub const PacingWatchdog = struct {
     pub const UpdateOptions = struct {
         in_flight: bool,
         textures_demanded: bool,
-        /// The shown frame has pulsed meshes the render thread redraws each link tick.
-        animating: bool,
+        /// When the shown frame's pulses next change it, from `pulseChangeNs`; null when it
+        /// has none.
+        pulse_change_ns: ?u64,
         deadline_ns: ?u64,
         now_ns: u64,
         link_ticks: u64,
@@ -177,7 +187,17 @@ pub const PacingWatchdog = struct {
         self.kind = .none;
         self.watch_at_ns = 0;
         const delay = if (options.deadline_ns) |deadline| deadline -| options.now_ns else null;
-        return .{ .link_paused = !options.animating, .timer_delay_ns = delay };
+        const change_ns = options.pulse_change_ns orelse
+            return .{ .link_paused = true, .timer_delay_ns = delay };
+        const wait_ns = change_ns -| options.now_ns;
+        if (wait_ns <= pulse_link_wait_ns_max) {
+            return .{ .link_paused = false, .timer_delay_ns = delay };
+        }
+        // Sleep until the change. The timer wakes a main tick, which finds the change due
+        // and restarts the link; the link redraws on vsync, or waits while occluded.
+        const wake_ns = if (delay) |app_ns| @min(app_ns, wait_ns) else wait_ns;
+        assert(wake_ns <= wait_ns);
+        return .{ .link_paused = true, .timer_delay_ns = wake_ns };
     }
 
     pub fn park(self: *PacingWatchdog) void {
@@ -347,14 +367,14 @@ pub const RenderLoop = struct {
         deadline_ns: ?u64,
         now_ns: u64,
         textures_demanded: bool,
-        animating: bool,
+        pulse_change_ns: ?u64,
     }) void {
         assert(pthread_main_np() != 0);
         assert(self.thread != null);
         const plan = self.watchdog.update(.{
             .in_flight = in_flight,
             .textures_demanded = options.textures_demanded,
-            .animating = options.animating,
+            .pulse_change_ns = options.pulse_change_ns,
             .deadline_ns = options.deadline_ns,
             .now_ns = options.now_ns,
             .link_ticks = self.link_ticks.load(.acquire),
@@ -478,8 +498,13 @@ pub const FramePresenter = struct {
     video: video.Players,
     last: ?Last,
     target_time_s: f64,
-    /// Core clock for this tick's pulse redraw; null when the tick does not animate.
-    animate_ns: ?u64,
+    /// Core clock at this tick.
+    now_ns: u64,
+    /// This tick redraws the shown frame's pulses.
+    animating: bool,
+    /// Core clock at which the pulses next change the shown frame. The render thread writes
+    /// it while it owns the packed frame; the main thread reads it to pause the link.
+    pulse_change_ns: std.atomic.Value(u64),
     updated_mask: u16,
 
     const Last = struct { viewport: core_backend.Viewport, clear: records.Color };
@@ -496,7 +521,9 @@ pub const FramePresenter = struct {
             .presented = if (frame_trace.enabled) .{} else {},
             .video = undefined,
             .last = null,
-            .animate_ns = null,
+            .now_ns = 0,
+            .animating = false,
+            .pulse_change_ns = .init(pulse_change_never),
             .target_time_s = 0,
             .updated_mask = 0,
         };
@@ -515,29 +542,30 @@ pub const FramePresenter = struct {
         self.video.deinit();
     }
 
-    /// `now_ns` is the core clock when the host redraws pulsed meshes, or null when it
-    /// leaves them to rebuilds (`Window.redraws_pulses` false).
-    pub fn tick(self: *FramePresenter, link: objc.c.id, now_ns: ?u64) Tick {
+    /// `now_ns` is the core clock.
+    pub fn tick(self: *FramePresenter, link: objc.c.id, now_ns: u64) Tick {
         assert(link != null);
-        if (now_ns != null) assert(self.core.redraws_pulses);
+        assert(self.core.redraws_pulses);
         const core = self.core;
         const in_flight = core.frame_in_flight.load(.acquire);
         // Without a frame in flight the render thread owns the packed frame.
-        const animating = !in_flight and now_ns != null and core.packed_frame.pulse_count > 0;
+        const animating = !in_flight and core.packed_frame.pulse_count > 0;
         if (!in_flight and !core.texture_slots.demanded() and !animating) {
             return .{ .presented_built = false, .wake_main = false };
         }
-        self.animate_ns = if (animating) now_ns else null;
+        self.now_ns = now_ns;
+        self.animating = animating;
         const target = objc.Object.fromId(link).msgSend(f64, "targetTimestamp", .{});
         return self.tickAt(in_flight, target);
     }
 
-    pub fn tickFallback(self: *FramePresenter) Tick {
+    pub fn tickFallback(self: *FramePresenter, now_ns: u64) Tick {
         assert(self.renderer.device.value != null);
         if (!self.core.frame_in_flight.load(.acquire)) {
             return .{ .presented_built = false, .wake_main = false };
         }
-        self.animate_ns = null;
+        self.now_ns = now_ns;
+        self.animating = false;
         return self.tickAt(true, CACurrentMediaTime());
     }
 
@@ -554,7 +582,18 @@ pub const FramePresenter = struct {
             self.presentTextures();
         }
         const once_ended = self.endOnceDemands();
-        return .{ .presented_built = in_flight, .wake_main = in_flight or once_ended };
+        const wake_main = in_flight or once_ended or self.linkCanSleep();
+        return .{ .presented_built = in_flight, .wake_main = wake_main };
+    }
+
+    /// Whether only pulses keep the link running and their next change is far enough away
+    /// for the main thread to pause it.
+    fn linkCanSleep(self: *const FramePresenter) bool {
+        if (!self.animating) return false;
+        if (self.core.texture_slots.demanded()) return false;
+        const change_ns = self.pulse_change_ns.load(.monotonic);
+        assert(change_ns != pulse_change_never);
+        return change_ns -| self.now_ns > pulse_link_wait_ns_max;
     }
 
     /// Redraws the shown frame without a rebuild when a texture slot has a new frame or
@@ -571,15 +610,40 @@ pub const FramePresenter = struct {
                 self.target_time_s,
             );
         }
-        const changed = if (self.animate_ns) |now_ns| blk: {
+        const changed = if (self.animating) blk: {
             assert(packed_frame.pulse_count > 0);
-            const advanced = packed_frame.animate(shader_mod.timeSeconds(now_ns));
+            const advanced = packed_frame.animate(shader_mod.timeSeconds(self.now_ns));
             break :blk advanced or self.renderer.last_drawable == null;
         } else false;
-        if (!changed and self.updated_mask == 0) return;
-        assert(last.viewport.size_px.width == self.renderer.size_px.width);
-        assert(last.viewport.size_px.height == self.renderer.size_px.height);
-        self.renderer.draw(packed_frame, last.viewport, last.clear);
+        if (changed or self.updated_mask != 0) {
+            assert(last.viewport.size_px.width == self.renderer.size_px.width);
+            assert(last.viewport.size_px.height == self.renderer.size_px.height);
+            self.renderer.draw(packed_frame, last.viewport, last.clear);
+        }
+        if (self.animating) self.notePulseChange(packed_frame);
+    }
+
+    /// Records when the frame just drawn next changes. A frame that got no drawable is due
+    /// now, so the link keeps running until it shows.
+    fn notePulseChange(self: *FramePresenter, packed_frame: *const core_window.PackedFrame) void {
+        const now_ns = self.now_ns;
+        assert(now_ns < pulse_change_never);
+        const change_ns = if (packed_frame.pulse_count == 0)
+            pulse_change_never
+        else if (self.renderer.last_drawable == null)
+            now_ns
+        else
+            now_ns + pulseWaitNs(packed_frame, shader_mod.timeSeconds(now_ns));
+        assert(change_ns >= now_ns);
+        self.pulse_change_ns.store(change_ns, .release);
+    }
+
+    /// When the shown frame's pulses next change it, or null when it has none. The main
+    /// thread calls it with no frame in flight.
+    pub fn pulseChangeNs(self: *const FramePresenter) ?u64 {
+        assert(!self.core.frame_in_flight.load(.acquire));
+        const change_ns = self.pulse_change_ns.load(.acquire);
+        return if (change_ns == pulse_change_never) null else change_ns;
     }
 
     fn endOnceDemands(self: *FramePresenter) bool {
@@ -626,6 +690,7 @@ pub const FramePresenter = struct {
         }
         renderer.draw(packed_frame, viewport, clear);
         self.last = .{ .viewport = viewport, .clear = clear };
+        self.notePulseChange(packed_frame);
         if (frame_trace.enabled) {
             self.presented.push(&self.core.trace, frame.frame_number, renderer.last_drawable);
         }
@@ -648,6 +713,22 @@ pub const FramePresenter = struct {
         });
     }
 };
+
+/// Nanoseconds from `now_s` until the pulses of `packed_frame` next change what it shows.
+/// Counted from the time the frame shows, not from now: a step that passed since is due at
+/// once, so a main tick between a step and its redraw cannot postpone it.
+fn pulseWaitNs(packed_frame: *const core_window.PackedFrame, now_s: f32) u64 {
+    assert(packed_frame.pulse_count > 0);
+    assert(now_s >= 0);
+    const shown_s = packed_frame.shader_time_s;
+    // The shader clock wrapped since the frame was built.
+    if (now_s < shown_s) return 0;
+    const wait_s = packed_frame.secondsToChange(shown_s) - (now_s - shown_s);
+    if (wait_s <= 0) return 0;
+    const wait_ns: u64 = @intFromFloat(@as(f64, wait_s) * std.time.ns_per_s);
+    assert(wait_ns <= @as(u64, packed_mod.pulse_period_ms_max) * std.time.ns_per_ms);
+    return wait_ns;
+}
 
 /// The drawable size for a window of `logical` points: the scale factor lowers until the
 /// framebuffer fits `ResourceLimits.window`, and never rises above the display's.
@@ -761,7 +842,7 @@ test "PacingWatchdog parks when paused and fires fallback when an in-flight fram
     var watchdog: PacingWatchdog = .{};
     const idle = watchdog.update(.{
         .in_flight = false,
-        .animating = false,
+        .pulse_change_ns = null,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 1_000,
@@ -772,7 +853,7 @@ test "PacingWatchdog parks when paused and fires fallback when an in-flight fram
 
     const frame = watchdog.update(.{
         .in_flight = true,
-        .animating = false,
+        .pulse_change_ns = null,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 2_000,
@@ -787,7 +868,7 @@ test "PacingWatchdog parks when paused and fires fallback when an in-flight fram
 
     _ = watchdog.update(.{
         .in_flight = true,
-        .animating = false,
+        .pulse_change_ns = null,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 5_000,
@@ -801,7 +882,7 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
     var watchdog: PacingWatchdog = .{};
     const playing = watchdog.update(.{
         .in_flight = false,
-        .animating = false,
+        .pulse_change_ns = null,
         .textures_demanded = true,
         .deadline_ns = null,
         .now_ns = 10_000,
@@ -820,7 +901,7 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
 
     const with_deadline = watchdog.update(.{
         .in_flight = false,
-        .animating = false,
+        .pulse_change_ns = null,
         .textures_demanded = true,
         .deadline_ns = 10_000 + 2 * texture_stall_poll_ns + 50 * std.time.ns_per_ms,
         .now_ns = 10_000 + 2 * texture_stall_poll_ns,
@@ -835,7 +916,7 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
 
     const paused = watchdog.update(.{
         .in_flight = false,
-        .animating = false,
+        .pulse_change_ns = null,
         .textures_demanded = false,
         .deadline_ns = null,
         .now_ns = 10_000 + 3 * texture_stall_poll_ns,
@@ -843,4 +924,98 @@ test "PacingWatchdog polls stalled video at 1 Hz, recovers on wake, and respects
     });
     try std.testing.expect(paused.link_paused);
     try std.testing.expectEqual(@as(?u64, null), paused.timer_delay_ns);
+}
+
+// Pulses pause the link only through a long wait, and the timer wakes for whichever comes
+// first, the pulse or the app's deadline. An overdue change must run the link, not sleep:
+// a main tick that lands between a step and its redraw would otherwise skip the step.
+test "PacingWatchdog sleeps between pulse changes and runs the link when one is due" {
+    const ms = std.time.ns_per_ms;
+    const now_ns = 10_000 * ms;
+    const cases = [_]struct {
+        change_ns: u64,
+        deadline_ns: ?u64 = null,
+        paused: bool,
+        timer_ns: ?u64,
+    }{
+        .{ .change_ns = now_ns + 500 * ms, .paused = true, .timer_ns = 500 * ms },
+        .{
+            .change_ns = now_ns + 500 * ms,
+            .deadline_ns = now_ns + 200 * ms,
+            .paused = true,
+            .timer_ns = 200 * ms,
+        },
+        .{
+            .change_ns = now_ns + 75 * ms,
+            .deadline_ns = now_ns + 200 * ms,
+            .paused = true,
+            .timer_ns = 75 * ms,
+        },
+        .{
+            .change_ns = now_ns + pulse_link_wait_ns_max + 1,
+            .paused = true,
+            .timer_ns = pulse_link_wait_ns_max + 1,
+        },
+        .{ .change_ns = now_ns + pulse_link_wait_ns_max, .paused = false, .timer_ns = null },
+        .{ .change_ns = now_ns, .paused = false, .timer_ns = null },
+        .{
+            .change_ns = now_ns - ms,
+            .deadline_ns = now_ns + 200 * ms,
+            .paused = false,
+            .timer_ns = 200 * ms,
+        },
+    };
+    for (cases) |case| {
+        var watchdog: PacingWatchdog = .{};
+        const plan = watchdog.update(.{
+            .in_flight = false,
+            .textures_demanded = false,
+            .pulse_change_ns = case.change_ns,
+            .deadline_ns = case.deadline_ns,
+            .now_ns = now_ns,
+            .link_ticks = 3,
+        });
+        try std.testing.expectEqual(case.paused, plan.link_paused);
+        try std.testing.expectEqual(case.timer_ns, plan.timer_delay_ns);
+        // The timer that ends the sleep wakes a main tick, which updates the plan.
+        const fired = watchdog.onTimer(now_ns + 500 * ms, 3);
+        try std.testing.expectEqual(PacingWatchdog.Action.wake_main, fired.action);
+    }
+}
+
+// The wait counts from the time the frame shows. Counted from now, a main tick just after
+// the caret's 500 ms step would sleep to the 1,000 ms one and drop a blink.
+test "pulseWaitNs reports a step that passed since the frame was shown as due" {
+    var frame: core_window.PackedFrame = undefined;
+    try frame.initInPlace(&.{
+        .paint = limits_mod.PaintLimits.nano,
+        .paint_record_count_max = 8,
+    });
+    defer frame.deinit();
+    frame.pulses[0] = .{
+        .pulse = .{ .period_ms = 1_000, .phase = 0, .depth = 1, .steps = 2, .square = true },
+        .mesh = 0,
+        .alpha = 1,
+        .bounds = .{ 0, 0, 1, 1 },
+    };
+    frame.mesh_count = 1;
+    frame.pulse_count = 1;
+    defer {
+        frame.mesh_count = 0;
+        frame.pulse_count = 0;
+    }
+    const ms: f64 = std.time.ns_per_ms;
+    frame.shader_time_s = 0.1;
+    const cases = [_]struct { now_s: f32, wait_ms: f64 }{
+        .{ .now_s = 0.1, .wait_ms = 400 },
+        .{ .now_s = 0.45, .wait_ms = 50 },
+        .{ .now_s = 0.51, .wait_ms = 0 },
+        .{ .now_s = 1.2, .wait_ms = 0 },
+        // The shader clock wrapped since the frame was built.
+        .{ .now_s = 0.05, .wait_ms = 0 },
+    };
+    for (cases) |case| {
+        const wait_ns: f64 = @floatFromInt(pulseWaitNs(&frame, case.now_s));
+        try std.testing.expectApproxEqAbs(case.wait_ms, wait_ns / ms, 0.01);
+    }
 }

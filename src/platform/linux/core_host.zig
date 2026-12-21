@@ -17,6 +17,7 @@ const core_handler = @import("../../core/handler.zig");
 const core_limits = @import("../../core/limits.zig");
 const backend = @import("../../core/backend.zig");
 const records = @import("../../core/records.zig");
+const core_packed = @import("../../core/packed_frame.zig");
 const shader_mod = @import("../../core/shader.zig");
 
 const assert = std.debug.assert;
@@ -638,11 +639,27 @@ pub const Host = struct {
             wake_ns = @max(wake_ns, self.frame_callback_deadline_ns);
         }
         const now_ns = self.nowNs();
+        if (!in_flight) {
+            // Sleep until a pulse can change rather than poll at display rate: a blinking
+            // caret wakes the thread twice a second, not sixty times.
+            wake_ns = @max(wake_ns, now_ns + self.pulseWaitNs(now_ns));
+        }
         if (now_ns >= wake_ns) return 0;
         const remaining_ms = std.math.divCeil(u64, wake_ns - now_ns, std.time.ns_per_ms) catch
             unreachable;
-        assert(remaining_ms <= frame_callback_timeout_ms);
+        if (in_flight) assert(remaining_ms <= frame_callback_timeout_ms);
+        assert(remaining_ms <= core_packed.pulse_period_ms_max);
         return @intCast(remaining_ms);
+    }
+
+    fn pulseWaitNs(self: *const Host, now_ns: u64) u64 {
+        assert(self.pulsing());
+        const frame = &self.core.packed_frame;
+        const wait_s = frame.secondsToChange(shader_mod.timeSeconds(now_ns));
+        assert(wait_s >= 0);
+        const wait_ns: u64 = @intFromFloat(wait_s * std.time.ns_per_s);
+        assert(wait_ns <= @as(u64, core_packed.pulse_period_ms_max) * std.time.ns_per_ms);
+        return wait_ns;
     }
 
     fn applyViewport(self: *Host, frame: *const records.Frame) void {

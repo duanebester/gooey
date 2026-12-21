@@ -654,7 +654,7 @@ fn mainTick(context: ?*anyopaque) callconv(.c) void {
             .deadline_ns = host.core.renderDeadlineNs(),
             .now_ns = host.nowNs(),
             .textures_demanded = host.core.texture_slots.demanded(),
-            .animating = !in_flight and host.core.packed_frame.pulse_count > 0,
+            .pulse_change_ns = if (in_flight) null else host.frame_presenter.pulseChangeNs(),
         });
     }
     const pending = host.core.render_requested or host.core.queue.count > 0;
@@ -679,7 +679,7 @@ fn fallbackTick(context: ?*anyopaque) callconv(.c) void {
     host.presenting.store(true, .seq_cst);
     defer host.presenting.store(false, .seq_cst);
     if (!host.foreground.load(.seq_cst)) return;
-    const result = host.frame_presenter.tickFallback();
+    const result = host.frame_presenter.tickFallback(host.nowNs());
     if (result.presented_built) _ = host.presented_count.fetchAdd(1, .release);
     if (result.wake_main) host.scheduleTick();
 }

@@ -11,6 +11,7 @@ const vk_instance = @import("vk_instance.zig");
 const vk_swapchain = @import("vk_swapchain.zig");
 const vk_buffers = @import("vk_buffers.zig");
 const vk_descriptors = @import("vk_descriptors.zig");
+const scissor_rule = @import("../scissor.zig");
 const vk_draw = @import("vk_draw.zig");
 const vk_depth = @import("vk_depth.zig");
 const vk_timing = @import("vk_timing.zig");
@@ -30,6 +31,19 @@ pub const frame_count_max = vk_types.frame_count_max;
 const swapchain_image_count_max = vk_swapchain.MAX_SWAPCHAIN_IMAGES;
 
 const pipeline_count = vk_draw.pipeline_count;
+
+/// Damage kept per drawn frame. An image shown more frames ago than this repaints whole.
+/// Mailbox presentation can leave an image unused for longer than one turn of the
+/// swapchain (eight frames with five images, measured on RADV under GNOME), so the
+/// history covers two turns of the largest swapchain.
+const damage_history_len: u32 = 2 * swapchain_image_count_max;
+
+/// What an acquired image must repaint to show the frame.
+const Repaint = union(enum) {
+    whole,
+    area: vk.Rect2D,
+    nothing,
+};
 
 const AtlasSlot = enum(u8) { glyph, svg, image };
 const atlas_slot_count: u32 = vk_descriptors.atlas_binding_count;
@@ -103,6 +117,7 @@ pub const VulkanRenderer = struct {
     device: vk.Device = null,
     graphics_queue: vk.Queue = null,
     present_queue: vk.Queue = null,
+    incremental_present: bool = false,
     surface: vk.Surface = null,
     graphics_family: u32 = 0,
     present_family: u32 = 0,
@@ -119,6 +134,13 @@ pub const VulkanRenderer = struct {
     swapchain_extent: vk.Extent2D = .{ .width = 0, .height = 0 },
     swapchain_needs_recreate: bool = false,
     render_pass: vk.RenderPass = null,
+    render_pass_keep: vk.RenderPass = null,
+    /// Counts drawn frames; `image_serials` holds the serial each swapchain image last
+    /// showed (0 for none), and `damage_history` each recent serial's damage, so an
+    /// acquired image repaints only what changed since it was shown.
+    present_serial: u64 = 0,
+    image_serials: [swapchain_image_count_max]u64 = @splat(0),
+    damage_history: [damage_history_len]packed_mod.Damage = @splat(.full),
     framebuffers: [swapchain_image_count_max]vk.Framebuffer = @splat(null),
     depth: vk_depth.DepthTarget = .{},
 
@@ -312,23 +334,35 @@ pub const VulkanRenderer = struct {
 
         const visible = viewport.size_px.width > 0 and viewport.size_px.height > 0;
         const image_index = if (visible) self.acquireImage(resources) else null;
+        var repaint: Repaint = .whole;
         if (image_index) |index| {
             const uniforms = Uniforms{
                 .viewport_width = logicalSize(viewport.size_px.width, viewport.scale_factor),
                 .viewport_height = logicalSize(viewport.size_px.height, viewport.scale_factor),
             };
-            vk_draw.writeInstances(frame, &resources.mapped, &self.capacity);
-            resources.uniform_mapped.?.* = uniforms;
-            self.recordRenderPass(resources, frame, index, .{
+            const options: PassOptions = .{
                 .clear = clear,
                 .logical_width = uniforms.viewport_width,
                 .logical_height = uniforms.viewport_height,
-            });
+                .repaint = self.repaintFor(index, frame.damage, .{
+                    extentScale(self.swapchain_extent.width, uniforms.viewport_width),
+                    extentScale(self.swapchain_extent.height, uniforms.viewport_height),
+                }),
+            };
+            repaint = options.repaint;
+            if (options.repaint != .nothing) {
+                vk_draw.writeInstances(frame, &resources.mapped, &self.capacity);
+                resources.uniform_mapped.?.* = uniforms;
+                self.recordRenderPass(resources, frame, index, options);
+            }
+        } else {
+            // This frame's damage reaches no image, so no image's history is complete.
+            self.forgetImages();
         }
         _ = vk.vkEndCommandBuffer(cmd);
         _ = vk.vkResetFences(self.device, 1, (&resources.fence)[0..1]);
         self.submit(resources, image_index);
-        if (image_index) |index| self.present(index);
+        if (image_index) |index| self.present(index, repaint);
         self.recording = false;
         self.staging_lane_used = 0;
         self.current_frame = (self.current_frame + 1) % self.frame_count;
@@ -431,7 +465,43 @@ pub const VulkanRenderer = struct {
         clear: backend.Color,
         logical_width: f32,
         logical_height: f32,
+        repaint: Repaint,
     };
+
+    /// Records the frame's damage and returns what image `index` must repaint: the union
+    /// of the damage of every frame drawn since it last showed one.
+    fn repaintFor(self: *Self, index: u32, damage: packed_mod.Damage, scale: [2]f32) Repaint {
+        assert(index < self.swapchain_image_count);
+        assert(scale[0] > 0);
+        assert(scale[1] > 0);
+        self.present_serial += 1;
+        const serial = self.present_serial;
+        self.damage_history[serial % damage_history_len] = damage;
+        const shown = self.image_serials[index];
+        self.image_serials[index] = serial;
+        const rect = switch (damageSince(&self.damage_history, shown, serial)) {
+            .full => return .whole,
+            .none => return .nothing,
+            .rect => |rect| rect,
+        };
+        const extent = self.swapchain_extent;
+        const covered = scissor_rule.coverRect(rect, scale[0], scale[1], .{
+            .width = extent.width,
+            .height = extent.height,
+        }) orelse return .nothing;
+        return .{ .area = .{
+            .offset = .{ .x = @intCast(covered.x), .y = @intCast(covered.y) },
+            .extent = .{ .width = covered.width, .height = covered.height },
+        } };
+    }
+
+    /// Every image's contents become unknown: after a new swapchain, or a frame whose
+    /// damage was never drawn.
+    fn forgetImages(self: *Self) void {
+        assert(self.swapchain_image_count <= self.image_serials.len);
+        self.image_serials = @splat(0);
+        assert(self.image_serials[0] == 0);
+    }
 
     fn recordRenderPass(
         self: *Self,
@@ -443,9 +513,17 @@ pub const VulkanRenderer = struct {
         assert(image_index < self.swapchain_image_count);
         assert(options.logical_width > 0);
         assert(options.logical_height > 0);
+        assert(options.repaint != .nothing);
         const cmd = resources.command_buffer;
         const extent = self.swapchain_extent;
         const clear = options.clear;
+        const whole: vk.Rect2D = .{ .offset = .{ .x = 0, .y = 0 }, .extent = extent };
+        // A partial pass clears and draws only its area and keeps every other pixel.
+        const area, const render_pass = switch (options.repaint) {
+            .whole => .{ whole, self.render_pass },
+            .area => |area| .{ area, self.render_pass_keep },
+            .nothing => unreachable,
+        };
         // Depth 1 lies behind every primitive's paint-order depth.
         const clear_values = [_]vk.ClearValue{
             vk.clearColor(clear.r, clear.g, clear.b, clear.a),
@@ -454,9 +532,9 @@ pub const VulkanRenderer = struct {
         const render_pass_info = vk.RenderPassBeginInfo{
             .sType = vk.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             .pNext = null,
-            .renderPass = self.render_pass,
+            .renderPass = render_pass,
             .framebuffer = self.framebuffers[image_index],
-            .renderArea = .{ .offset = .{ .x = 0, .y = 0 }, .extent = extent },
+            .renderArea = area,
             .clearValueCount = clear_values.len,
             .pClearValues = &clear_values,
         };
@@ -471,6 +549,7 @@ pub const VulkanRenderer = struct {
             .opaque_pipeline = self.opaque_pipeline,
             .descriptor_set = resources.descriptor_set,
             .extent = extent,
+            .area = area,
             .scale_x = @as(f32, @floatFromInt(extent.width)) / options.logical_width,
             .scale_y = @as(f32, @floatFromInt(extent.height)) / options.logical_height,
         }, frame);
@@ -498,12 +577,30 @@ pub const VulkanRenderer = struct {
         if (result != vk.SUCCESS) failFast("vkQueueSubmit", result);
     }
 
-    fn present(self: *Self, image_index: u32) void {
+    /// With incremental present, a partial repaint names its area, so the compositor can
+    /// skip recompositing the rest of the window; Mesa's Wayland WSI sends it as buffer
+    /// damage. The image is still complete, as the extension requires.
+    fn present(self: *Self, image_index: u32, repaint: Repaint) void {
         assert(image_index < self.swapchain_image_count);
         const present_semaphore = self.presentSemaphore(image_index);
+        const rect: vk.RectLayerKHR = switch (repaint) {
+            .area => |area| .{ .offset = area.offset, .extent = area.extent, .layer = 0 },
+            .whole, .nothing => undefined,
+        };
+        const region: vk.PresentRegionKHR = .{ .rectangleCount = 1, .pRectangles = (&rect)[0..1] };
+        const regions: vk.PresentRegionsKHR = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR,
+            .pNext = null,
+            .swapchainCount = 1,
+            .pRegions = (&region)[0..1],
+        };
+        // A present of an unchanged image is rare; it declares no region, so all of it.
+        const hinted = self.incremental_present and repaint == .area;
+        if (hinted) assert(rect.extent.width > 0);
+        if (hinted) assert(rect.extent.height > 0);
         const present_info = vk.PresentInfoKHR{
             .sType = vk.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-            .pNext = null,
+            .pNext = if (hinted) &regions else null,
             .waitSemaphoreCount = 1,
             .pWaitSemaphores = (&present_semaphore)[0..1],
             .swapchainCount = 1,
@@ -591,6 +688,7 @@ pub const VulkanRenderer = struct {
         self.swapchain_image_views = sc.image_views;
         self.swapchain_image_count = sc.image_count;
         self.swapchain_extent = sc.extent;
+        self.forgetImages();
         assert(sc.format == self.swapchain_format);
         const count = self.swapchain_image_count;
         try vk_buffers.createSemaphores(self.device, self.present_semaphores[0..count]);
@@ -624,6 +722,7 @@ pub const VulkanRenderer = struct {
         self.device = dev.device;
         self.graphics_queue = dev.graphics_queue;
         self.present_queue = dev.present_queue;
+        self.incremental_present = dev.incremental_present;
         vk.vkGetPhysicalDeviceMemoryProperties(self.physical_device, &self.mem_properties);
         self.allocation_bytes_max = vk_buffers.queryAllocationBytesMax(self.physical_device);
         var properties: vk.PhysicalDeviceProperties = undefined;
@@ -670,7 +769,15 @@ pub const VulkanRenderer = struct {
             self.device,
             self.swapchain_format,
             self.depth.format,
+            .discard,
         );
+        self.render_pass_keep = try vk_swapchain.createRenderPass(
+            self.device,
+            self.swapchain_format,
+            self.depth.format,
+            .keep,
+        );
+        self.forgetImages();
         try vk_swapchain.createFramebuffers(
             self.device,
             self.render_pass,
@@ -688,6 +795,9 @@ pub const VulkanRenderer = struct {
         vk_swapchain.destroyFramebuffers(self.device, &self.framebuffers);
         if (self.render_pass) |render_pass| vk.vkDestroyRenderPass(self.device, render_pass, null);
         self.render_pass = null;
+        if (self.render_pass_keep) |pass| vk.vkDestroyRenderPass(self.device, pass, null);
+        self.render_pass_keep = null;
+        assert(self.render_pass == null);
         if (self.native_surface) |*native| native.swapchainDestroyBegin();
         vk_swapchain.destroyImageViews(self.device, &self.swapchain_image_views);
         vk_buffers.destroySemaphores(self.device, &self.present_semaphores);
@@ -962,4 +1072,69 @@ test "VUID-vkQueueSubmit-pSignalSemaphores-00067: no signal while a present wait
             renderer.current_frame = (renderer.current_frame + 1) % renderer.frame_count;
         }
     }
+}
+
+/// Pixels per logical unit along one axis of the swapchain image.
+fn extentScale(extent_px: u32, logical: f32) f32 {
+    assert(extent_px > 0);
+    assert(logical > 0);
+    return @as(f32, @floatFromInt(extent_px)) / logical;
+}
+
+/// The damage an image showing frame `shown` must repaint to show frame `serial`: the
+/// union of frames `shown + 1` through `serial`. Full when the image showed nothing yet
+/// (`shown` 0) or when the history no longer holds every frame since. Bounded by
+/// `damage_history_len` iterations.
+fn damageSince(
+    history: *const [damage_history_len]packed_mod.Damage,
+    shown: u64,
+    serial: u64,
+) packed_mod.Damage {
+    assert(serial > 0);
+    assert(shown < serial);
+    if (shown == 0) return .full;
+    if (serial - shown >= damage_history_len) return .full;
+    var total: packed_mod.Damage = .none;
+    var next = shown + 1;
+    while (next <= serial) : (next += 1) {
+        switch (history[next % damage_history_len]) {
+            .full => return .full,
+            .none => {},
+            .rect => |rect| total.add(rect),
+        }
+    }
+    assert(next == serial + 1);
+    return total;
+}
+
+// An image repaints the union of every frame since it showed one, and only when the
+// history still holds all of them: one frame short of the history length unions, the
+// length itself is too old. A full frame anywhere in the range wins, and frames before
+// `shown` must not leak in.
+test "damageSince unions the frames an image missed and falls back to full" {
+    var history: [damage_history_len]packed_mod.Damage = @splat(.none);
+    const serial: u64 = 40;
+    history[38 % damage_history_len] = .{ .rect = .{ 10, 10, 5, 5 } };
+    history[40 % damage_history_len] = .{ .rect = .{ 30, 0, 10, 2 } };
+    history[36 % damage_history_len] = .full;
+    try std.testing.expectEqual(packed_mod.Damage.full, damageSince(&history, 0, serial));
+    try std.testing.expectEqualDeep(
+        packed_mod.Damage{ .rect = .{ 10, 0, 30, 15 } },
+        damageSince(&history, 36, serial),
+    );
+    try std.testing.expectEqual(packed_mod.Damage.full, damageSince(&history, 35, serial));
+    try std.testing.expectEqualDeep(
+        packed_mod.Damage{ .rect = .{ 30, 0, 10, 2 } },
+        damageSince(&history, 39, serial),
+    );
+    history[36 % damage_history_len] = .none;
+    const oldest_kept = serial - damage_history_len + 1;
+    try std.testing.expect(damageSince(&history, oldest_kept, serial) != .full);
+    try std.testing.expectEqual(
+        packed_mod.Damage.full,
+        damageSince(&history, oldest_kept - 1, serial),
+    );
+    history[38 % damage_history_len] = .none;
+    history[40 % damage_history_len] = .none;
+    try std.testing.expectEqual(packed_mod.Damage.none, damageSince(&history, 39, serial));
 }

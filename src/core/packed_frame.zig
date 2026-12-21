@@ -74,6 +74,9 @@ pub const Pulse = struct {
     phase: f32,
     depth: f32,
     steps: u8,
+    /// A two-step pulse that alternates between full alpha and `1 - depth`, instead of
+    /// stepping toward it: a caret blink at depth 1. Ramps never reach full depth.
+    square: bool = false,
 
     pub const none: Pulse = .{ .period_ms = 0, .phase = 0, .depth = 0, .steps = 0 };
 
@@ -89,6 +92,7 @@ pub const Pulse = struct {
         assert(self.phase <= 1);
         assert(self.depth >= 0);
         assert(self.depth <= 1);
+        if (self.square) assert(self.steps == 2);
     }
 
     /// The share of the mesh's alpha kept at `time_s`, in [1 - depth, 1].
@@ -103,11 +107,34 @@ pub const Pulse = struct {
         const progress = @mod(cycles + self.phase + boundary_tolerance_cycles, 1.0);
         const quantized: f32 = if (self.steps > 0) blk: {
             const steps: f64 = @floatFromInt(self.steps);
-            break :blk @floatCast(@min(@floor(progress * steps), steps - 1) / steps);
+            const step = @min(@floor(progress * steps), steps - 1);
+            // A square pulse's second step is the full depth.
+            break :blk @floatCast(if (self.square) step else step / steps);
         } else @floatCast(progress);
         const result = 1 - self.depth * quantized;
         assert(result >= 1 - self.depth - 1e-6);
         assert(result <= 1);
+        return result;
+    }
+
+    /// Seconds from `time_s` until `scale` next changes: the next step boundary of a
+    /// stepped pulse, or zero for a smooth one, which changes every frame. A host that
+    /// sleeps this long redraws a 900 ms, 12-step spinner every 75 ms instead of polling
+    /// at display rate. Rounding can land a wake a hair early; the redraw then finds no
+    /// change and waits again.
+    pub fn secondsToChange(self: Pulse, time_s: f32) f32 {
+        assert(self.active());
+        assert(time_s >= 0);
+        if (self.steps == 0) return 0;
+        const period_s = @as(f64, @floatFromInt(self.period_ms)) / std.time.ms_per_s;
+        const steps: f64 = @floatFromInt(self.steps);
+        const boundary_tolerance_cycles: f64 = 1e-6;
+        const cycles = @as(f64, time_s) / period_s + self.phase;
+        const progress = @mod(cycles + boundary_tolerance_cycles, 1.0);
+        const next_step = @floor(progress * steps) + 1;
+        const result: f32 = @floatCast((next_step / steps - progress) * period_s);
+        assert(result >= 0);
+        assert(result <= period_s / steps + 1e-5);
         return result;
     }
 };
@@ -117,12 +144,43 @@ pub const pulse_period_ms_max: u32 = 60_000;
 /// Mirrors `shader.time_period_s`; shader.zig asserts they agree.
 pub const shader_time_period_s: u32 = 3_600;
 
-/// One pulsed mesh: its index in `meshes` and its alpha before the pulse.
+/// One pulsed mesh: its index in `meshes`, its alpha before the pulse, and the logical
+/// area its pixels can cover, clipped, so a redraw can repaint only that area.
 pub const MeshPulse = struct {
     pulse: Pulse,
     mesh: u32,
     alpha: f32,
+    bounds: Rect,
 };
+
+/// The logical area the last `pack` or `animate` changed, for a renderer that keeps the
+/// previous image and repaints only what changed. A packed frame is `full`.
+pub const Damage = union(enum) {
+    none,
+    rect: Rect,
+    full,
+
+    pub fn add(self: *Damage, rect: Rect) void {
+        assert(rect[2] >= 0);
+        assert(rect[3] >= 0);
+        switch (self.*) {
+            .full => {},
+            .none => self.* = .{ .rect = rect },
+            .rect => |current| self.* = .{ .rect = unionRect(current, rect) },
+        }
+        assert(self.* != .none);
+    }
+};
+
+fn unionRect(a: Rect, b: Rect) Rect {
+    assert(a[2] >= 0);
+    assert(b[2] >= 0);
+    const left = @min(a[0], b[0]);
+    const top = @min(a[1], b[1]);
+    const right = @max(a[0] + a[2], b[0] + b[2]);
+    const bottom = @max(a[1] + a[3], b[1] + b[3]);
+    return .{ left, top, right - left, bottom - top };
+}
 
 pub const Pipeline = enum(u8) {
     quad,
@@ -245,6 +303,7 @@ pub const PackedFrame = struct {
     texture_mask: u16,
     pulses: []MeshPulse,
     pulse_count: u32,
+    damage: Damage,
     params: []const u8,
     params_stride: u32,
     shader_time_s: f32,
@@ -359,6 +418,7 @@ pub const PackedFrame = struct {
         self.mesh_points = mesh_points;
         self.params = &.{};
         self.shader_time_s = 0;
+        self.damage = .full;
         self.frame_number = frame_number;
         self.clips[clip_none] = clip_unbounded;
         self.clip_count = 1;
@@ -411,10 +471,14 @@ pub const PackedFrame = struct {
     /// One pass over at most mesh_count pulses, with no scratch storage. Compare actual
     /// alpha so mixed phases and periods need no separate timers. Custom shaders can
     /// read time directly, even between steps of a pulse.
+    /// Records in `damage` only what this call changed: the host draws after every call
+    /// that returns true, so no change goes undrawn.
     pub fn animate(self: *PackedFrame, time_s: f32) bool {
         assert(self.pulse_count <= self.mesh_count);
         assert(time_s >= 0);
         var changed = self.custom_count > 0 and self.shader_time_s != time_s;
+        // Custom shaders read the time anywhere on screen.
+        self.damage = if (changed) .full else .none;
         for (self.pulses[0..self.pulse_count]) |*entry| {
             assert(entry.mesh < self.mesh_count);
             const alpha = entry.alpha * entry.pulse.scale(time_s);
@@ -422,10 +486,27 @@ pub const PackedFrame = struct {
             if (current.* != alpha) {
                 current.* = alpha;
                 changed = true;
+                self.damage.add(entry.bounds);
             }
         }
+        if (!changed) assert(self.damage == .none);
         self.shader_time_s = time_s;
         return changed;
+    }
+
+    /// Seconds from `time_s` until `animate` can next change the frame: the soonest pulse
+    /// change, or zero when a custom shader reads the time every frame.
+    pub fn secondsToChange(self: *const PackedFrame, time_s: f32) f32 {
+        assert(self.pulse_count <= self.mesh_count);
+        assert(self.pulse_count > 0 or self.custom_count > 0);
+        if (self.custom_count > 0) return 0;
+        var soonest: f32 = std.math.inf(f32);
+        for (self.pulses[0..self.pulse_count]) |*entry| {
+            soonest = @min(soonest, entry.pulse.secondsToChange(time_s));
+        }
+        assert(soonest >= 0);
+        assert(soonest <= @as(f32, @floatFromInt(pulse_period_ms_max)) / std.time.ms_per_s);
+        return soonest;
     }
 
     pub fn customList(self: *const PackedFrame) []const Custom {
@@ -620,7 +701,7 @@ test "animate rewrites pulsed mesh alpha from the base alpha" {
     frame.meshes[1].fill[3] = 0.8;
     frame.mesh_count = 2;
     const pulse: Pulse = .{ .period_ms = 1_000, .phase = 0, .depth = 1, .steps = 0 };
-    frame.pulses[0] = .{ .pulse = pulse, .mesh = 1, .alpha = 0.8 };
+    frame.pulses[0] = .{ .pulse = pulse, .mesh = 1, .alpha = 0.8, .bounds = .{ 0, 0, 1, 1 } };
     frame.pulse_count = 1;
     try std.testing.expect(frame.animate(0.25));
     try std.testing.expectApproxEqAbs(@as(f32, 0.6), frame.meshes[1].fill[3], 1e-5);
@@ -641,4 +722,31 @@ test "animate rewrites pulsed mesh alpha from the base alpha" {
     frame.custom_count = 0;
     frame.mesh_count = 0;
     frame.pulse_count = 0;
+}
+
+// A stepped pulse changes only at its step boundaries, so the wait lands exactly on the
+// next one, from just after a boundary as well as just before. The phase shifts every
+// boundary, and a smooth pulse changes every frame.
+test "secondsToChange reaches the next step boundary" {
+    const spinner: Pulse = .{ .period_ms = 900, .phase = 0, .depth = 0.85, .steps = 12 };
+    try std.testing.expectApproxEqAbs(@as(f32, 0.075), spinner.secondsToChange(0), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.065), spinner.secondsToChange(0.01), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.001), spinner.secondsToChange(0.074), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.075), spinner.secondsToChange(0.9), 1e-4);
+    const blink: Pulse = .{
+        .period_ms = 1_000,
+        .phase = -0.25,
+        .depth = 1,
+        .steps = 2,
+        .square = true,
+    };
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), blink.secondsToChange(0), 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), blink.secondsToChange(0.25), 1e-4);
+    try std.testing.expectEqual(@as(f32, 1), blink.scale(0.3));
+    try std.testing.expectEqual(@as(f32, 0), blink.scale(0.8));
+    var ramp = blink;
+    ramp.square = false;
+    try std.testing.expectEqual(@as(f32, 0.5), ramp.scale(0.8));
+    const smooth: Pulse = .{ .period_ms = 1_000, .phase = 0, .depth = 1, .steps = 0 };
+    try std.testing.expectEqual(@as(f32, 0), smooth.secondsToChange(0.3));
 }
