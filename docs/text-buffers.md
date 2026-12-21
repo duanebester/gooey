@@ -12,12 +12,22 @@ composition on synchronization.
 
 ## Only a live owner can receive edits
 
-Mounting checks the entire buffer against root storage, an entity slot or a retained slot.
-The root lives as long as the store. For slots, the engine checks the saved generation before
-accessing the header. Marking an entity removed blocks edits immediately, even before the drain
-returns its slot. The generation and state arrays stay allocated throughout the event loop.
-Each edit borrows storage on the main thread, moves the tail in place and updates the length
-and revision. No app callback runs inside the splice. Each buffer accepts one editor per build.
+`binding(cx)` checks the entire buffer against root storage, an entity slot or a retained slot,
+and records that slot's generation in the binding. The root lives as long as the store. Every
+access through a binding first compares the recorded generation with the slot's current one,
+so a binding kept after its owner is released, removed or recycled cannot reach the next
+owner's draft at the same address: `live()` turns false, reads and writes panic, and mounting
+it panics with the key and frame. Take a new binding every build. Marking an entity removed
+blocks edits immediately, even before the drain returns its slot. The generation and state
+arrays stay allocated throughout the event loop, and slot generations stop with a panic rather
+than wrap. Each edit borrows storage on the main thread, moves the tail in place and updates
+the length and revision. No app callback runs inside the splice. Each buffer accepts one editor
+per build.
+
+Components that keep their own state beside the editor compare the binding's identity each
+build. When a `Combobox` or `SearchInput` sees another document, it drops its pending work and
+advances a version that its handlers carry, so a handler from the displayed frame cannot act
+on the new document.
 
 The frame owns its accessibility strings and paint records before presentation. A synchronous
 IME query borrows live bytes only until the next mutation or tick. It returns no document for

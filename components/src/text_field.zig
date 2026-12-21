@@ -149,13 +149,13 @@ test "a disabled field ignores focus and input while a read-only field focuses b
             cx.render(ui.box(.{ .style = .{ .width = .fill, .height = .fill, .gap = 8 } }, .{
                 @import("text_input.zig").TextInput{
                     .key = "locked",
-                    .bind = state.locked.binding(),
+                    .bind = state.locked.binding(cx),
                     .width = 200,
                     .disabled = true,
                 },
                 @import("multiline_text.zig").TextArea{
                     .key = "notes",
-                    .bind = state.notes.binding(),
+                    .bind = state.notes.binding(cx),
                     .width = 200,
                     .rows = 2,
                     .read_only = true,

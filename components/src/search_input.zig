@@ -36,16 +36,12 @@ pub const SearchInput = struct {
         const handle = cx.retain(SearchState, id, .{ .scope = id }, SearchState.init);
         const state = cx.get(SearchState, handle);
         state.root = id;
-        if (state.bind) |previous| {
+        if (state.bind) |*previous| {
             // The version may wrap: handlers can only carry the displayed frame's version,
             // which is at most one rebind behind.
-            if (previous.resolve()) |binding| {
-                if (binding.header != self.bind.header) state.version +%= 1;
-            } else {
-                state.version +%= 1;
-            }
+            if (!previous.same_document(&self.bind)) state.version +%= 1;
         }
-        state.bind = self.bind.owner(cx);
+        state.bind = self.bind;
         const target = .{ .entity = handle, .arg = state.version };
         const theme = cx.theme();
         const metrics = theme.controlMetrics(self.size);
@@ -102,7 +98,7 @@ comptime {
 const SearchState = struct {
     root: ElementId,
     /// The latest build's binding; handlers clear the app's text through it.
-    bind: ?gooey.TextBinding.Owner,
+    bind: ?gooey.TextBinding,
     version: u32 = 0,
 
     fn init(self: *SearchState) void {
@@ -112,8 +108,11 @@ const SearchState = struct {
     /// Escape bubbles up from the input, whose keymap leaves it unbound.
     fn on_key(self: *SearchState, version: u32, effects: *Effects) void {
         assert(self.root.isKeyed());
+        // Handlers exist only after a build stored the binding they act on.
+        assert(self.bind != null);
         if (version != self.version) return;
-        const bind = self.bind.?.resolve() orelse return;
+        const bind = &self.bind.?;
+        if (!bind.live()) return;
         const event = effects.inputEvent() orelse return;
         if (event.* != .key_down) return;
         const key = event.key_down;
@@ -128,8 +127,10 @@ const SearchState = struct {
     /// The button disappears with the text, so focus returns to the input.
     fn clear(self: *SearchState, version: u32, effects: *Effects) void {
         assert(self.root.isKeyed());
+        assert(self.bind != null);
         if (version != self.version) return;
-        const bind = self.bind.?.resolve() orelse return;
+        const bind = &self.bind.?;
+        if (!bind.live()) return;
         bind.set("");
         effects.focus(self.root.child(.{ .name = "input" }));
         effects.requestRender();
@@ -144,7 +145,7 @@ const TestState = struct {
         cx.render(ui.box(.{ .style = .{ .width = .fill, .height = .fill } }, .{
             SearchInput{
                 .key = "search",
-                .bind = state.query.binding(),
+                .bind = state.query.binding(cx),
                 .accessible_name = "Search",
             },
         }));

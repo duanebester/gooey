@@ -201,7 +201,7 @@ pub fn render(cx: *Cx) void {
         } }, .{
             components.TextInput{
                 .key = rooms[state.selected],
-                .bind = room.draft.binding(),
+                .bind = room.draft.binding(cx),
                 .placeholder = "Ask about tonight's conditions...",
                 .width = null,
             },

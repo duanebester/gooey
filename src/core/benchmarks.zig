@@ -1210,7 +1210,7 @@ const KeyFixture = struct {
         self.draft = .{};
         self.engine.preedit = &self.preedit;
         self.engine.history = text_engine_mod.History.init(&self.edits, &self.history_bytes);
-        text_engine_mod.init_fixture(&self.engine, self.draft.binding());
+        text_engine_mod.init_fixture(&self.engine, &self.draft);
         self.engine.insert("the quick brown fox jumps over the lazy dog\nsecond line here");
         self.action_ids = .{
             actions_mod.text_command, actions_mod.undo,  actions_mod.redo,

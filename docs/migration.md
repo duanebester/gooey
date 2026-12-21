@@ -20,7 +20,7 @@ app keeps between frames. Follow the links to the complete apps.
 ## Bound text
 
 Replace `draft: []const u8 = ""` with `draft: gooey.TextBuffer(256) = .{}`. Choose the byte
-capacity to fit the matching `limits.text` budget. Pass `draft.binding()` instead of `&draft`
+capacity to fit the matching `limits.text` budget. Pass `draft.binding(cx)` instead of `&draft`
 to `TextInput`, `SearchInput`, `TextArea`, `CodeEditor` and `Combobox.query`. Read `draft.text()`
 and use `draft.set(value)` or `draft.clear()` instead of assigning a slice.
 

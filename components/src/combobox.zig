@@ -434,7 +434,7 @@ const TestState = struct {
             Combobox{
                 .key = "fruit",
                 .options = selection.choices(fruits, pick),
-                .query = state.query.binding(),
+                .query = state.query.binding(cx),
                 .selected = if (state.picked) |index| index else null,
                 .accessible_name = "Fruit",
             },

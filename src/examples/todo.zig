@@ -144,7 +144,7 @@ pub fn render(cx: *Cx) void {
             TextInput{
                 .key = "new-todo",
                 .placeholder = "What needs doing?",
-                .bind = s.draft.binding(),
+                .bind = s.draft.binding(cx),
                 .width = null,
             },
             Button{ .label = "Add", .on_click = cx.on(State.addTodo, .{}) },

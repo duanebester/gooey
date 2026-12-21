@@ -19,7 +19,6 @@ const assert = std.debug.assert;
 const buffer = @import("text_buffer.zig");
 pub const TextBuffer = buffer.TextBuffer;
 pub const TextBinding = buffer.TextBinding;
-const Owner = TextBinding.Owner;
 
 pub const ElementId = id_mod.ElementId;
 pub const History = history_mod.History;
@@ -164,7 +163,7 @@ pub fn Engine(comptime kind: Kind) type {
     return struct {
         const Self = @This();
 
-        owner_ref: ?Owner,
+        bound: ?TextBinding,
         observed_revision: u64,
         len: u32,
         cursor: u32,
@@ -191,7 +190,7 @@ pub fn Engine(comptime kind: Kind) type {
 
         pub fn reset(self: *Self) void {
             assert(self.history.bytes.len > 0);
-            self.owner_ref = null;
+            self.bound = null;
             self.observed_revision = 0;
             self.len = 0;
             self.cursor = 0;
@@ -301,9 +300,10 @@ pub fn Engine(comptime kind: Kind) type {
             return self.observed_revision == binding.header.revision;
         }
 
-        pub fn document(self: *const Self) ?TextBinding {
-            const owner = &(self.owner_ref orelse return null);
-            const binding = owner.resolve() orelse return null;
+        /// Null once the owner is released or another editor has taken the buffer.
+        pub fn document(self: *const Self) ?*const TextBinding {
+            const binding = &(self.bound orelse return null);
+            if (!binding.live()) return null;
             if (binding.header.editor != @intFromPtr(self)) return null;
             // An app replacement may shorten the header before sync, never past capacity.
             assert(binding.header.len <= binding.capacity);
@@ -311,7 +311,7 @@ pub fn Engine(comptime kind: Kind) type {
             return binding;
         }
 
-        pub fn mount(cx: *Cx, id: ElementId, binding: TextBinding) retained.Handle(Self) {
+        pub fn mount(cx: *Cx, id: ElementId, binding: *const TextBinding) retained.Handle(Self) {
             const window = cx_mod.windowOf(cx);
             assert(window.phase == .build);
             assert(id.isKeyed());
@@ -323,9 +323,9 @@ pub fn Engine(comptime kind: Kind) type {
             return pool.mount(window.store, id, window.frame_number, binding);
         }
 
-        fn attach(self: *Self, owner: *const Owner) void {
-            const binding = owner.resolve().?;
-            self.owner_ref = owner.*;
+        fn attach(self: *Self, binding: *const TextBinding) void {
+            assert(binding.live());
+            self.bound = binding.*;
             binding.header.editor = @intFromPtr(self);
             self.observed_revision = binding.header.revision;
             self.len = binding.header.len;
@@ -341,13 +341,13 @@ pub fn Engine(comptime kind: Kind) type {
             assert(self.preedit_used <= self.preedit.len);
             @memset(self.preedit[0..self.preedit_used], 0);
             self.history.wipe();
-            self.owner_ref = null;
+            self.bound = null;
             assert(self.history.count == 0);
             assert(self.history.bytes_peak == 0);
         }
 
         // Replacements preserve offsets at scalar boundaries, never undo or composition.
-        fn sync(self: *Self, binding: TextBinding) void {
+        fn sync(self: *Self, binding: *const TextBinding) void {
             assert(binding.header.editor == @intFromPtr(self));
             if (self.observed_revision == binding.header.revision) return;
             self.observed_revision = binding.header.revision;
@@ -435,7 +435,7 @@ pub fn Engine(comptime kind: Kind) type {
 
         // Native IME mirrors predict +1 per edit. Never carry into another mount's range.
         fn advance_revision(self: *Self) void {
-            assert(self.owner_ref != null);
+            assert(self.bound != null);
             const range = self.revision >> 32;
             if (@as(u32, @truncate(self.revision)) == std.math.maxInt(u32)) {
                 @panic("text engine exhausted its IME revision range");
@@ -1404,12 +1404,15 @@ pub const InputEngine = Engine(.input);
 pub const AreaEngine = Engine(.area);
 pub const EditorEngine = Engine(.editor);
 
-/// For non-window fixtures whose draft and engine share a single stable allocation.
-pub fn init_fixture(engine: anytype, binding: TextBinding) void {
+/// For non-window fixtures. The draft acts as its own root owner, so its binding never
+/// retires. The draft must not move and must outlive the engine.
+pub fn init_fixture(engine: anytype, draft: anytype) void {
+    const store = handler_mod.Store.init(@TypeOf(draft.*), draft, &.{});
+    const binding = draft.binding_in(&store);
     assert(binding.header.editor == 0);
     assert(binding.capacity <= engine.history.bytes.len);
     engine.reset();
-    engine.attach(&.{ .binding = binding });
+    engine.attach(&binding);
 }
 
 fn nextScrollX(step: ScrollXStep) f32 {
@@ -1688,20 +1691,12 @@ pub fn Pool(comptime kind: Kind) type {
             store: *handler_mod.Store,
             id: ElementId,
             frame: u64,
-            binding: TextBinding,
+            binding: *const TextBinding,
         ) retained.Handle(E) {
             assert(id.isKeyed());
             assert(frame > 0);
-            if (binding.capacity > self.bytes_max) {
-                std.debug.panic(
-                    "TextBuffer({d}) exceeds ResourceLimits.text.{s}.bytes_max ({d}), " ++
-                        "key {x}, frame {d}",
-                    .{ binding.capacity, @tagName(kind), self.bytes_max, @backingInt(id), frame },
-                );
-            }
-            const owner = binding.locate(store);
+            self.mount_check_binding(binding, store, id, frame);
             const header = binding.header;
-            self.mount_check_editor(header, store, id, frame);
             const type_id = handler_mod.typeId(E);
             const lifetime = retained.Lifetime{ .scope = id };
             const prior = self.slab.find(id, type_id);
@@ -1715,7 +1710,7 @@ pub fn Pool(comptime kind: Kind) type {
                 }
                 self.slab.touch(slot, lifetime, frame);
                 if (engine.document()) |current| {
-                    if (current.header == header) {
+                    if (current.same_document(binding)) {
                         header.frame = frame;
                         engine.sync(binding);
                         return .{ .slot = slot, .generation = self.slab.generations[slot] };
@@ -1745,21 +1740,56 @@ pub fn Pool(comptime kind: Kind) type {
             // caps all text slots below 2^32 / 9, so two builds cannot wrap back to a range.
             store.document_sequence +%= 1;
             engine.revision = @as(u64, store.document_sequence) << 32;
-            engine.attach(&owner);
+            engine.attach(binding);
             assert(engine.revision & std.math.maxInt(u32) == 0);
             return .{ .slot = slot, .generation = self.slab.generations[slot] };
         }
 
-        // A buffer accepts one editor per build. A previous build's editor in this window may
-        // hand it over; any editor in another window may not.
-        fn mount_check_editor(
+        // A binding must come from this build: its owner is still the one it recorded, and
+        // that owner belongs to this window. The budget bounds every mounted document.
+        fn mount_check_binding(
             self: *const Self,
-            header: *const buffer.Header,
+            binding: *const TextBinding,
             store: *const handler_mod.Store,
             id: ElementId,
             frame: u64,
         ) void {
             assert(self.slab.slotCount() > 0);
+            assert(binding.capacity > 0);
+            if (binding.capacity > self.bytes_max) {
+                std.debug.panic(
+                    "TextBuffer({d}) exceeds ResourceLimits.text.{s}.bytes_max ({d}), " ++
+                        "key {x}, frame {d}",
+                    .{ binding.capacity, @tagName(kind), self.bytes_max, @backingInt(id), frame },
+                );
+            }
+            if (!binding.live()) {
+                std.debug.panic(
+                    "text pool '{s}': key {x} mounts a TextBinding that outlived its owner, " ++
+                        "frame {d}. Take a new binding from the TextBuffer every build.",
+                    .{ @tagName(kind), @backingInt(id), frame },
+                );
+            }
+            const located = TextBinding.locate(binding.header, binding.capacity, store);
+            if (!located.same_document(binding)) {
+                std.debug.panic(
+                    "text pool '{s}': key {x} mounts a TextBinding from another window, " ++
+                        "frame {d}",
+                    .{ @tagName(kind), @backingInt(id), frame },
+                );
+            }
+            mount_check_editor(binding.header, store, id, frame);
+        }
+
+        // A buffer accepts one editor per build. A previous build's editor in this window may
+        // hand it over; any editor in another window may not.
+        fn mount_check_editor(
+            header: *const buffer.Header,
+            store: *const handler_mod.Store,
+            id: ElementId,
+            frame: u64,
+        ) void {
+            assert(id.isKeyed());
             if (header.store == 0) assert(header.editor == 0);
             if (header.store == 0) return;
             if (header.store != @intFromPtr(store)) {
@@ -1848,7 +1878,7 @@ test "every text pool wipes editing state on rebind and sweep without erasing dr
         });
         defer pool.deinit(testing.allocator);
 
-        const first = pool.mount(&store, id, 1, state.first.binding());
+        const first = pool.mount(&store, id, 1, &state.first.binding_in(&store));
         const engine = pool.get(first);
         engine.insert("alpha");
         engine.insert("界");
@@ -1858,11 +1888,11 @@ test "every text pool wipes editing state on rebind and sweep without erasing dr
         engine.setPreedit("12345678");
         engine.setPreedit("x");
         state.first.set(state.first.text()[5..]);
-        _ = pool.mount(&store, id, 2, state.first.binding());
+        _ = pool.mount(&store, id, 2, &state.first.binding_in(&store));
         try testing.expectEqual(3, engine.cursor);
         try testing.expectEqual(0, engine.preedit_len);
         try testing.expect(!engine.history.canUndo());
-        const second = pool.mount(&store, id, 3, state.second.binding());
+        const second = pool.mount(&store, id, 3, &state.second.binding_in(&store));
         try testing.expect(first.generation != second.generation);
         try testing.expectEqual(0, pool.get(second).cursor);
         try testing.expect(std.mem.allEqual(u8, pool.history_bytes, 0));
@@ -1881,7 +1911,9 @@ test "every text pool wipes editing state on rebind and sweep without erasing dr
     }
 }
 
-test "recycling a retained owner invalidates the checked borrow before the editor sweeps" {
+// A binding taken before its owner is released must not reach the next owner's draft, even
+// though the recycled slot holds a live TextBuffer at the same address.
+test "a binding saved past its owner's release refuses the recycled slot" {
     const State = struct {
         draft: TextBuffer(16),
 
@@ -1902,13 +1934,17 @@ test "recycling a retained owner invalidates the checked borrow before the edito
 
     store.retained = &owners;
     const first = owners.retain(State, id, .owned, State.init, 1);
-    const borrow = owners.get(State, first).draft.binding().locate(&store);
-    borrow.resolve().?.set("first");
+    const saved = owners.get(State, first).draft.binding_in(&store);
+    saved.set("first");
     owners.release(State, first);
     const next = owners.retain(State, id, .owned, State.init, 2);
     try std.testing.expectEqual(first.slot, next.slot);
-    try std.testing.expect(borrow.resolve() == null);
-    try std.testing.expectEqualStrings("", owners.get(State, next).draft.text());
+    const fresh = owners.get(State, next).draft.binding_in(&store);
+    try std.testing.expectEqual(saved.header, fresh.header);
+    try std.testing.expect(!saved.live());
+    try std.testing.expect(fresh.live());
+    try std.testing.expect(!saved.same_document(&fresh));
+    try std.testing.expectEqualStrings("", fresh.text());
 }
 
 fn TestOf(comptime kind: Kind) type {
@@ -1926,7 +1962,7 @@ fn TestOf(comptime kind: Kind) type {
             self.draft = .{};
             self.engine.preedit = &self.preedit;
             self.engine.history = History.init(&self.edits, &self.history_bytes);
-            init_fixture(&self.engine, self.draft.binding());
+            init_fixture(&self.engine, &self.draft);
             self.clipboard = Clipboard.init(&self.clipboard_bytes);
         }
 
@@ -2085,19 +2121,19 @@ test "a value the app binds keeps the caret's offset, as 0.3.1's did" {
     t.init();
     const engine = &t.engine;
     t.draft.set("line one\nline two");
-    engine.sync(t.draft.binding());
+    engine.sync(engine.document().?);
     try std.testing.expectEqual(@as(u32, 0), engine.cursor);
     engine.cursor = 3;
     engine.anchor = 3;
     t.draft.set("ab\u{e9}cd\nefgh");
-    engine.sync(t.draft.binding());
+    engine.sync(engine.document().?);
     try std.testing.expectEqualStrings("ab\u{e9}cd\nefgh", engine.text());
     try std.testing.expectEqual(@as(u32, 2), engine.cursor);
     try std.testing.expectEqual(@as(u32, 2), engine.anchor);
     engine.cursor = 9;
     engine.anchor = 1;
     t.draft.set("short");
-    engine.sync(t.draft.binding());
+    engine.sync(engine.document().?);
     try std.testing.expectEqual(@as(u32, 5), engine.cursor);
     try std.testing.expectEqual(@as(u32, 1), engine.anchor);
 }
@@ -2172,7 +2208,7 @@ test "selection queries predict binding changes without applying them" {
     t.init();
     const engine = &t.engine;
     t.draft.set("ab");
-    engine.sync(t.draft.binding());
+    engine.sync(engine.document().?);
     engine.moveTo(0, false);
     engine.moveTo(1, true);
     try std.testing.expect(engine.selection_live());
@@ -2180,7 +2216,7 @@ test "selection queries predict binding changes without applying them" {
     try std.testing.expect(!engine.selection_live());
     try std.testing.expectEqualStrings("é", engine.text());
     try std.testing.expectEqual(1, engine.cursor);
-    engine.sync(t.draft.binding());
+    engine.sync(engine.document().?);
     try std.testing.expect(!engine.hasSelection());
 }
 
@@ -2549,7 +2585,7 @@ test "an input scales horizontal scroll and hits by its font scale" {
     var engine: InputEngine = undefined;
     engine.preedit = &preedit;
     engine.history = History.init(&edits, &history_bytes);
-    init_fixture(&engine, draft.binding());
+    init_fixture(&engine, &draft);
     try std.testing.expectEqual(@as(f32, 1), engine.view.font_scale);
     engine.view.font_scale = 1.25;
 
@@ -2587,7 +2623,7 @@ test "an input scrolls for caret moves, Home/End, shrinking text, preedit, and s
     var engine: InputEngine = undefined;
     engine.preedit = &preedit;
     engine.history = History.init(&edits, &history_bytes);
-    init_fixture(&engine, draft.binding());
+    init_fixture(&engine, &draft);
 
     engine.insert("0123456789abcdefghij0123456789");
     engine.followHorizontalWith(fake, view);

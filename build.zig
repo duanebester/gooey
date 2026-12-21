@@ -1420,6 +1420,15 @@ const fail_fast_checks = [_]struct { mode: []const u8, stderr: []const u8 }{
         "capacity 16. Raise ResourceLimits.events.dialog_path_count_max." },
     .{ .mode = "core-entity-full", .stderr = "effects.create: entity pool " ++
         "'fail_fast_check.Counter' exhausted: capacity 3, requested 1" },
+    .{ .mode = "core-entity-generations", .stderr = "entity slot 0 exhausted its generations" },
+    .{ .mode = "core-retained-generations", .stderr = "slot 0 exhausted its generations" },
+    .{ .mode = "text-stale-binding", .stderr = "mounts a TextBinding that outlived its " ++
+        "owner, frame " },
+    .{ .mode = "text-duplicate-key", .stderr = "mounted twice in frame 1" },
+    .{ .mode = "text-shared-buffer", .stderr = "binds a TextBuffer another editor mounted " ++
+        "in frame 1" },
+    .{ .mode = "text-budget", .stderr = "TextBuffer(1025) exceeds " ++
+        "ResourceLimits.text.input.bytes_max (1024), key " },
     .{ .mode = "core-job-posts", .stderr = "job fail_fast_check.Overpost posted more than " ++
         "its posts_max 1 in one run; without threads a post cannot wait for a drain. " ++
         "Raise fail_fast_check.Overpost.posts_max (at most " ++

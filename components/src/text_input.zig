@@ -32,7 +32,7 @@ pub const TextInput = struct {
         const theme = cx.theme();
         const key = Key{ .name = self.key };
         const id = cx.id(key);
-        const handle = InputEngine.mount(cx, id, self.bind);
+        const handle = InputEngine.mount(cx, id, &self.bind);
         const engine = cx.get(InputEngine, handle);
         engine.setReadOnly(self.read_only or self.disabled);
         const focused = !self.disabled and cx.focused(id);

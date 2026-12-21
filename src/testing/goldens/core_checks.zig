@@ -107,7 +107,7 @@ const AreaApp = gooey.App(AreaState, areaRender, .{
 fn areaRender(cx: *Cx) void {
     const state = cx.state(AreaState);
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } } }, .{
-        components.TextArea{ .key = "notes", .bind = state.notes.binding(), .rows = 2 },
+        components.TextArea{ .key = "notes", .bind = state.notes.binding(cx), .rows = 2 },
     }));
 }
 
@@ -132,7 +132,7 @@ fn fillAreaRender(cx: *Cx) void {
     } }, .{
         components.TextArea{
             .key = "notes",
-            .bind = state.notes.binding(),
+            .bind = state.notes.binding(cx),
             .rows = 2,
             .width = null,
         },
@@ -199,7 +199,7 @@ fn longRunRender(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } } }, .{
         if (state.area) components.TextArea{
             .key = "notes",
-            .bind = state.notes.binding(),
+            .bind = state.notes.binding(cx),
             .rows = 1,
             .width = 1300,
         } else null,
@@ -762,7 +762,7 @@ const EditorApp = gooey.App(EditorState, editorRender, .{
 fn editorRender(cx: *Cx) void {
     const state = cx.state(EditorState);
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } } }, .{
-        components.CodeEditor{ .key = "source", .bind = state.source.binding(), .rows = 1 },
+        components.CodeEditor{ .key = "source", .bind = state.source.binding(cx), .rows = 1 },
     }));
 }
 
@@ -839,7 +839,11 @@ fn inputRender(cx: *Cx) void {
         .height = .{ .grow = 1 },
         .gap = 8,
     } }, .{
-        components.TextInput{ .key = "field", .bind = state.value.binding(), .width = state.width },
+        components.TextInput{
+            .key = "field",
+            .bind = state.value.binding(cx),
+            .width = state.width,
+        },
         components.Button{ .label = "Blur", .on_click = cx.on(inputNoop, .{}) },
     }));
 }
@@ -880,7 +884,7 @@ const DraftState = struct {
         }, .{
             if (!state.hidden) components.TextInput{
                 .key = "field",
-                .bind = draft.binding(),
+                .bind = draft.binding(cx),
             } else null,
         }));
     }
@@ -2225,7 +2229,7 @@ const SegmentTrial = struct {
                 .label = "Handle",
                 .description = "Shown on your profile",
                 .error_message = if (s.failed) "Handle is taken" else null,
-                .child = .{ .key = "handle", .bind = s.draft.binding() },
+                .child = .{ .key = "handle", .bind = s.draft.binding(cx) },
             },
         }));
     }
@@ -3037,7 +3041,7 @@ fn cursorRender(cx: *Cx) void {
             components.Button{ .label = "Go", .on_click = cx.on(CursorState.toggle, .{}) },
         }),
         ui.box(.{ .style = row }, .{
-            components.TextInput{ .key = "draft", .bind = state.draft.binding() },
+            components.TextInput{ .key = "draft", .bind = state.draft.binding(cx) },
         }),
         ui.box(.{ .style = row }, .{
             ui.box(.{ .style = .{ .padding = .all(5), .cursor = .pointer } }, .{
@@ -3772,7 +3776,7 @@ fn sendRender(cx: *Cx) void {
         .actions = &.{.{ .action = ui.action(ChatSend), .handler = cx.on(SendState.send, .{}) }},
         .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } },
     }, .{
-        components.TextArea{ .key = "message", .bind = state.message.binding(), .rows = 2 },
+        components.TextArea{ .key = "message", .bind = state.message.binding(cx), .rows = 2 },
     }));
 }
 
@@ -7044,7 +7048,7 @@ const EditorButtonApp = gooey.App(EditorButtonState, editorButtonRender, .{
 fn editorButtonRender(cx: *Cx) void {
     const state = cx.state(EditorButtonState);
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .gap = 8 } }, .{
-        components.CodeEditor{ .key = "source", .bind = state.source.binding(), .rows = 2 },
+        components.CodeEditor{ .key = "source", .bind = state.source.binding(cx), .rows = 2 },
         components.Button{ .label = "Run", .on_click = cx.on(EditorButtonState.click, .{}) },
     }));
 }

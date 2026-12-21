@@ -94,7 +94,7 @@ pub fn render(cx: *Cx) void {
         ui.text("Notes", .{ .size = 18, .weight = .bold }),
         TextArea{
             .key = "notes",
-            .bind = s.notes.binding(),
+            .bind = s.notes.binding(cx),
             .placeholder = "Write notes here",
             .width = null,
             .rows = rows,

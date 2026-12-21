@@ -416,7 +416,7 @@ const EditorPanel = struct {
         const s = cx.state(State);
         cx.render(CodeEditor{
             .key = "source",
-            .bind = s.source.binding(),
+            .bind = s.source.binding(cx),
             .placeholder = "Enter your code here...",
             .width = null,
             .rows = null,

@@ -344,7 +344,7 @@ pub fn render(cx: *Cx) void {
             TextInput{
                 .key = "new-todo",
                 .placeholder = "What needs doing?",
-                .bind = s.draft.binding(),
+                .bind = s.draft.binding(cx),
                 .width = null,
             },
             Button{ .label = "Add", .on_click = cx.on(State.addTodo, .{}) },
@@ -943,7 +943,7 @@ const State = struct {
 
 fn render(cx: *gooey.Cx) void {
     const state = cx.state(State);
-    cx.render(components.TextInput{ .key = "name", .bind = state.name.binding() });
+    cx.render(components.TextInput{ .key = "name", .bind = state.name.binding(cx) });
 }
 ```
 

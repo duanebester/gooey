@@ -191,7 +191,7 @@ const EditorPanel = struct {
             TextInput{
                 .key = "editor",
                 .placeholder = self.placeholder,
-                .bind = s.draft.binding(),
+                .bind = s.draft.binding(cx),
             },
         }));
     }

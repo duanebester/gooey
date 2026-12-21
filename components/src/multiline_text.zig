@@ -50,7 +50,7 @@ pub const TextArea = struct {
         const theme = cx.theme();
         const key = Key{ .name = self.key };
         const id = cx.id(key);
-        const handle = AreaEngine.mount(cx, id, self.bind);
+        const handle = AreaEngine.mount(cx, id, &self.bind);
         const engine = cx.get(AreaEngine, handle);
         engine.setReadOnly(self.read_only or self.disabled);
         const focused = !self.disabled and cx.focused(id);
@@ -301,7 +301,7 @@ pub const CodeEditor = struct {
         const theme = cx.theme();
         const key = Key{ .name = self.key };
         const id = cx.id(key);
-        const handle = EditorEngine.mount(cx, id, self.bind);
+        const handle = EditorEngine.mount(cx, id, &self.bind);
         const engine = cx.get(EditorEngine, handle);
         engine.setReadOnly(self.read_only or self.disabled);
         const focused = !self.disabled and cx.focused(id);

@@ -1496,6 +1496,8 @@ const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_en
 
 // Only built-in fields need a live selection. An ancestor may provide its own command.
 fn action_target_enabled(window: *const Window, target: handler_mod.Target, action: u64) bool {
+    assert(action != 0);
+    assert(target.type_id != 0);
     if (window.store.target_stale(target, window.awaiting_flip)) return false;
     inline for (text_engines) |Engine| {
         if (target.type_id == handler_mod.typeId(Engine)) {

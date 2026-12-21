@@ -103,7 +103,7 @@ A text field and a select with names and descriptions, from the same file:
 ```zig
 TextInput{
     .key = "name",
-    .bind = s.name.binding(),
+    .bind = s.name.binding(cx),
     .placeholder = "Enter your full name",
     .accessible_name = "Full name, required field",
     .accessible_description = if (errors.name) "Error: Name is required" else null,

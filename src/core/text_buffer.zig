@@ -30,10 +30,22 @@ pub fn TextBuffer(comptime capacity: u32) type {
             return result;
         }
 
-        pub fn binding(self: *Self) TextBinding {
+        /// Take a new binding every build. It records which owner holds the buffer now,
+        /// so a binding kept after that owner is released refuses every access.
+        pub fn binding(self: *Self, cx: *cx_mod.Cx) TextBinding {
+            const result = self.binding_in(cx_mod.windowOf(cx).store);
+            assert(result.header == &self.header);
+            assert(result.capacity == capacity);
+            return result;
+        }
+
+        /// The same as `binding`, for code that holds the store rather than a build context.
+        pub fn binding_in(self: *Self, store: *const handler.Store) TextBinding {
             assert(self.header.len <= capacity);
             assert(@intFromPtr(&self.bytes) == @intFromPtr(&self.header) + @sizeOf(Header));
-            return .{ .header = &self.header, .capacity = capacity };
+            const result = TextBinding.locate(&self.header, capacity, store);
+            assert(result.live());
+            return result;
         }
 
         pub fn text(self: *const Self) []const u8 {
@@ -43,7 +55,8 @@ pub fn TextBuffer(comptime capacity: u32) type {
 
         /// Keep the longest whole UTF-8 prefix that fits. The source may be a subrange.
         pub fn set(self: *Self, value: []const u8) void {
-            self.binding().set(value);
+            write(&self.header, capacity, value);
+            assert(self.header.len <= capacity);
         }
 
         pub fn clear(self: *Self) void {
@@ -61,129 +74,184 @@ pub const Header = extern struct {
     len: u32 = 0,
 };
 
-/// A build-time borrow. Only a checked `TextBinding.Owner` may cross a drain or sweep.
+/// A checked borrow of one owner's TextBuffer. Creation records the owner's slot
+/// generation, so a binding kept past a release, removal or slot reuse cannot reach the
+/// next owner's draft: `live` turns false and every access panics.
 pub const TextBinding = struct {
     header: *Header,
     capacity: u32,
+    expected: u32 = 0,
+    // Root owners leave both null because the root lives as long as the store. Generation
+    // and state arrays live for the window lifetime, even after slot reuse.
+    generation: ?*const u32 = null,
+    state: ?*const entities.SlotState = null,
 
-    /// Generation and state arrays live for the window lifetime, even after slot reuse.
-    pub const Owner = struct {
-        binding: TextBinding,
-        generation: ?*const u32 = null,
-        state: ?*const entities.SlotState = null,
-        expected: u32 = 0,
-
-        pub fn resolve(self: *const Owner) ?TextBinding {
-            if (self.state != null) assert(self.generation != null);
-            if (self.generation) |current| if (current.* != self.expected) return null;
-            if (self.state) |state| if (state.* != .live) return null;
-            assert(self.binding.header.len <= self.binding.capacity);
-            return self.binding;
+    pub fn live(self: *const TextBinding) bool {
+        assert(self.capacity > 0);
+        if (self.state != null) assert(self.generation != null);
+        if (self.generation) |current| {
+            if (current.* != self.expected) return false;
         }
+        if (self.state) |state| {
+            if (state.* != .live) return false;
+        }
+        assert(self.header.len <= self.capacity);
+        return true;
+    }
+
+    /// The buffer and owner lifetime a binding records, small enough for retained state.
+    /// An address lies in exactly one owner region, so the header fixes the generation.
+    pub const Identity = struct {
+        header: *const Header,
+        expected: u32,
     };
 
-    pub fn storage(self: TextBinding) []u8 {
+    pub fn identity(self: *const TextBinding) Identity {
         assert(self.capacity > 0);
-        assert(self.header.len <= self.capacity);
-        const base: [*]u8 = @ptrCast(self.header);
-        return base[@sizeOf(Header)..][0..self.capacity];
+        if (self.state != null) assert(self.generation != null);
+        return .{ .header = self.header, .expected = self.expected };
     }
 
-    pub fn text(self: TextBinding) []const u8 {
-        assert(self.header.len <= self.capacity);
-        return self.storage()[0..self.header.len];
-    }
-
-    pub fn set(self: TextBinding, value: []const u8) void {
-        const kept = clipboard.prefixFitting(value, self.capacity);
-        assert(kept <= self.capacity);
-        assert(std.unicode.utf8ValidateSlice(value[0..kept]));
-        @memmove(self.storage()[0..kept], value[0..kept]);
-        self.commit(@intCast(kept));
-        assert(self.header.len == kept);
-    }
-
-    pub fn commit(self: TextBinding, len: u32) void {
-        assert(len <= self.capacity);
-        assert(self.header.len <= self.capacity);
-        if (self.header.revision == std.math.maxInt(u64)) @panic("TextBuffer revision exhausted");
-        if (len < self.header.len) @memset(self.storage()[len..self.header.len], 0);
-        self.header.len = len;
-        self.header.revision += 1;
-    }
-
-    pub fn owner(self: TextBinding, cx: *cx_mod.Cx) Owner {
+    /// True when both borrow the same buffer during the same owner lifetime.
+    pub fn same_document(self: *const TextBinding, other: *const TextBinding) bool {
         assert(self.capacity > 0);
-        const result = self.locate(cx_mod.windowOf(cx).store);
-        assert(result.binding.header == self.header);
-        return result;
+        assert(other.capacity > 0);
+        if (self.header != other.header) return false;
+        assert(self.generation == other.generation);
+        assert(self.capacity == other.capacity);
+        return self.expected == other.expected;
+    }
+
+    pub fn storage(self: *const TextBinding) []u8 {
+        self.check_live();
+        const bytes = storage_of(self.header, self.capacity);
+        assert(bytes.len == self.capacity);
+        return bytes;
+    }
+
+    pub fn text(self: *const TextBinding) []const u8 {
+        self.check_live();
+        const bytes = storage_of(self.header, self.capacity)[0..self.header.len];
+        assert(bytes.len <= self.capacity);
+        return bytes;
+    }
+
+    pub fn set(self: *const TextBinding, value: []const u8) void {
+        self.check_live();
+        write(self.header, self.capacity, value);
+        assert(self.header.len <= value.len);
+    }
+
+    pub fn commit(self: *const TextBinding, len: u32) void {
+        self.check_live();
+        const revision = self.header.revision;
+        commit_length(self.header, self.capacity, len);
+        assert(self.header.len == len);
+        assert(self.header.revision == revision + 1);
+    }
+
+    fn check_live(self: *const TextBinding) void {
+        if (self.live()) return;
+        std.debug.panic(
+            "TextBinding({d}) outlived its owner: generation {d}, owner generation {d}. " ++
+                "Take a new binding from the TextBuffer every build.",
+            .{ self.capacity, self.expected, self.generation.?.* },
+        );
     }
 
     // One range check per registered entity pool and retained size class, never per slot.
-    pub fn locate(self: TextBinding, store: *const handler.Store) Owner {
-        assert(self.capacity > 0);
+    pub fn locate(header: *Header, capacity: u32, store: *const handler.Store) TextBinding {
+        assert(capacity > 0);
         assert(store.pool_count <= store.pools.len);
-        if (self.slot_in(.{
+        const address = @intFromPtr(header);
+        if (slot_in(address, capacity, .{
             .base = @intFromPtr(store.root_state),
             .stride = store.root_size,
             .count = 1,
         }) != null) {
-            return .{ .binding = self };
+            return .{ .header = header, .capacity = capacity };
         }
         for (store.pools[0..store.pool_count]) |*pool| {
             const app = pool.app_pool orelse continue;
-            const slot = self.slot_in(.{
+            const slot = slot_in(address, capacity, .{
                 .base = @intFromPtr(pool.base),
                 .stride = pool.stride,
                 .count = app.capacity(),
             }) orelse continue;
             if (app.states[slot] != .live) @panic("TextBuffer owner is not live");
             return .{
-                .binding = self,
-                .generation = &app.generations[slot],
+                .header = header,
+                .capacity = capacity,
                 .expected = app.generations[slot],
+                .generation = &app.generations[slot],
                 .state = &app.states[slot],
             };
         }
         if (store.retained) |retained| {
             for (&retained.slabs) |*slab| {
-                const slot = self.slot_in(.{
+                const slot = slot_in(address, capacity, .{
                     .base = @intFromPtr(slab.bytes.ptr),
                     .stride = slab.stride,
                     .count = slab.slotCount(),
                 }) orelse continue;
                 if (!slab.meta[slot].in_use) @panic("TextBuffer owner was released");
                 return .{
-                    .binding = self,
-                    .generation = &slab.generations[slot],
+                    .header = header,
+                    .capacity = capacity,
                     .expected = slab.generations[slot],
+                    .generation = &slab.generations[slot],
                 };
             }
         }
-        @panic("TextBuffer must live inline in root, entity or retained state");
-    }
-
-    fn slot_in(self: TextBinding, region: struct {
-        base: usize,
-        stride: usize,
-        count: u32,
-    }) ?u32 {
-        const address = @intFromPtr(self.header);
-        if (address < region.base) return null;
-        if (region.stride == 0) return null;
-        const offset = address - region.base;
-        const slot = @divFloor(offset, region.stride);
-        if (slot >= region.count) return null;
-        const room = region.stride - offset % region.stride;
-        if (room < @sizeOf(Header)) @panic("TextBuffer header crosses its owner's boundary");
-        if (self.capacity > room - @sizeOf(Header)) {
-            @panic("TextBuffer crosses its owner's boundary");
-        }
-        assert(slot < region.count);
-        assert(self.capacity <= room - @sizeOf(Header));
-        return @intCast(slot);
+        @panic("TextBuffer must live inline in this window's root, entity or retained state");
     }
 };
+
+fn storage_of(header: *Header, capacity: u32) []u8 {
+    assert(capacity > 0);
+    assert(header.len <= capacity);
+    const base: [*]u8 = @ptrCast(header);
+    return base[@sizeOf(Header)..][0..capacity];
+}
+
+fn write(header: *Header, capacity: u32, value: []const u8) void {
+    const kept = clipboard.prefixFitting(value, capacity);
+    assert(kept <= capacity);
+    assert(std.unicode.utf8ValidateSlice(value[0..kept]));
+    @memmove(storage_of(header, capacity)[0..kept], value[0..kept]);
+    commit_length(header, capacity, @intCast(kept));
+    assert(header.len == kept);
+}
+
+fn commit_length(header: *Header, capacity: u32, len: u32) void {
+    assert(len <= capacity);
+    assert(header.len <= capacity);
+    if (header.revision == std.math.maxInt(u64)) @panic("TextBuffer revision exhausted");
+    if (len < header.len) @memset(storage_of(header, capacity)[len..header.len], 0);
+    header.len = len;
+    header.revision += 1;
+}
+
+fn slot_in(address: usize, capacity: u32, region: struct {
+    base: usize,
+    stride: usize,
+    count: u32,
+}) ?u32 {
+    assert(capacity > 0);
+    if (address < region.base) return null;
+    if (region.stride == 0) return null;
+    const offset = address - region.base;
+    const slot = @divFloor(offset, region.stride);
+    if (slot >= region.count) return null;
+    const room = region.stride - offset % region.stride;
+    if (room < @sizeOf(Header)) @panic("TextBuffer header crosses its owner's boundary");
+    if (capacity > room - @sizeOf(Header)) {
+        @panic("TextBuffer crosses its owner's boundary");
+    }
+    assert(slot < region.count);
+    assert(capacity <= room - @sizeOf(Header));
+    return @intCast(slot);
+}
 
 test "a draft accepts exact capacity, trims in place and never splits a scalar" {
     var draft: TextBuffer(5) = .{};

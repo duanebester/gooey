@@ -67,7 +67,7 @@ fn render(cx: *gooey.Cx) void {
         if (!state.visible[index]) continue;
         cx.render(components.TextInput{
             .key = key,
-            .bind = state.drafts[index].binding(),
+            .bind = state.drafts[index].binding(cx),
         });
     }
     if (state.visible[0]) {
