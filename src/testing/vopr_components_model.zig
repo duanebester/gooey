@@ -88,6 +88,8 @@ const Snapshot = struct {
     settings_tab: u32 = 0,
     archive_open: bool = false,
     toast_count: u32 = 0,
+    /// The earliest deadline among toasts already shown, or `maxInt` when none is.
+    toast_deadline_ns: u64 = std.math.maxInt(u64),
     fruit: u32 = 28,
 };
 
@@ -186,6 +188,7 @@ pub const ComponentsModel = struct {
             .settings_tab = @backingInt(state.settings_tab),
             .archive_open = state.archive_open,
             .toast_count = state.toasts.count,
+            .toast_deadline_ns = toastDeadline(&state.toasts),
             .fruit = state.fruit,
         };
         assert(self.state.toast_count <= toast_count_max);
@@ -204,7 +207,12 @@ pub const ComponentsModel = struct {
     }
 
     /// Checks the gesture that just settled, then chooses the next one.
-    pub fn generateSettled(self: *ComponentsModel, smith: *Smith, win: *Window) Action {
+    pub fn generateSettled(
+        self: *ComponentsModel,
+        smith: *Smith,
+        win: *Window,
+        now_ns: u64,
+    ) Action {
         assert(self.pending == null);
         assert(self.reach_attempts <= reach_attempt_max);
         self.drains = 0;
@@ -216,6 +224,17 @@ pub const ComponentsModel = struct {
             }
         }
         checkSettledFrame(win, self.holding, &self.counts);
+        // The Toaster renders at its next deadline rounded up to a whole millisecond, so a
+        // settled queue can hold toasts that expired under 1 ms ago. The next render removes
+        // them, whatever input caused it. Let it run first: a count taken now would predict
+        // toasts that the gesture's own render then expires. The window's clock lags a wait
+        // until the next tick, so compare with the simulation's clock.
+        assert(win.now_ns <= now_ns);
+        if (self.state.toast_deadline_ns <= now_ns) {
+            assert(self.state.toast_count > 0);
+            self.advanced = false;
+            return .{ .wait_ns = std.time.ns_per_ms };
+        }
         self.advanced = true;
         if (self.scenario == null) self.start(smith);
         const scenario = self.scenario.?;
@@ -748,6 +767,20 @@ pub const ComponentsModel = struct {
         if (self.state.toast_count < self.before.toast_count) self.counts.toast_expiries += 1;
     }
 };
+
+/// The earliest expiry the Toaster will act on. A toast not yet rendered has no deadline:
+/// its clock starts at the render that stamps it.
+fn toastDeadline(queue: anytype) u64 {
+    assert(queue.count <= toast_count_max);
+    var deadline_ns: u64 = std.math.maxInt(u64);
+    for (queue.toasts[0..queue.count]) |*toast| {
+        assert(toast.duration_ms > 0);
+        const shown_at_ns = toast.shown_at_ns orelse continue;
+        const duration_ns = @as(u64, toast.duration_ms) * std.time.ns_per_ms;
+        deadline_ns = @min(deadline_ns, shown_at_ns + duration_ns);
+    }
+    return deadline_ns;
+}
 
 /// Frame invariants after every settle: at most one focused node, named interactive
 /// nodes, no press without a held button, and readable text on every enabled control.

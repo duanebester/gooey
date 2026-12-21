@@ -356,11 +356,16 @@ const ComboboxMenu = struct {
             .label = combobox.accessible_name orelse combobox.placeholder,
         });
         if (self.state.match_count == 0) {
+            // The popup is filled with the resting input background, so its message uses
+            // the paired foreground, which every theme keeps at AA contrast. `muted` is
+            // for placeholders and measures about 2.2:1 on this surface in light themes.
+            const colors = theme.controlColors(.input, .rest);
+            assert(colors.foreground.a == 1);
             cx.render(ui.box(box, .{ui.box(.{ .style = .{
                 .padding = .symmetric(metrics.gap, metrics.gap),
             } }, .{ui.text(combobox.empty_text, .{
                 .size = metrics.font_size,
-                .color = .{ .rgba = theme.muted },
+                .color = .{ .rgba = colors.foreground },
             })})}));
         } else {
             cx.render(ui.box(box, .{ComboboxRows{

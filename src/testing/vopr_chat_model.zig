@@ -141,7 +141,12 @@ pub const ChatModel = struct {
     }
 
     // Target real controls after a flip. No app state or handler result determines intent.
-    pub fn generateSettled(self: *ChatModel, smith: *std.testing.Smith, win: *Window) Action {
+    pub fn generateSettled(
+        self: *ChatModel,
+        smith: *std.testing.Smith,
+        win: *Window,
+        _: u64,
+    ) Action {
         self.checkSettled(win);
         assert(self.pending == null);
         const view = win.rendered();
