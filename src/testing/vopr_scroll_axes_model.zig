@@ -22,6 +22,7 @@ pub const App = gooey.App(State, render, .{
 
 const State = struct {
     begins: u32 = 0,
+    moves: u32 = 0,
     cancels: u32 = 0,
     ends: u32 = 0,
     clicks: u32 = 0,
@@ -31,7 +32,7 @@ const State = struct {
         assert(drag.button == .left);
         switch (drag.phase) {
             .begin => self.begins += 1,
-            .move => {},
+            .move => self.moves += 1,
             .cancel => self.cancels += 1,
             .end => self.ends += 1,
         }
@@ -85,7 +86,8 @@ pub const deltas = [_]events.Point{
 // One sequential pass over at most 256 entries (3 KiB) per drain, one retained lookup,
 // three layout boxes, one accessible button and two scrollbars. No asset or worker work.
 const pending_max = App.limits.events.queue_count_max;
-const Pending = union(enum) { down, up, cancel, wheel: events.Point };
+const Device = enum { mouse, touch };
+const Pending = union(enum) { down: Device, up: Device, cancel, wheel: events.Point };
 comptime {
     assert(@sizeOf(Pending) * pending_max <= 3072);
     assert(App.limits.events.touch_count_max >= 1);
@@ -94,7 +96,8 @@ comptime {
 pub const Model = struct {
     pending: [pending_max]Pending,
     count: u32,
-    down: bool,
+    owner: ?Device,
+    mouse_preserved: bool,
     recovering: bool,
     offset: events.Point,
     expected: State,
@@ -107,6 +110,8 @@ pub const Model = struct {
 
     pub const Stats = struct {
         touch_cancels: u32 = 0,
+        mouse_preserved: u32 = 0,
+        mouse_completed: u32 = 0,
         recoveries: u32 = 0,
         horizontal: u32 = 0,
         vertical: u32 = 0,
@@ -115,6 +120,9 @@ pub const Model = struct {
         right_clamps: u32 = 0,
 
         pub fn format(self: *const Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            try writer.print("mouse preserved {d}, completed {d}; ", .{
+                self.mouse_preserved, self.mouse_completed,
+            });
             try writer.print("{d} touch cancels, {d} recoveries; x only {d}, y only {d}, " ++
                 "diagonal {d}, clamped left {d}, right {d}", .{
                 self.touch_cancels, self.recoveries,  self.horizontal,   self.vertical,
@@ -125,7 +133,8 @@ pub const Model = struct {
 
     pub fn init(self: *Model) void {
         self.count = 0;
-        self.down = false;
+        self.owner = null;
+        self.mouse_preserved = false;
         self.recovering = false;
         self.offset = .{ .x = 0, .y = 0 };
         self.expected = .{};
@@ -134,6 +143,7 @@ pub const Model = struct {
 
     pub fn stats(self: *const Model) Stats {
         assert(self.counts.recoveries <= self.counts.touch_cancels);
+        assert(self.counts.mouse_completed <= self.counts.mouse_preserved);
         return self.counts;
     }
 
@@ -157,11 +167,13 @@ pub const Model = struct {
             }
             self.pending[self.count] = .{ .wheel = delta };
         } else {
+            const device: Device = if (action == .drag) .mouse else .touch;
+            if (action == .cancel) assert(action.cancel.kind == .touch_cancelled);
             const lowered = events.lower(&action);
             const input = lowered.slice();
             self.pending[self.count] = switch (input[input.len - 1]) {
-                .down => .down,
-                .up => .up,
+                .down => .{ .down = device },
+                .up => .{ .up = device },
                 .pointer_cancelled => .cancel,
                 else => unreachable,
             };
@@ -172,13 +184,19 @@ pub const Model = struct {
     pub fn beginDrain(self: *Model, window: *Window) void {
         assert(window.phase == .idle);
         assert(window.queue.count >= self.count);
-        // Only credit a platform cancellation that takes an observed live capture
-        // all the way to idle. Mixed batches still have to match every callback.
-        if (self.count != 1 or !self.down) return;
+        // Credit only isolated cancels of observed captures. Mixed batches still
+        // have to match every callback, including the drag before each release.
+        if (self.count != 1 or self.owner == null) return;
         if (self.pending[0] != .cancel) return;
         assert(window.capture.id == button_id);
-        assert(window.touch.mode == .pointer);
         assert(window.queue.pending()[0].input == .touch_cancelled);
+        if (self.owner == .mouse) {
+            assert(window.touch.mode == .idle);
+            if (!self.mouse_preserved) self.counts.mouse_preserved += 1;
+            self.mouse_preserved = true;
+            return;
+        }
+        assert(window.touch.mode == .pointer);
         self.counts.touch_cancels += 1;
         self.recovering = true;
     }
@@ -187,36 +205,38 @@ pub const Model = struct {
         _ = published;
         assert(window.phase == .idle);
         for (self.pending[0..self.count]) |event| switch (event) {
-            .down => {
-                assert(!self.down);
-                self.down = true;
+            .down => |device| {
+                assert(self.owner == null);
+                self.owner = device;
                 self.expected.begins += 1;
             },
-            .up => {
-                assert(self.down);
-                self.down = false;
+            .up => |device| {
+                assert(self.owner == device);
+                self.owner = null;
+                self.expected.moves += 1;
                 self.expected.ends += 1;
                 self.expected.clicks += 1;
-                if (self.recovering) self.counts.recoveries += 1;
-                self.recovering = false;
+                if (device == .mouse) {
+                    if (self.mouse_preserved) self.counts.mouse_completed += 1;
+                    self.mouse_preserved = false;
+                } else {
+                    if (self.recovering) self.counts.recoveries += 1;
+                    self.recovering = false;
+                }
             },
-            .cancel => if (self.down) {
-                self.down = false;
+            .cancel => if (self.owner == .touch) {
+                self.owner = null;
                 self.expected.cancels += 1;
                 if (self.count != 1) self.recovering = false;
             },
             .wheel => |delta| self.wheel(delta),
         };
         self.count = 0;
-        assert(window.touch.count == @intFromBool(self.down));
-        if (self.down) {
-            assert(window.touch.mode == .pointer);
-            assert(window.capture.id == button_id);
-        } else {
-            assert(window.touch.mode == .idle);
-            assert(window.capture.id == .root);
-        }
-        assert((window.press_len > 0) == self.down);
+        assert(window.touch.count == @intFromBool(self.owner == .touch));
+        const mode: @TypeOf(window.touch.mode) = if (self.owner == .touch) .pointer else .idle;
+        assert(window.touch.mode == mode);
+        assert(window.capture.id == if (self.owner != null) button_id else .root);
+        assert((window.press_len > 0) == (self.owner != null));
         const scroll = window.retained.findConst(ScrollState, viewport_id) orelse {
             assert(window.rendered().frame_number == 0);
             return;

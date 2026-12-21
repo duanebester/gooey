@@ -150,6 +150,7 @@ pub const TodoModel = struct {
         switch (copy) {
             .text, .compose => |*text| text.* = self.copyText(text.*),
             .pointer, .key, .scroll, .resize => {},
+            .command, .text_edit, .a11y, .query => unreachable,
             .wait_ns, .tick_main, .present, .drag, .cancel, .image, .dialog, .job => unreachable,
         }
         self.pending[self.pending_count] = copy;
@@ -255,6 +256,7 @@ pub const TodoModel = struct {
                 self.composing = text.len > 0;
             },
             .scroll, .resize => {},
+            .command, .text_edit, .a11y, .query => unreachable,
             .wait_ns, .tick_main, .present, .drag, .cancel, .image, .dialog, .job => unreachable,
         }
     }

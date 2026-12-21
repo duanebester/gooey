@@ -292,6 +292,20 @@ pub const Retained = struct {
         return @ptrCast(slab.slotBytes(slot).ptr);
     }
 
+    // Untyped handlers carry no size class. Probe one slot per fixed size class.
+    pub fn is_live(self: *const Retained, target: handler_mod.Target) bool {
+        assert(target.type_id != 0);
+        assert(!target.isRoot());
+        const slot = target.slot;
+        for (&self.slabs) |*slab| {
+            if (slot >= slab.slotCount()) continue;
+            if (!slab.meta[slot].in_use) continue;
+            if (slab.meta[slot].type_id != target.type_id) continue;
+            return slab.generations[slot] == target.generation;
+        }
+        return false;
+    }
+
     pub fn get(self: *Retained, comptime T: type, handle: Handle(T)) *T {
         const slab = &self.slabs[comptime classOf(T)];
         assert(handle.slot < slab.slotCount());

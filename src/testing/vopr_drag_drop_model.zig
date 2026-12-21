@@ -231,6 +231,7 @@ pub const DragDropModel = struct {
             .text, .compose => self.push(.text),
             .scroll => self.push(.scroll),
             .resize => self.push(.resize),
+            .command, .text_edit, .a11y, .query => unreachable,
             .wait_ns, .tick_main, .present, .cancel, .image, .dialog, .job => unreachable,
         }
     }

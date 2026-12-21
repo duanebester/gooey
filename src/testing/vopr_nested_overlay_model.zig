@@ -22,6 +22,8 @@ pub const NestedOverlayModel = struct {
     focus_event: ?events.Event,
     activates_initial_focus: bool,
     input_pending: bool,
+    request: ?internals.accessibility.types.ActionRequest,
+    expected_dialog: ?bool,
     dialog_drain: bool,
     dialog_open_last: bool,
     selected_last: ?usize,
@@ -48,6 +50,10 @@ pub const NestedOverlayModel = struct {
         dialog_input_drains: u32,
         blocked_activations: u32,
         choices: u32,
+        accessible_opens: u32 = 0,
+        accessible_closes: u32 = 0,
+        background_presses: u32 = 0,
+        background_focuses: u32 = 0,
 
         const zero: Stats = .{
             .frames = 0,
@@ -74,6 +80,11 @@ pub const NestedOverlayModel = struct {
                 self.two_layer_frames,    self.closes_from_inside,  self.focus_returned,
                 self.dialog_input_drains, self.blocked_activations, self.choices,
             });
+            try writer.print("; accessibility: {d} opens, {d} closes, " ++
+                "{d} background presses, {d} background focus requests", .{
+                self.accessible_opens,   self.accessible_closes,
+                self.background_presses, self.background_focuses,
+            });
         }
     };
 
@@ -85,6 +96,8 @@ pub const NestedOverlayModel = struct {
         self.focus_event = null;
         self.activates_initial_focus = false;
         self.input_pending = false;
+        self.request = null;
+        self.expected_dialog = null;
         self.dialog_drain = false;
         self.dialog_open_last = false;
         self.selected_last = null;
@@ -97,13 +110,20 @@ pub const NestedOverlayModel = struct {
         return self.counts;
     }
 
-    pub fn pendingRoom(_: *const NestedOverlayModel) u32 {
+    pub fn pendingRoom(self: *const NestedOverlayModel) u32 {
+        // Isolate a request so another input cannot undo its effects before observation.
+        if (self.request != null) return 0;
         return nested_overlay.App.limits.events.queue_count_max;
     }
 
     pub fn queue(self: *NestedOverlayModel, action: Action) void {
         assert(action != .tick_main);
         assert(action != .present);
+        assert(self.request == null);
+        if (action == .a11y) {
+            assert(!self.input_pending);
+            self.request = action.a11y;
+        }
         // Close is the only tab stop. Only the last press or Tab determines focus,
         // so even a full queue needs one event and one hit test per drain.
         const lowered = events.lower(&action);
@@ -131,6 +151,10 @@ pub const NestedOverlayModel = struct {
         // The tick flips a presented frame before routing, even when it builds nothing.
         const frame = window.rendered();
         self.dialog_drain = nodeIndex(frame, .dialog, 1) != null;
+        if (self.request) |request| {
+            self.check_accessibility(window, request, published);
+            self.request = null;
+        }
         if (self.dialog_drain) {
             if (self.input_pending) self.counts.dialog_input_drains += 1;
             if (self.activates_initial_focus and !self.dialog_open_last) {
@@ -145,6 +169,55 @@ pub const NestedOverlayModel = struct {
         self.activates_initial_focus = false;
         self.input_pending = false;
         self.observe(window);
+    }
+
+    // Resolve against the frame used for dispatch, not the one the bridge saw when
+    // posting. One request costs at most two bounded record and accessibility scans.
+    fn check_accessibility(
+        self: *NestedOverlayModel,
+        window: *Window,
+        request: internals.accessibility.types.ActionRequest,
+        published: bool,
+    ) void {
+        const frame = window.rendered();
+        const id: records.ElementId = @fromBackingInt(request.id);
+        const index = vopr_frame.findHit(frame, id) orelse return;
+        const hit = &frame.hits[index];
+        assert(hit.id == id);
+        assert(self.expected_dialog == null);
+        if (index < frame.modal_hit_start) {
+            self.expected_dialog = self.dialog_open_last;
+            switch (request.action) {
+                .focus => {
+                    if (!hit.focusable) return;
+                    // A closing build can legitimately restore focus to the opener.
+                    if (published and !self.dialog_open_last) return;
+                    if (self.focus_before == id) return;
+                    if (window.focus == id) {
+                        std.debug.panic("vopr nested_overlay: background focus {x} on frame {d}", .{
+                            request.id, frame.frame_number,
+                        });
+                    }
+                    self.counts.background_focuses += 1;
+                },
+                .press => {
+                    if (hit.on_click != records.index_none) self.counts.background_presses += 1;
+                },
+            }
+            return;
+        }
+        const node = vopr_frame.findA11y(frame, id) orelse return;
+        if (node.role != .button or node.state.disabled) return;
+        if (request.action == .focus) {
+            if (!hit.focusable) return;
+            if (!published or self.dialog_drain == self.dialog_open_last) {
+                assert(window.focus == id);
+            }
+            return;
+        }
+        const name = frame.text(node.name) orelse return;
+        if (std.mem.eql(u8, name, "Open dialog")) self.expected_dialog = true;
+        if (std.mem.eql(u8, name, "Close")) self.expected_dialog = false;
     }
 
     fn checkFocusReturned(self: *NestedOverlayModel, window: *Window) void {
@@ -174,6 +247,21 @@ pub const NestedOverlayModel = struct {
 
     pub fn check(self: *NestedOverlayModel, state: *const nested_overlay.State, step: u64) void {
         if (state.selected) |index| assert(index < option_count);
+        if (self.expected_dialog) |expected| {
+            if (state.dialog_open != expected) {
+                std.debug.panic("vopr nested_overlay: accessibility step {d}: expected open={}", .{
+                    step, expected,
+                });
+            }
+            if (expected != self.dialog_open_last) {
+                if (expected) {
+                    self.counts.accessible_opens += 1;
+                } else {
+                    self.counts.accessible_closes += 1;
+                }
+            }
+            self.expected_dialog = null;
+        }
         // A close can be awaiting presentation. Its opener is still behind the dialog
         // in the frame used for routing and cannot reopen it in that interval.
         if (self.dialog_drain and !self.dialog_open_last and state.dialog_open) {
@@ -243,6 +331,93 @@ pub const NestedOverlayModel = struct {
         if (right > window.width or bottom > window.height) self.counts.menu_clipped_frames += 1;
     }
 };
+
+test "a backdrop press dismisses only the top dialog, then the exposed menu" {
+    // Use accessibility to open the dialog without an outside press closing the menu.
+    // The same pointer position should dismiss one layer at a time across the flip.
+    const Simulation = vopr.Vopr(nested_overlay.App, NestedOverlayModel);
+
+    const instance = try std.testing.allocator.create(Simulation);
+    defer std.testing.allocator.destroy(instance);
+
+    const bytes: [256]u8 = @splat(0);
+    var smith: std.testing.Smith = .{ .in = &bytes };
+    try instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    const trigger = NestedOverlayModel.biasTarget(window).?.area;
+    var click: Action = .{ .pointer = .{
+        .kind = .click,
+        .button = .left,
+        .x = trigger.x + trigger.width / 2,
+        .y = trigger.y + trigger.height / 2,
+        .click_count = 1,
+        .releases_held = false,
+    } };
+    instance.perform(click);
+    instance.quiesce();
+    const frame = window.rendered();
+    const opener = frame.hits[buttonNamed(frame, "Open dialog").?].id;
+    instance.perform(.{ .a11y = .{ .id = @backingInt(opener), .action = .press } });
+    instance.quiesce();
+    const both = layersOf(window.rendered()).?;
+    try std.testing.expect(both.dialog != null);
+    try std.testing.expect(both.menu != null);
+
+    click.pointer.x = 1;
+    click.pointer.y = 1;
+    instance.perform(click);
+    instance.quiesce();
+    const exposed = layersOf(window.rendered()).?;
+    try std.testing.expect(exposed.dialog == null);
+    try std.testing.expect(exposed.menu != null);
+    instance.perform(click);
+    instance.quiesce();
+    try std.testing.expect(layersOf(window.rendered()).?.menu == null);
+}
+
+test "accessibility can focus and press the top dialog buttons" {
+    // Exercise both modal depths using only bridge requests. A router that blocks
+    // every request while a modal is open must fail the positive control.
+    const Simulation = vopr.Vopr(nested_overlay.App, NestedOverlayModel);
+
+    const instance = try std.testing.allocator.create(Simulation);
+    defer std.testing.allocator.destroy(instance);
+
+    const bytes: [256]u8 = @splat(0);
+    var smith: std.testing.Smith = .{ .in = &bytes };
+    try instance.initInPlace(std.testing.allocator, std.testing.io, &smith);
+    defer instance.deinit();
+
+    const window = &instance.driver.app.window;
+    for ([_][]const u8{ "Open dialog", "Close" }) |label| {
+        const frame = window.rendered();
+        const index = buttonNamed(frame, label) orelse return error.MissingButton;
+        const id = frame.hits[index].id;
+        if (instance.driver.app.state.dialog_open) {
+            const opener = buttonNamed(frame, "Open dialog") orelse return error.MissingButton;
+            const background = frame.hits[opener].id;
+            const calls = window.handler_run_count;
+            instance.perform(.{ .a11y = .{ .id = @backingInt(background), .action = .focus } });
+            instance.quiesce();
+            try std.testing.expect(window.focus != background);
+            instance.perform(.{ .a11y = .{ .id = @backingInt(background), .action = .press } });
+            instance.quiesce();
+            try std.testing.expectEqual(calls, window.handler_run_count);
+        }
+        instance.perform(.{ .a11y = .{ .id = @backingInt(id), .action = .focus } });
+        instance.quiesce();
+        try std.testing.expectEqual(id, window.focus);
+        instance.perform(.{ .a11y = .{ .id = @backingInt(id), .action = .press } });
+        instance.quiesce();
+    }
+    const counts = instance.model.stats();
+    try std.testing.expectEqual(1, counts.accessible_opens);
+    try std.testing.expectEqual(1, counts.accessible_closes);
+    try std.testing.expectEqual(1, counts.focus_returned);
+    try std.testing.expect(!instance.driver.app.state.dialog_open);
+}
 
 const Layers = struct { modal: u32, dialog: ?u32, menu: ?u32 };
 

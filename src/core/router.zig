@@ -9,6 +9,7 @@ const input = @import("../input/mod.zig");
 const keymap = @import("keymap.zig");
 const actions = @import("actions.zig");
 const text_engine = @import("text_engine.zig");
+const synthetic = @import("../text/mod.zig").is_synthetic;
 const debugger = @import("debugger.zig");
 const a11y_types = @import("../accessibility/types.zig");
 const touch_mod = @import("touch.zig");
@@ -70,6 +71,7 @@ pub const Query = struct {
         assert(owner.isKeyed());
         assert(index < frame.hit_count);
         const handler = frame.handlerAt(frame.hits[index].on_key) orelse return null;
+        if (self.window.store.target_stale(handler.target, self.window.awaiting_flip)) return null;
         inline for (text_engines) |Engine| {
             if (handler.target.type_id == handler_mod.typeId(Engine)) {
                 return self.window.store.resolve(Engine, handler.target).imeDocument(owner);
@@ -478,6 +480,7 @@ fn touchUp(window: *Window, event: *const input.InputEvent) void {
 fn touchCancelled(window: *Window, event: *const input.InputEvent) void {
     const tracker = &window.touch;
     assert(event.* == .touch_cancelled);
+    const was_pointer = tracker.mode == .pointer;
     switch (tracker.mode) {
         .pointer => {
             const cancelled: input.InputEvent = .pointer_cancelled;
@@ -488,7 +491,7 @@ fn touchCancelled(window: *Window, event: *const input.InputEvent) void {
     }
     tracker.clearFingers();
     assert(tracker.mode == .idle);
-    assert(window.capture.id == .root);
+    if (was_pointer) assert(window.capture.id == .root);
 }
 
 /// Starts the fling a touch scroll leaves behind, unless the finger rested before
@@ -1237,7 +1240,11 @@ fn pathOf(frame: *const records.Frame, index_start: u32, path: []ElementId) u32 
 
 fn clickOutside(window: *Window, event: *const input.InputEvent, target: u32) void {
     const frame = window.rendered();
-    for (frame.hits[0..frame.hit_count], 0..) |*record, index| {
+    // A backdrop press can dismiss the top dialog, but not the menu underneath it.
+    const start = frame.modal_hit_start;
+    assert(start <= frame.hit_count);
+    assert(frame.hit_count <= frame.hits.len);
+    for (frame.hits[start..frame.hit_count], start..) |*record, index| {
         if (record.on_click_outside == index_none) continue;
         if (isAncestorOrSelf(frame, @intCast(index), target)) continue;
         _ = invoke(window, frame.handlerAt(record.on_click_outside).?, event, null, record.id);
@@ -1427,7 +1434,7 @@ const FocusPath = struct {
             return .{ .frame = frame, .next_index = start, .focused = true, .steps = 0 };
         }
         var path = FocusPath{ .frame = frame, .next_index = 0, .focused = false, .steps = 0 };
-        path.next_index = path.nextTopLevel(0);
+        path.next_index = path.nextTopLevel(frame.modal_hit_start);
         return path;
     }
 
@@ -1437,7 +1444,7 @@ const FocusPath = struct {
         assert(self.steps <= self.frame.hit_count);
         const record = &self.frame.hits[self.next_index];
         if (self.focused) {
-            self.next_index = record.parent;
+            self.next_index = modalParent(self.frame, record);
         } else {
             self.next_index = self.nextTopLevel(self.next_index + 1);
         }
@@ -1448,7 +1455,7 @@ const FocusPath = struct {
         var index = start;
         while (index < self.frame.hit_count) : (index += 1) {
             const record = &self.frame.hits[index];
-            if (record.parent == index_none and !record.focusable) return index;
+            if (!record.focusable and modalParent(self.frame, record) == index_none) return index;
         }
         return index_none;
     }
@@ -1482,9 +1489,7 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
     var path = FocusPath.init(window);
     while (path.next()) |record| {
         const handler = path.frame.actionHandler(record, action) orelse continue;
-        if (action == actions.copy or action == actions.cut) {
-            if (!clipboard_target_enabled(window, handler.target)) continue;
-        }
+        if (!action_target_enabled(window, action, handler.target)) continue;
         return .{ .id = record.id, .handler = handler, .action = action, .arg = arg };
     }
     return null;
@@ -1492,12 +1497,16 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
 
 const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_engine.EditorEngine };
 
-// Only built-in fields need a live selection. An ancestor may provide its own command.
-fn clipboard_target_enabled(window: *const Window, target: handler_mod.Target) bool {
+// Built-in fields cannot run actions while composing, and Copy/Cut need a live selection.
+// An ancestor may provide its own command.
+fn action_target_enabled(window: *const Window, action: u64, target: handler_mod.Target) bool {
+    if (window.store.target_stale(target, window.awaiting_flip)) return false;
     inline for (text_engines) |Engine| {
         if (target.type_id == handler_mod.typeId(Engine)) {
             const engine = window.store.resolve(Engine, target);
-            return !engine.composingLive() and engine.selection_live();
+            if (engine.composingLive()) return false;
+            if (action == actions.copy or action == actions.cut) return engine.selection_live();
+            return true;
         }
     }
     return true;
@@ -1512,6 +1521,7 @@ fn focusComposing(window: *const Window) bool {
     const type_id = handler.target.type_id;
     inline for (text_engines) |E| {
         if (type_id == handler_mod.typeId(E)) {
+            if (window.store.target_stale(handler.target, window.awaiting_flip)) return false;
             return window.store.resolve(E, handler.target).composingLive();
         }
     }
@@ -1587,11 +1597,15 @@ pub fn routeA11yAction(window: *Window, request: *const a11y_types.ActionRequest
     const id: ElementId = @fromBackingInt(request.id);
     const frame = window.rendered();
     const index = findRecord(frame, id);
-    if (index != index_none) assert(frame.hits[index].id == id);
+    if (index != index_none) {
+        assert(frame.hits[index].id == id);
+        if (index < frame.modal_hit_start) return;
+    }
     switch (request.action) {
         .press => {
             const node = findA11yNode(frame, id);
             if (node) |found| {
+                if (found.fragment < frame.modal_fragment) return;
                 if (found.state.disabled) return;
             }
             if (index != index_none) {
@@ -1604,7 +1618,13 @@ pub fn routeA11yAction(window: *Window, request: *const a11y_types.ActionRequest
         },
         .focus => {
             if (index == index_none) return;
-            if (frame.hits[index].focusable) setFocus(window, id, true);
+            if (frame.hits[index].focusable) {
+                // Accessibility focus bypasses handler dispatch and can be undone by a build.
+                if (synthetic) {
+                    if (window.check_modal_delivery) |check| check(frame, id, .accessibility_focus);
+                }
+                setFocus(window, id, true);
+            }
         },
     }
 }
@@ -1687,17 +1707,7 @@ fn clickRequested(window: *Window, id: ElementId, event: ?*const input.InputEven
 fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Effects) void {
     assert(effects.click_request == null);
     assert(!effects.propagation_stopped);
-    // The displayed frame can outlive an entity while the next frame is in flight.
-    // Skip only expired app targets. Same-drain removals still resolve, and malformed
-    // handles must reach the normal diagnostics. Root handlers need no pool lookup.
-    const target = handler.target;
-    if (!target.isRoot()) {
-        if (window.store.findPool(target.type_id)) |pool| {
-            if (pool.app_pool) |entities| {
-                if (entities.check(target.slot, target.generation) == .stale) return;
-            }
-        }
-    }
+    if (window.store.target_stale(handler.target, window.awaiting_flip)) return;
     effects.clipboard = &window.clipboard;
     effects.store = window.store;
     effects.jobs = &window.jobs;
@@ -1706,6 +1716,14 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     effects.focused_id = window.focus;
     effects.gesture_idle = window.drag.phase == .idle and window.capture.id == .root;
     effects.dialogs = .{ .pending = &window.pending_dialog, .slots = window.dialog_handlers };
+    if (synthetic) {
+        if (window.check_modal_delivery) |check| {
+            const delivery: window_mod.ModalDelivery = if (effects.action != 0)
+                .action
+            else if (effects.event == null) .accessibility_press else .handler;
+            check(window.rendered(), effects.current, delivery);
+        }
+    }
     handler.call(window.store, effects);
     window.handler_run_count +%= 1;
     if (effects.render_requested) window.render_requested = true;

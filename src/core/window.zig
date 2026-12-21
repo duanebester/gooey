@@ -390,6 +390,8 @@ pub const PendingFont = struct {
 };
 
 pub const A11yBuilt = struct {
+    // Set in tree order, then used to stamp the fragment in paint order.
+    record_index: u32 = records.index_none,
     role: a11y_types.Role,
     label: records.TextRange,
     value: records.TextRange,
@@ -604,6 +606,11 @@ pub const Window = struct {
     /// Handlers this window has run, wrapping. Windows share `State`, so a host with more
     /// than one window rebuilds the others when a tick changes it.
     handler_run_count: u64,
+    // Only the simulator observes individual deliveries. Native windows carry no hook.
+    check_modal_delivery: if (text_mod.is_synthetic)
+        ?*const fn (*const Frame, ElementId, ModalDelivery) void
+    else
+        void,
     focus: ElementId,
     focus_visible: bool,
     focus_reveal: bool,
@@ -855,6 +862,8 @@ fn initDepthTracking(self: *Window) void {
     assert(self.depth_peak_address == 0);
 }
 
+pub const ModalDelivery = enum { handler, action, accessibility_press, accessibility_focus };
+
 /// The multi-window state: a main window with no requests queued.
 fn initWindowRequests(self: *Window) void {
     self.window_service = null;
@@ -863,6 +872,7 @@ fn initWindowRequests(self: *Window) void {
     self.window_open_count = 0;
     self.close_window_requested = false;
     self.handler_run_count = 0;
+    if (text_mod.is_synthetic) self.check_modal_delivery = null;
     assert(self.window_open_count == 0);
     assert(self.kind == kind_main);
 }
