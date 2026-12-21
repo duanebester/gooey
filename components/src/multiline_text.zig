@@ -27,7 +27,8 @@ fn field_insets(theme: *const gooey.Theme, size: gooey.Theme.ControlSize, paddin
 
 pub const TextArea = struct {
     key: []const u8,
-    bind: *[]const u8,
+    /// Bind one app-owned TextBuffer per editor. Unmount drops editing state only.
+    bind: gooey.TextBinding,
     placeholder: []const u8 = "",
     size: gooey.Theme.ControlSize = .medium,
     width: ?f32 = 300,
@@ -49,9 +50,8 @@ pub const TextArea = struct {
         const theme = cx.theme();
         const key = Key{ .name = self.key };
         const id = cx.id(key);
-        const handle = cx.retain(AreaEngine, id, .{ .scope = id }, initEngine);
+        const handle = AreaEngine.mount(cx, id, &self.bind);
         const engine = cx.get(AreaEngine, handle);
-        engine.syncBound(self.bind);
         engine.setReadOnly(self.read_only or self.disabled);
         const focused = !self.disabled and cx.focused(id);
         const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
@@ -107,10 +107,6 @@ pub const TextArea = struct {
                 .height = .{ .grow = 1 },
             }),
         }));
-    }
-
-    fn initEngine(engine: *AreaEngine) void {
-        assert(engine.len == 0);
     }
 
     fn paintArea(engine: *const AreaEngine, painter: *ui.Painter) void {
@@ -276,7 +272,8 @@ pub const TextArea = struct {
 
 pub const CodeEditor = struct {
     key: []const u8,
-    bind: *[]const u8,
+    /// Bind one app-owned TextBuffer per editor. Unmount drops editing state only.
+    bind: gooey.TextBinding,
     placeholder: []const u8 = "",
     size: gooey.Theme.ControlSize = .medium,
     width: ?f32 = 500,
@@ -304,9 +301,8 @@ pub const CodeEditor = struct {
         const theme = cx.theme();
         const key = Key{ .name = self.key };
         const id = cx.id(key);
-        const handle = cx.retain(EditorEngine, id, .{ .scope = id }, initEngine);
+        const handle = EditorEngine.mount(cx, id, &self.bind);
         const engine = cx.get(EditorEngine, handle);
-        engine.syncBound(self.bind);
         engine.setReadOnly(self.read_only or self.disabled);
         const focused = !self.disabled and cx.focused(id);
         const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
@@ -448,10 +444,6 @@ pub const CodeEditor = struct {
         if (self.show_status_bar) chrome += self.status_bar_height + 1;
         const lines = @floor(@max(0, bounds.height - chrome) / line_height);
         return @max(1, lines) * line_height;
-    }
-
-    fn initEngine(engine: *EditorEngine) void {
-        assert(engine.len == 0);
     }
 
     fn paintEditorText(engine: *const EditorEngine, painter: *ui.Painter) void {

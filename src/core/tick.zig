@@ -118,11 +118,9 @@ fn buildFrame(comptime App: type, window: *Window) void {
     emit_mod.emit(window);
     router.validateFocus(window);
     _ = window.retained.sweep(window.frame_number, &window.keys);
-    _ = window.inputs.slab.sweep(
-        window.frame_number,
-        window.limits.retained.sweep_delay_frames,
-        &window.keys,
-    );
+    window.inputs.sweep(window.frame_number);
+    if (window.areas_reserved) window.areas.sweep(window.frame_number);
+    if (window.editors_reserved) window.editors.sweep(window.frame_number);
     debugger.finishBuild(window, .{ .build = build_ns, .layout = layout_ns, .emit = emit_ns });
     window.setPhase(.emit, .idle);
     assert(window.built().frame_number == window.frame_number);

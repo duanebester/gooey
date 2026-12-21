@@ -98,10 +98,12 @@ const Sample = enum {
     }
 };
 
+const Field = gooey.TextBuffer(limits.text.input.bytes_max);
+
 const State = struct {
     palette: Palette = .light,
     size: Theme.ControlSize = .medium,
-    query: []const u8 = "",
+    query: Field = .{},
     availability: Availability = .all,
     visible: std.EnumSet(Sample) = .full,
     last_pressed: ?Sample = null,
@@ -111,13 +113,13 @@ const State = struct {
     toggle_choice: u32 = 0,
     plan: Plan = .free,
     settings_tab: SettingsTab = .account,
-    notes_read_only: []const u8 = "Release notes are locked.\nSelect and copy them.",
-    notes_disabled: []const u8 = "Comments are closed.",
+    notes_read_only: Field = .init("Release notes are locked.\nSelect and copy them."),
+    notes_disabled: Field = .init("Comments are closed."),
     volume: f32 = 40,
     // A late default shows the menu opening scrolled to its selected row.
     fruit: u32 = 28,
-    search: []const u8 = "",
-    fruit_query: []const u8 = "",
+    search: Field = .{},
+    fruit_query: Field = .{},
     fruit_pick: ?u32 = null,
     // Looping indicators stay off by default so the gallery idles between inputs.
     busy: bool = false,
@@ -216,7 +218,7 @@ const State = struct {
     }
 
     fn apply_filters(self: *State, effects: *Effects) void {
-        const query = std.mem.trim(u8, self.query, " \t");
+        const query = std.mem.trim(u8, self.query.text(), " \t");
         var visible: std.EnumSet(Sample) = .empty;
         for (Sample.values) |sample| {
             const available = switch (self.availability) {
@@ -350,7 +352,7 @@ const Toolbar = struct {
                 ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .width_min = 220 } }, .{
                     components.TextInput{
                         .key = "query",
-                        .bind = &state.query,
+                        .bind = state.query.binding(cx),
                         .placeholder = "Search by label…",
                         .accessible_name = "Button label",
                         .width = null,
@@ -598,7 +600,7 @@ const TextAreaGallery = struct {
             ui.box(.{ .style = controls_row }, .{
                 components.TextArea{
                     .key = "notes-read-only",
-                    .bind = &state.notes_read_only,
+                    .bind = state.notes_read_only.binding(cx),
                     .placeholder = "Release notes",
                     .size = state.size,
                     .width = null,
@@ -607,7 +609,7 @@ const TextAreaGallery = struct {
                 },
                 components.TextArea{
                     .key = "notes-disabled",
-                    .bind = &state.notes_disabled,
+                    .bind = state.notes_disabled.binding(cx),
                     .placeholder = "Comments",
                     .size = state.size,
                     .width = null,
@@ -662,14 +664,14 @@ const SearchGallery = struct {
             ui.box(.{ .style = controls_row }, .{
                 components.SearchInput{
                     .key = "search",
-                    .bind = &state.search,
+                    .bind = state.search.binding(cx),
                     .placeholder = "Search docs...",
                     .size = state.size,
                 },
                 components.Combobox{
                     .key = "fruit-combobox",
                     .options = components.choices(State.fruits, State.pick_fruit),
-                    .query = &state.fruit_query,
+                    .query = state.fruit_query.binding(cx),
                     .selected = if (state.fruit_pick) |index| index else null,
                     .placeholder = "Find a fruit...",
                     .accessible_name = "Favorite fruit",

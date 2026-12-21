@@ -50,6 +50,8 @@ pub const TextAreaModel = struct {
     dragging: bool,
     click_pending: bool,
     assigned: ?[]const u8,
+    /// A Copy the model could not predict may or may not have synced `assigned`.
+    assignment_unsure: bool,
     platform: Clip,
     clipboard: Clip,
     clipboard_known: bool,
@@ -242,6 +244,7 @@ pub const TextAreaModel = struct {
         self.dragging = false;
         self.click_pending = false;
         self.assigned = null;
+        self.assignment_unsure = false;
         self.platform.set(clipboard_seed);
         self.clipboard.set(clipboard_seed);
         self.clipboard_known = true;
@@ -329,6 +332,27 @@ pub const TextAreaModel = struct {
             assert(document == null);
             assert(!copy);
             assert(!select);
+            return;
+        }
+        // An app assignment awaiting its build retires the IME document until the engine
+        // syncs, so the IME never pairs the new bytes with the old selection. Menus still
+        // see the field: the assignment ends composition, and Copy follows the selection
+        // clamped to the assigned text.
+        if (self.assigned != null and document != null) {
+            // Only an unpredictable Copy can have synced the assignment without the model.
+            if (!self.assignment_unsure) @panic("vopr text_area: IME document during assignment");
+            self.sync();
+        }
+        if (self.assigned) |value| {
+            assert(document == null);
+            assert(select);
+            if (self.field.known()) {
+                const field = &self.field;
+                const start = boundaryAtOrBefore(value, @min(value.len, field.selectionStart()));
+                const end = boundaryAtOrBefore(value, @min(value.len, field.selectionEnd()));
+                assert(copy == (start < end));
+            }
+            if (window.awaiting_flip) self.counts.pending_queries += 1;
             return;
         }
         const doc = document orelse @panic("vopr text_area: missing focused IME document");
@@ -475,8 +499,9 @@ pub const TextAreaModel = struct {
         self.step_last = step;
         if (!self.field.text_known) return;
         const expected = self.assigned orelse self.field.text();
-        if (std.mem.eql(u8, state.notes, expected)) return;
-        self.fail("the app's notes differ from the field's text", state.notes, expected);
+        const actual = state.notes.text();
+        if (std.mem.eql(u8, actual, expected)) return;
+        self.fail("the app's notes differ from the field's text", actual, expected);
     }
 
     pub fn biasTarget(window: *Window) ?vopr.Bias {
@@ -558,7 +583,15 @@ pub const TextAreaModel = struct {
         const command: Command = if (action == internals.actions.copy) .copy else .select_all;
         const field = &self.field;
         if (self.assigned) |value| {
-            if (command == .copy and field.known()) {
+            if (command == .copy) {
+                // The engine claims Copy, and syncs first, only when its selection survives
+                // the assignment. Without a known selection the outcome is unknown, so keep
+                // the assignment pending and let the next query or build settle it.
+                if (!field.known()) {
+                    self.assignment_unsure = true;
+                    self.clipboard_known = false;
+                    return;
+                }
                 const start = boundaryAtOrBefore(value, @min(value.len, field.selectionStart()));
                 const end = boundaryAtOrBefore(value, @min(value.len, field.selectionEnd()));
                 if (start == end) return;
@@ -969,13 +1002,11 @@ pub const TextAreaModel = struct {
     fn sync(self: *TextAreaModel) void {
         const value = self.assigned orelse return;
         self.assigned = null;
+        self.assignment_unsure = false;
         const field = &self.field;
-        if (field.text_known and std.mem.eql(u8, value, field.text())) return;
-        if (field.text_known) {
-            field.preedit_len = 0;
-        } else {
-            field.preedit_known = false;
-        }
+        field.preedit_len = 0;
+        field.preedit_known = true;
+        field.preferred_column = null;
         const kept = prefixFitting(value, bytes_max);
         @memcpy(field.bytes[0..kept], value[0..kept]);
         field.len = kept;
@@ -1026,7 +1057,11 @@ pub const TextAreaModel = struct {
         const engine = findEngine(window);
         const text = engine.text();
         const field = &self.field;
-        if (field.text_known) {
+        if (self.assigned) |assigned| {
+            // The document has changed, but the pending selection still uses old offsets.
+            if (!std.mem.eql(u8, text, assigned)) self.fail("assignment", text, assigned);
+            field.text_known = true;
+        } else if (field.text_known) {
             if (!std.mem.eql(u8, text, field.text())) {
                 self.fail("the field's text differs from the model's", text, field.text());
             }
@@ -1042,8 +1077,10 @@ pub const TextAreaModel = struct {
             field.len = @intCast(text.len);
             self.history.add(text);
         }
-        if (!isBoundary(text, engine.cursor) or !isBoundary(text, engine.anchor)) {
-            self.fail("the caret splits a codepoint", text, "");
+        if (self.assigned == null) {
+            if (!isBoundary(text, engine.cursor) or !isBoundary(text, engine.anchor)) {
+                self.fail("the caret splits a codepoint", text, "");
+            }
         }
         field.cursor = engine.cursor;
         field.anchor = engine.anchor;
@@ -1068,8 +1105,9 @@ pub const TextAreaModel = struct {
         if (field.preedit_known and preedit_differs) {
             self.fail("the composition differs", engine.preeditText(), preedit);
         }
-        if (field.text_known and !std.mem.eql(u8, engine.text(), field.text())) {
-            self.fail("the field's text differs", engine.text(), field.text());
+        const expected = self.assigned orelse field.text();
+        if (field.text_known and !std.mem.eql(u8, engine.text(), expected)) {
+            self.fail("the field's text differs", engine.text(), expected);
         }
         if (field.known()) {
             const same = engine.cursor == field.cursor and engine.anchor == field.anchor and
@@ -1382,7 +1420,7 @@ test "native edits reject old revisions even when the UTF-8 range still fits" {
     instance.perform(edit);
     instance.perform(.tick_main);
     instance.quiesce();
-    try std.testing.expectEqualStrings("a中b", instance.driver.app.state.notes);
+    try std.testing.expectEqualStrings("a中b", instance.driver.app.state.notes.text());
     instance.perform(.{ .command = .{ .action = internals.actions.select_all, .arg = 0 } });
     instance.perform(.{ .command = .{ .action = internals.actions.copy, .arg = 0 } });
     instance.quiesce();
@@ -1567,7 +1605,7 @@ test "cancelling middle capture preserves the pending left selection on IME blur
     click(instance, .{ .x = 1, .y = 1 });
     instance.quiesce();
     try std.testing.expectEqualStrings("漢Z", engine.text());
-    try std.testing.expectEqualStrings("漢Z", instance.driver.app.state.notes);
+    try std.testing.expectEqualStrings("漢Z", instance.driver.app.state.notes.text());
 }
 
 // Seed 26: start above the first visible line, then drag below the field during IME.

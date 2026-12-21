@@ -365,9 +365,7 @@ pub const ChatModel = struct {
             std.debug.panic("chat: station or modal mismatch at step {d}", .{step});
         }
         for (&self.rooms, &state.conversations, 0..) |*room, *actual, index| {
-            const saved = &actual.draft;
-            const draft = if (index == self.selected) state.draft else saved.bytes[0..saved.len];
-            if (!std.mem.eql(u8, room.draft(), draft)) {
+            if (!std.mem.eql(u8, room.draft(), actual.draft.text())) {
                 std.debug.panic("chat: station {d} draft mismatch at step {d}", .{ index, step });
             }
             if (actual.count != room.sent) {
@@ -375,7 +373,7 @@ pub const ChatModel = struct {
             }
             for (actual.sent[0..room.sent], 0..) |*message, i| {
                 const expected = room.entries[i][0..room.lengths[i]];
-                if (!std.mem.eql(u8, expected, message.bytes[0..message.len])) {
+                if (!std.mem.eql(u8, expected, message.text())) {
                     std.debug.panic("chat: prompt {d} changed in station {d}", .{ i, index });
                 }
             }

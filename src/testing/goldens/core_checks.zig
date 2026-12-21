@@ -71,7 +71,7 @@ test "the IME rect query is answered synchronously from the rendered frame" {
 
     driver.deliver(.{ .text_input = .{ .text = "caf\u{e9}" } });
     driver.frame();
-    try testing.expectEqualStrings("caf\u{e9}", driver.app.state.draft);
+    try testing.expectEqualStrings("caf\u{e9}", driver.app.state.draft.text());
     try testing.expectApproxEqAbs(caret_x + 35.2, query.imeCursorRect().?.x, 0.001);
     try testing.expectEqual(@as(u32, 5), query.imeSelectedRange().?.offset);
 
@@ -86,10 +86,10 @@ test "the IME rect query is answered synchronously from the rendered frame" {
     driver.frame();
     const preview = query.imeCursorRect().?;
     const preview_glyph_count = paintCounts(driver.app.window.rendered()).glyphs;
-    try testing.expectEqualStrings("caf\u{e9}", driver.app.state.draft);
+    try testing.expectEqualStrings("caf\u{e9}", driver.app.state.draft.text());
     driver.deliver(.{ .text_input = .{ .text = "xy" } });
     driver.frame();
-    try testing.expectEqualStrings("cafxy", driver.app.state.draft);
+    try testing.expectEqualStrings("cafxy", driver.app.state.draft.text());
     try testing.expectEqual(preview_glyph_count, paintCounts(driver.app.window.rendered()).glyphs);
     try testing.expectApproxEqAbs(preview.x, query.imeCursorRect().?.x, 0.001);
 }
@@ -108,7 +108,7 @@ test "menu actions on a focused text field are disabled while IME composition is
     driver.deliver(.{ .mouse_up = mouse(204, 93) });
     driver.deliver(.{ .text_input = .{ .text = "hi" } });
     driver.frame();
-    try testing.expectEqualStrings("hi", driver.app.state.draft);
+    try testing.expectEqualStrings("hi", driver.app.state.draft.text());
     try testing.expect(query.actionClaims(internals.actions.undo));
     try testing.expect(query.actionClaims(internals.actions.select_all));
 
@@ -130,15 +130,15 @@ test "menu actions on a focused text field are disabled while IME composition is
     for (blocked) |action| {
         try testing.expect(!query.actionClaims(action));
     }
-    try testing.expectEqualStrings("hi", driver.app.state.draft);
+    try testing.expectEqualStrings("hi", driver.app.state.draft.text());
 
     driver.deliver(.{ .text_input = .{ .text = "caf\u{e9}" } });
     driver.frame();
-    try testing.expectEqualStrings("hicaf\u{e9}", driver.app.state.draft);
+    try testing.expectEqualStrings("hicaf\u{e9}", driver.app.state.draft.text());
     try testing.expect(query.actionClaims(internals.actions.undo));
 }
 
-const AreaState = struct { notes: []const u8 = "" };
+const AreaState = struct { notes: gooey.TextBuffer(256) = .{} };
 
 const AreaApp = gooey.App(AreaState, areaRender, .{
     .keymap = gooey.keymaps.text_default,
@@ -151,12 +151,12 @@ const AreaApp = gooey.App(AreaState, areaRender, .{
 fn areaRender(cx: *Cx) void {
     const state = cx.state(AreaState);
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } } }, .{
-        components.TextArea{ .key = "notes", .bind = &state.notes, .rows = 2 },
+        components.TextArea{ .key = "notes", .bind = state.notes.binding(cx), .rows = 2 },
     }));
 }
 
 const FillAreaState = struct {
-    notes: []const u8 = &(@as([200]u8, @splat('a')) ++ "\nb".*),
+    notes: gooey.TextBuffer(256) = .init(&(@as([200]u8, @splat('a')) ++ "\nb".*)),
 };
 
 const FillAreaApp = gooey.App(FillAreaState, fillAreaRender, .{
@@ -174,7 +174,12 @@ fn fillAreaRender(cx: *Cx) void {
         .height = .{ .grow = 1 },
         .padding = .all(20),
     } }, .{
-        components.TextArea{ .key = "notes", .bind = &state.notes, .rows = 2, .width = null },
+        components.TextArea{
+            .key = "notes",
+            .bind = state.notes.binding(cx),
+            .rows = 2,
+            .width = null,
+        },
     }));
 }
 
@@ -220,7 +225,7 @@ test "one shaped run holds run_codepoint_count_max codepoints and no more" {
 
 const LongRunState = struct {
     area: bool = false,
-    notes: []const u8 = &long_run,
+    notes: gooey.TextBuffer(4096) = .init(&long_run),
 
     const long_run: [129]u8 = @splat('a');
 };
@@ -238,7 +243,7 @@ fn longRunRender(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } } }, .{
         if (state.area) components.TextArea{
             .key = "notes",
-            .bind = &state.notes,
+            .bind = state.notes.binding(cx),
             .rows = 1,
             .width = 1300,
         } else null,
@@ -626,7 +631,7 @@ test "a TextArea refuses a line's 1025th character and keeps running" {
     defer app.deinitHeadless();
     const full: [internals.text_engine.line_codepoint_count_max]u8 = @splat('c');
     app.state.area = true;
-    app.state.notes = &full;
+    app.state.notes.set(&full);
     var now: u64 = 0;
     app.tick(now);
     const command: gooey.input.Modifiers = if (@import("builtin").os.tag == .macos)
@@ -639,7 +644,7 @@ test "a TextArea refuses a line's 1025th character and keeps running" {
         .{ .key_down = chord(.end, .{}) },
         .{ .text_input = .{ .text = "d" } },
     });
-    try testing.expectEqualStrings(&full, app.state.notes);
+    try testing.expectEqualStrings(&full, app.state.notes.text());
 
     deliverAll(app, &now, &.{
         .{ .key_down = chord(.delete, .{}) },
@@ -647,7 +652,7 @@ test "a TextArea refuses a line's 1025th character and keeps running" {
         .{ .key_down = chord(.delete, .{}) },
         .{ .text_input = .{ .text = "\u{6771}\u{4eac}!x" } },
     });
-    try testing.expectEqualStrings(full[0..1021] ++ "\u{6771}\u{4eac}!", app.state.notes);
+    try testing.expectEqualStrings(full[0..1021] ++ "\u{6771}\u{4eac}!", app.state.notes.text());
 
     const pasted: [1030]u8 = @splat('p');
     app.window.clipboard.write(&pasted);
@@ -655,7 +660,7 @@ test "a TextArea refuses a line's 1025th character and keeps running" {
         .{ .key_down = chord(.@"return", .{}) },
         .{ .key_down = chord(.v, command) },
     });
-    const notes = app.state.notes;
+    const notes = app.state.notes.text();
     const newline = std.mem.indexOfScalar(u8, notes, '\n').?;
     try testing.expectEqualStrings(pasted[0..1024], notes[newline + 1 ..]);
 
@@ -673,7 +678,7 @@ test "a TextArea refuses a line's 1025th character and keeps running" {
         .{ .key_down = chord(.x, command) },
     });
     const both = full[0..1021] ++ "\u{6771}\u{4eac}!\n" ++ pasted[0..1024];
-    try testing.expectEqualStrings(both, app.state.notes);
+    try testing.expectEqualStrings(both, app.state.notes.text());
     try testing.expectEqual(@as(u32, 0), writes);
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }
@@ -701,7 +706,7 @@ test "a TextArea takes lines, follows the caret, and places it where clicked" {
     app.tick(now);
     now += 1;
     app.tick(now);
-    try testing.expectEqualStrings("one\ntwo\nthree", app.state.notes);
+    try testing.expectEqualStrings("one\ntwo\nthree", app.state.notes.text());
     const caret = query.imeCursorRect().?;
     const line_height = caret.height;
     try testing.expectApproxEqAbs(inset_y + line_height, caret.y, 0.001);
@@ -782,7 +787,7 @@ test "a filling TextArea draws at the window's new width in the resize's own fra
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }
 
-const EditorState = struct { source: []const u8 = "" };
+const EditorState = struct { source: gooey.TextBuffer(256) = .{} };
 
 const editor_limits = limits: {
     var limits = gooey.ResourceLimits.small;
@@ -801,7 +806,7 @@ const EditorApp = gooey.App(EditorState, editorRender, .{
 fn editorRender(cx: *Cx) void {
     const state = cx.state(EditorState);
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } } }, .{
-        components.CodeEditor{ .key = "source", .bind = &state.source, .rows = 1 },
+        components.CodeEditor{ .key = "source", .bind = state.source.binding(cx), .rows = 1 },
     }));
 }
 
@@ -826,7 +831,7 @@ test "a CodeEditor indents with Tab, selects a line from its gutter, and scrolls
     app.tick(now);
     now += 1;
     app.tick(now);
-    try testing.expectEqualStrings("fn main() {\n    x", app.state.source);
+    try testing.expectEqualStrings("fn main() {\n    x", app.state.source.text());
     const caret = query.imeCursorRect().?;
     const line_height = caret.height;
     try testing.expectApproxEqAbs(text_y, caret.y, 0.001);
@@ -855,7 +860,7 @@ test "a CodeEditor indents with Tab, selects a line from its gutter, and scrolls
 }
 
 const InputState = struct {
-    value: []const u8 = "one two  three",
+    value: gooey.TextBuffer(256) = .init("one two  three"),
     width: f32 = 240,
 };
 
@@ -878,12 +883,117 @@ fn inputRender(cx: *Cx) void {
         .height = .{ .grow = 1 },
         .gap = 8,
     } }, .{
-        components.TextInput{ .key = "field", .bind = &state.value, .width = state.width },
+        components.TextInput{
+            .key = "field",
+            .bind = state.value.binding(cx),
+            .width = state.width,
+        },
         components.Button{ .label = "Blur", .on_click = cx.on(inputNoop, .{}) },
     }));
 }
 
 fn inputNoop(_: *InputState, _: *gooey.Effects) void {}
+
+const DraftOwner = struct {
+    draft: gooey.TextBuffer(32) = .init("original"),
+};
+
+const DraftState = struct {
+    owner: ?gooey.Entity(DraftOwner) = null,
+    replacement: gooey.TextBuffer(32) = .init("replacement"),
+    hidden: bool = false,
+
+    fn init(self: *DraftState, _: gooey.Init, effects: *Effects) void {
+        self.owner = effects.create(DraftOwner, .{});
+    }
+
+    fn retire(self: *DraftState, effects: *Effects) void {
+        effects.remove(DraftOwner, self.owner.?);
+        self.owner = null;
+        effects.requestRender();
+    }
+
+    fn render(cx: *Cx) void {
+        const state = cx.state(DraftState);
+        const draft = if (state.owner) |handle|
+            &cx.get(DraftOwner, handle).draft
+        else
+            &state.replacement;
+        cx.render(ui.box(.{
+            .style = .{ .width = .fill, .height = .fill },
+            .actions = &.{.{
+                .action = ui.action(Retire),
+                .handler = cx.on(retire, .{}),
+            }},
+        }, .{
+            if (!state.hidden) components.TextInput{
+                .key = "field",
+                .bind = draft.binding(cx),
+            } else null,
+        }));
+    }
+
+    const Retire = struct {};
+};
+
+// Retire the owner during an outstanding presentation. Then bind the same key to another
+// draft and drain old-frame input both before and after the old engine is swept.
+test "in-flight text events and synchronous queries cannot follow retired owners" {
+    const App = gooey.App(DraftState, DraftState.render, .{
+        .title = "Draft owner",
+        .width = 300,
+        .height = 120,
+        .limits = .small,
+        .on_init = DraftState.init,
+        .entities = &.{DraftOwner},
+        .keymap = gooey.keymaps.text_default,
+    });
+    const tick = internals.tick;
+
+    const app = try testing.allocator.create(App);
+    defer testing.allocator.destroy(app);
+
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+
+    const window = &app.window;
+    const query = internals.Query{ .window = window };
+    app.tick(0);
+    pushPointer(app, .down, 30, 18, 1, false);
+    pushPointer(app, .up, 30, 18, 1, false);
+    app.tick(1);
+    const revision = query.imeDocument().?.revision;
+    try testing.expect(query.actionClaims(internals.actions.select_all));
+    window.render_requested = true;
+    try testing.expect(tick.tickMain(app, window, 2));
+    window.queue.push(.{ .action = .{ .action = ui.action(DraftState.Retire), .arg = 0 } });
+    const typed = gooey.input.InputEvent{ .text_input = .{ .text = "X" } };
+    window.queue.push(.{ .input = typed });
+    try testing.expect(!tick.tickMain(app, window, 3));
+    try testing.expect(app.state.owner == null);
+    try testing.expect(query.imeDocument() == null);
+    try testing.expect(!query.actionClaims(internals.actions.select_all));
+    const displayed = window.rendered();
+    try testing.expectEqualStrings("original", displayed.text(displayed.a11y[0].value).?);
+    tick.presentBuilt(window);
+    try testing.expect(tick.tickMain(app, window, 4));
+    try testing.expect(query.imeDocument() == null);
+    try testing.expect(!query.actionClaims(internals.actions.copy));
+    window.queue.push(.{ .input = typed });
+    try testing.expect(!tick.tickMain(app, window, 5));
+    try testing.expectEqualStrings("replacement", app.state.replacement.text());
+    tick.presentBuilt(window);
+    app.tick(6);
+    try testing.expect(query.imeDocument().?.revision != revision);
+    app.state.hidden = true;
+    window.render_requested = true;
+    try testing.expect(tick.tickMain(app, window, 7));
+    try testing.expectEqual(0, window.inputs.slab.liveCount());
+    window.queue.push(.{ .input = typed });
+    try testing.expect(!tick.tickMain(app, window, 8));
+    tick.presentBuilt(window);
+    try testing.expectEqualStrings("replacement", app.state.replacement.text());
+}
 
 fn pointerEvent(x: f32, y: f32, click_count: u32, shift: bool) gooey.input.MouseEvent {
     return .{
@@ -999,7 +1109,7 @@ test "a TextInput scrolls horizontally, keeps its offset on blur, and hit-tests 
     try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
     defer app.deinitHeadless();
     app.state.width = 120;
-    app.state.value = "0123456789abcdefghij0123456789";
+    app.state.value.set("0123456789abcdefghij0123456789");
     const query = internals.Query{ .window = &app.window };
     const inset = input_inset_x;
     const viewport_width: f32 = app.state.width - inset * 2;
@@ -1052,7 +1162,7 @@ test "a TextInput scrolls horizontally, keeps its offset on blur, and hit-tests 
     now += 1;
     app.tick(now);
     try testing.expectEqual(scrolled_end, engine.scroll_x);
-    app.state.value = "short";
+    app.state.value.set("short");
     app.window.render_requested = true;
     now += 1;
     app.tick(now);
@@ -1065,7 +1175,7 @@ test "a TextInput drag autoscrolls past both horizontal edges" {
     try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
     defer app.deinitHeadless();
     app.state.width = 120;
-    app.state.value = "0123456789abcdefghij0123456789klmnopqrst";
+    app.state.value.set("0123456789abcdefghij0123456789klmnopqrst");
     const query = internals.Query{ .window = &app.window };
     const ms = std.time.ns_per_ms;
     const inset = input_inset_x;
@@ -1083,7 +1193,7 @@ test "a TextInput drag autoscrolls past both horizontal edges" {
     pushPointer(app, .drag, app.state.width + 60, y, 0, false);
     now += 1;
     app.tick(now);
-    try testing.expect(query.imeSelectedRange().?.len < app.state.value.len - start_offset);
+    try testing.expect(query.imeSelectedRange().?.len < app.state.value.text().len - start_offset);
 
     var ticks: u32 = 0;
     while (ticks < 60) : (ticks += 1) {
@@ -1091,7 +1201,7 @@ test "a TextInput drag autoscrolls past both horizontal edges" {
         app.tick(now);
     }
     try testing.expect(engine.scroll_x > 100);
-    try expectSelection(query, start_offset, @intCast(app.state.value.len - start_offset));
+    try expectSelection(query, start_offset, @intCast(app.state.value.text().len - start_offset));
 
     pushPointer(app, .up, app.state.width + 60, y, 1, false);
     now += 1;
@@ -1122,7 +1232,7 @@ test "a TextArea selects words and lines and keeps its Shift anchor after Copy" 
     defer testing.allocator.destroy(app);
     try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
     defer app.deinitHeadless();
-    app.state.notes = "alpha beta\ngamma delta\nline three\nline four\nline five\nline six";
+    app.state.notes.set("alpha beta\ngamma delta\nline three\nline four\nline five\nline six");
     const query = internals.Query{ .window = &app.window };
     var now: u64 = 0;
     app.tick(now);
@@ -1170,7 +1280,7 @@ test "a TextArea drag autoscrolls past both viewport edges" {
     defer testing.allocator.destroy(app);
     try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
     defer app.deinitHeadless();
-    app.state.notes = "alpha beta\ngamma delta\nline three\nline four\nline five\nline six";
+    app.state.notes.set("alpha beta\ngamma delta\nline three\nline four\nline five\nline six");
     const query = internals.Query{ .window = &app.window };
     const ms = std.time.ns_per_ms;
     const inset: f32 = 9;
@@ -1189,7 +1299,7 @@ test "a TextArea drag autoscrolls past both viewport edges" {
         now += 16 * ms;
         app.tick(now);
     }
-    try expectSelection(query, 2, @intCast(app.state.notes.len - 2));
+    try expectSelection(query, 2, @intCast(app.state.notes.text().len - 2));
 
     pushPointer(app, .up, inset + 4 * 8, inset + 2 * line_height + 40, 1, false);
     now += 1;
@@ -1217,7 +1327,7 @@ test "a CodeEditor drags from text and gutter and auto-scrolls" {
     defer testing.allocator.destroy(app);
     try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
     defer app.deinitHeadless();
-    app.state.source = "fn main() {\n    const a = 1;\n    const b = 2;\n}";
+    app.state.source.set("fn main() {\n    const a = 1;\n    const b = 2;\n}");
     const query = internals.Query{ .window = &app.window };
     const ms = std.time.ns_per_ms;
     var now: u64 = 0;
@@ -1251,7 +1361,7 @@ test "a CodeEditor drags from text and gutter and auto-scrolls" {
         now += 16 * ms;
         app.tick(now);
     }
-    try expectSelection(query, 0, @intCast(app.state.source.len));
+    try expectSelection(query, 0, @intCast(app.state.source.text().len));
     pushPointer(app, .up, 20, text_y + line_height + 50, 1, false);
     now += 1;
     app.tick(now);
@@ -2137,7 +2247,7 @@ test "RadioGroup drops releases across remount before and after retained slot re
 const SegmentTrial = struct {
     selected: ?Choice = null,
     failed: bool = false,
-    draft: []const u8 = "",
+    draft: gooey.TextBuffer(256) = .{},
 
     const Choice = enum(u16) { day = 4, week = 9, month = 2 };
 
@@ -2163,7 +2273,7 @@ const SegmentTrial = struct {
                 .label = "Handle",
                 .description = "Shown on your profile",
                 .error_message = if (s.failed) "Handle is taken" else null,
-                .child = .{ .key = "handle", .bind = &s.draft },
+                .child = .{ .key = "handle", .bind = s.draft.binding(cx) },
             },
         }));
     }
@@ -2944,7 +3054,7 @@ test "every build opens an atlas frame so the glyph LRU can evict" {
 }
 
 const CursorState = struct {
-    draft: []const u8 = "",
+    draft: gooey.TextBuffer(256) = .{},
     text: bool = false,
     pointer: ?internals.geometry.PointF = null,
 
@@ -2975,7 +3085,7 @@ fn cursorRender(cx: *Cx) void {
             components.Button{ .label = "Go", .on_click = cx.on(CursorState.toggle, .{}) },
         }),
         ui.box(.{ .style = row }, .{
-            components.TextInput{ .key = "draft", .bind = &state.draft },
+            components.TextInput{ .key = "draft", .bind = state.draft.binding(cx) },
         }),
         ui.box(.{ .style = row }, .{
             ui.box(.{ .style = .{ .padding = .all(5), .cursor = .pointer } }, .{
@@ -3470,20 +3580,20 @@ test "Cmd+Z in the actions example undoes the focused field, not the root's Undo
     driver.deliver(.{ .mouse_up = mouse(124, 120) });
     driver.deliver(.{ .text_input = .{ .text = "hi" } });
     driver.frame();
-    try testing.expectEqualStrings("hi", driver.app.state.draft);
+    try testing.expectEqualStrings("hi", driver.app.state.draft.text());
     driver.deliver(.{ .key_down = chord(.z, .{ .cmd = true }) });
     driver.frame();
-    try testing.expectEqualStrings("", driver.app.state.draft);
+    try testing.expectEqualStrings("", driver.app.state.draft.text());
     try testing.expectEqualStrings("", driver.app.state.message);
     driver.deliver(.{ .key_down = chord(.z, .{ .cmd = true, .shift = true }) });
     driver.frame();
-    try testing.expectEqualStrings("hi", driver.app.state.draft);
+    try testing.expectEqualStrings("hi", driver.app.state.draft.text());
     driver.deliver(.{ .key_down = chord(.tab, .{}) });
     driver.frame();
     driver.deliver(.{ .key_down = chord(.z, .{ .cmd = true }) });
     driver.frame();
     try testing.expectEqualStrings("Undo!", driver.app.state.message);
-    try testing.expectEqualStrings("hi", driver.app.state.draft);
+    try testing.expectEqualStrings("hi", driver.app.state.draft.text());
 }
 
 test "a menu item runs the handler its shortcut runs, and is enabled only where one is" {
@@ -3516,7 +3626,7 @@ test "a menu item runs the handler its shortcut runs, and is enabled only where 
     try testing.expect(query.actionClaims(App.menu_table.entries[save].action));
     window.queue.push(.{ .action = commandOf(App, undo) });
     driver.frame();
-    try testing.expectEqualStrings("", driver.app.state.draft);
+    try testing.expectEqualStrings("", driver.app.state.draft.text());
     try testing.expectEqualStrings("", driver.app.state.message);
     window.queue.push(.{ .action = commandOf(App, save) });
     driver.frame();
@@ -3638,16 +3748,16 @@ test "the keymap claims no key while the focused field composes" {
     driver.deliver(.{ .key_down = backspace });
     driver.deliver(.{ .key_down = undo });
     driver.frame();
-    try testing.expectEqualStrings("ab", driver.app.state.draft);
+    try testing.expectEqualStrings("ab", driver.app.state.draft.text());
     try testing.expectEqualStrings("", driver.app.state.message);
     driver.deliver(.{ .composition = .{ .text = "" } });
     driver.deliver(.{ .text_input = .{ .text = "\u{304b}" } });
     driver.frame();
-    try testing.expectEqualStrings("ab\u{304b}", driver.app.state.draft);
+    try testing.expectEqualStrings("ab\u{304b}", driver.app.state.draft.text());
     try testing.expect(query.keymapClaims(backspace));
     driver.deliver(.{ .key_down = backspace });
     driver.frame();
-    try testing.expectEqualStrings("ab", driver.app.state.draft);
+    try testing.expectEqualStrings("ab", driver.app.state.draft.text());
 }
 
 test "Copy and Cut are claimed only while the field has a selection" {
@@ -3677,7 +3787,7 @@ test "Copy and Cut are claimed only while the field has a selection" {
 const ChatSend = struct {};
 
 const SendState = struct {
-    message: []const u8 = "",
+    message: gooey.TextBuffer(256) = .{},
     sent: u32 = 0,
 
     pub fn send(self: *SendState) void {
@@ -3710,7 +3820,7 @@ fn sendRender(cx: *Cx) void {
         .actions = &.{.{ .action = ui.action(ChatSend), .handler = cx.on(SendState.send, .{}) }},
         .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } },
     }, .{
-        components.TextArea{ .key = "message", .bind = &state.message, .rows = 2 },
+        components.TextArea{ .key = "message", .bind = state.message.binding(cx), .rows = 2 },
     }));
 }
 
@@ -3729,10 +3839,10 @@ test "an app binding after the text defaults sends on Enter, and Unbind frees Ho
     app.tick(now);
     pressKey(app, &now, .@"return", .{});
     try testing.expectEqual(@as(u32, 1), app.state.sent);
-    try testing.expectEqualStrings("hi", app.state.message);
+    try testing.expectEqualStrings("hi", app.state.message.text());
     pressKey(app, &now, .home, .{});
     pressKey(app, &now, .delete, .{});
-    try testing.expectEqualStrings("h", app.state.message);
+    try testing.expectEqualStrings("h", app.state.message.text());
     pressKey(app, &now, .@"return", .{ .shift = true });
     try testing.expectEqual(@as(u32, 1), app.state.sent);
 }
@@ -4372,12 +4482,12 @@ test "accessible_form commits a composition into the field that lost focus" {
     const name_id = formNode(app, .textbox, name_field).?.id;
     formInput(app, &now, .{ .composition = .{ .text = "に" } });
     try testing.expectEqual(name_id, query.imeOwner().?);
-    try testing.expectEqualStrings("ab", app.state.name);
+    try testing.expectEqualStrings("ab", app.state.name.text());
 
     formType(app, &now, email_field, "x");
     try testing.expectEqual(formNode(app, .textbox, email_field).?.id, query.imeOwner().?);
-    try testing.expectEqualStrings("abに", app.state.name);
-    try testing.expectEqualStrings("x", app.state.email);
+    try testing.expectEqualStrings("abに", app.state.name.text());
+    try testing.expectEqualStrings("x", app.state.email.text());
     const frame = app.window.rendered();
     const name_node = formNode(app, .textbox, name_field).?;
     try testing.expectEqualStrings("abに", frame.text(name_node.value).?);
@@ -4385,8 +4495,8 @@ test "accessible_form commits a composition into the field that lost focus" {
     formClick(app, &now, .textbox, name_field);
     try testing.expectEqual(name_id, query.imeOwner().?);
     formInput(app, &now, .{ .key_down = chord(.delete, .{}) });
-    try testing.expectEqualStrings("ab", app.state.name);
-    try testing.expectEqualStrings("x", app.state.email);
+    try testing.expectEqualStrings("ab", app.state.name.text());
+    try testing.expectEqualStrings("x", app.state.email.text());
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }
 
@@ -4434,8 +4544,8 @@ test "accessible_form validates, announces, and submits on the core" {
     formClick(app, &now, .checkbox, "Accept terms and conditions, required");
     formClick(app, &now, .button, "Submit registration form");
     try testing.expect(app.state.show_success);
-    try testing.expectEqualStrings("Ada Lovelace", app.state.name);
-    try testing.expectEqualStrings("ada@example.com", app.state.email);
+    try testing.expectEqualStrings("Ada Lovelace", app.state.name.text());
+    try testing.expectEqualStrings("ada@example.com", app.state.email.text());
     const success = "Registration successful! Thank you for signing up.";
     try testing.expect(formNode(app, .alert, success) != null);
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
@@ -4623,7 +4733,7 @@ test "code_editor lists a folder in a List and opens its files on the core" {
     try testing.expect(nodeNamed(&app.window, .button, "Notes.md") == null);
 
     editorClickRow(app, &now, "a.zig");
-    try testing.expectEqualStrings("const a = 1;\n", app.state.source);
+    try testing.expectEqualStrings("const a = 1;\n", app.state.source.text());
     const opened = nodeNamed(&app.window, .textarea, "Enter your code here...").?;
     try testing.expectEqualStrings("const a = 1;\n", app.window.rendered().text(opened.value).?);
     editorClickRow(app, &now, "bad.txt");
@@ -4641,7 +4751,7 @@ test "code_editor lists a folder in a List and opens its files on the core" {
     try testing.expectEqual(code_editor.FileStatus.line_too_long, app.state.status);
     editorClickRow(app, &now, "line1024.txt");
     try testing.expectEqual(code_editor.FileStatus.displaying_code, app.state.status);
-    try testing.expectEqual(@as(usize, 2 + 2 * 1024 + 1), app.state.source.len);
+    try testing.expectEqual(@as(usize, 2 + 2 * 1024 + 1), app.state.source.text().len);
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }
 
@@ -4665,10 +4775,11 @@ fn editorValueStart(app: *code_editor.App) !usize {
     const node = nodeNamed(&app.window, .textarea, "Enter your code here...").?;
     const value = app.window.rendered().text(node.value).?;
     try testing.expect(value.len <= code_editor.limits.a11y.value_bytes_max);
-    const start = std.mem.indexOf(u8, app.state.source, value).?;
-    try testing.expect(start == 0 or app.state.source[start - 1] == '\n');
+    const source = app.state.source.text();
+    const start = std.mem.indexOf(u8, source, value).?;
+    try testing.expect(start == 0 or source[start - 1] == '\n');
     const end = start + value.len;
-    try testing.expect(end == app.state.source.len or app.state.source[end - 1] == '\n');
+    try testing.expect(end == source.len or source[end - 1] == '\n');
     return start;
 }
 
@@ -4696,11 +4807,11 @@ test "code_editor opens a file of up to its editor's bytes and says the caret's 
 
     editorClickRow(app, &now, "full.txt");
     try testing.expectEqual(code_editor.FileStatus.displaying_code, app.state.status);
-    try testing.expectEqual(code_editor.limits.text.editor.bytes_max, app.state.source.len);
+    try testing.expectEqual(code_editor.limits.text.editor.bytes_max, app.state.source.text().len);
     _ = try editorValueStart(app);
     editorClickRow(app, &now, "over.txt");
     try testing.expectEqual(code_editor.FileStatus.displaying_code, app.state.status);
-    try testing.expectEqual(@as(usize, frame_text_bytes + 1), app.state.source.len);
+    try testing.expectEqual(@as(usize, frame_text_bytes + 1), app.state.source.text().len);
     _ = try editorValueStart(app);
 
     const editor = nodeNamed(&app.window, .textarea, "Enter your code here...").?.bounds;
@@ -4717,7 +4828,7 @@ test "code_editor opens a file of up to its editor's bytes and says the caret's 
     try testing.expect(node.state.focused);
     try testing.expectEqual(marker + 2, node.selection.?.start);
     try testing.expectEqual(marker + 2, node.selection.?.end);
-    try testing.expectEqual(start + marker, std.mem.indexOf(u8, app.state.source, "@@").?);
+    try testing.expectEqual(start + marker, std.mem.indexOf(u8, app.state.source.text(), "@@").?);
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }
 
@@ -5871,7 +5982,7 @@ test "the first frame fits a window whose size changed before the host bound it"
 test "todo acts on a todo's id and cuts a draft on a codepoint boundary" {
     var state = todo.State{};
     for ([_][]const u8{ "a", "b", "c" }) |text| {
-        state.draft = text;
+        state.draft.set(text);
         state.addTodo();
     }
     const b = state.todos[1].id;
@@ -5884,10 +5995,10 @@ test "todo acts on a todo's id and cuts a draft on a codepoint boundary" {
 
     const a127: [127]u8 = @splat('a');
     const a126: [126]u8 = @splat('a');
-    state.draft = a127 ++ "\u{e9}";
+    state.draft.set(a127 ++ "\u{e9}");
     state.addTodo();
     try testing.expectEqual(@as(u32, 127), state.todos[2].len);
-    state.draft = a126 ++ "\u{e9}";
+    state.draft.set(a126 ++ "\u{e9}");
     state.addTodo();
     const cut = state.todos[3].bytes[0..state.todos[3].len];
     try testing.expectEqual(@as(usize, 128), cut.len);
@@ -5906,7 +6017,7 @@ test "a handler that clears a bound draft gets the next edit on the empty text" 
     app.window.queue.push(.{ .input = .{ .text_input = .{ .text = "abc" } } });
     now += 1;
     app.tick(now);
-    try testing.expectEqualStrings("abc", app.state.draft);
+    try testing.expectEqualStrings("abc", app.state.draft.text());
 
     const add = todoButton(app, "Add").?;
     const center = mouse(add.x + add.width / 2, add.y + add.height / 2);
@@ -5920,7 +6031,7 @@ test "a handler that clears a bound draft gets the next edit on the empty text" 
     app.tick(now);
     try testing.expectEqual(@as(u32, 1), app.state.count);
     try testing.expect(nodeNamed(&app.window, .checkbox, "abc") != null);
-    try testing.expectEqualStrings("x", app.state.draft);
+    try testing.expectEqualStrings("x", app.state.draft.text());
 }
 
 test "todo keeps its header, footer, and Add in view at 20 items and narrow widths" {
@@ -5933,7 +6044,7 @@ test "todo keeps its header, footer, and Add in view at 20 items and narrow widt
     const add_before = todoButton(app, "Add").?;
     const clear_before = todoButton(app, "Clear completed").?;
     for (0..20) |_| {
-        app.state.draft = "a todo that needs doing";
+        app.state.draft.set("a todo that needs doing");
         app.state.addTodo();
     }
     app.window.render_requested = true;
@@ -6112,7 +6223,7 @@ test "Enter and Space click the focused control once per press" {
     app.window.queue.push(.{ .input = .{ .text_input = .{ .text = "Ada" } } });
     now += 1;
     app.tick(now);
-    try testing.expectEqualStrings("Ada", app.state.name);
+    try testing.expectEqualStrings("Ada", app.state.name.text());
     try testing.expect(app.state.newsletter);
 
     for (0..9) |_| pressKey(app, &now, .tab, .{});
@@ -6166,7 +6277,7 @@ test "focus revealed at a scroll box's end settles instead of trading an ulp" {
     app.tick(now);
     const row_count: u32 = 6;
     for (0..row_count) |_| {
-        app.state.draft = "a todo";
+        app.state.draft.set("a todo");
         app.state.addTodo();
     }
     app.window.render_requested = true;
@@ -6204,7 +6315,7 @@ test "a scroll box scrolled to its end clamps to shrunk content in one frame" {
     var now: u64 = 0;
     app.tick(now);
     for (0..30) |_| {
-        app.state.draft = "a todo";
+        app.state.draft.set("a todo");
         app.state.addTodo();
     }
     app.window.render_requested = true;
@@ -6940,7 +7051,7 @@ test "focus on an element that leaves passes to its combobox or the next tab sto
     try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
     defer app.deinitHeadless();
     for ([_][]const u8{ "a", "b", "c" }) |text| {
-        app.state.draft = text;
+        app.state.draft.set(text);
         app.state.addTodo();
     }
     now = 0;
@@ -6963,7 +7074,7 @@ test "focus on an element that leaves passes to its combobox or the next tab sto
 }
 
 const EditorButtonState = struct {
-    source: []const u8 = "",
+    source: gooey.TextBuffer(256) = .{},
     clicks: u32 = 0,
 
     pub fn click(self: *EditorButtonState) void {
@@ -6982,7 +7093,7 @@ const EditorButtonApp = gooey.App(EditorButtonState, editorButtonRender, .{
 fn editorButtonRender(cx: *Cx) void {
     const state = cx.state(EditorButtonState);
     cx.render(ui.box(.{ .style = .{ .width = .{ .grow = 1 }, .gap = 8 } }, .{
-        components.CodeEditor{ .key = "source", .bind = &state.source, .rows = 2 },
+        components.CodeEditor{ .key = "source", .bind = state.source.binding(cx), .rows = 2 },
         components.Button{ .label = "Run", .on_click = cx.on(EditorButtonState.click, .{}) },
     }));
 }
@@ -6998,7 +7109,7 @@ test "a Tab the focused editor claims indents and keeps focus" {
     const editor = app.window.focus;
     try testing.expect(editor != .root);
     pressKey(app, &now, .tab, .{});
-    try testing.expectEqualStrings("    ", app.state.source);
+    try testing.expectEqualStrings("    ", app.state.source.text());
     try testing.expectEqual(editor, app.window.focus);
     pressKey(app, &now, .tab, .{ .shift = true });
     try expectFocused(&app.window, .button, "Run");

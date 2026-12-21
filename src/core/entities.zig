@@ -104,7 +104,10 @@ pub const Pool = struct {
             assert(self.states[slot] == .removed);
             assert(self.free_count < self.capacity());
             @memset(self.valueBytes(slot), 0);
-            self.generations[slot] +%= 1;
+            if (self.generations[slot] == std.math.maxInt(u32)) {
+                std.debug.panic("entity slot {d} exhausted its generations", .{slot});
+            }
+            self.generations[slot] += 1;
             self.states[slot] = .free;
             self.free[self.free_count] = slot;
             self.free_count += 1;

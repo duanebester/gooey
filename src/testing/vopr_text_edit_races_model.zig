@@ -15,6 +15,11 @@ const Id = gooey.ElementId;
 const ids = [_]Id{ Id.root.child(.{ .name = "a" }), Id.root.child(.{ .name = "b" }) };
 const values = [_][]const u8{ "aéz", "b💡y" };
 const preedit = "候";
+const draft_bytes_max: u32 = 16;
+
+comptime {
+    for (values) |value| assert(value.len <= draft_bytes_max);
+}
 
 pub const App = gooey.App(State, render, .{
     .title = "Native edits",
@@ -23,8 +28,8 @@ pub const App = gooey.App(State, render, .{
     .limits = .small,
 });
 
-// The empty frame lets B claim A's released slot. The app explicitly discards a
-// closing draft so the test does not depend on the binding lifetime decision in #360.
+// The empty frame lets B claim A's released slot. The app discards a closing draft, so
+// each field starts empty when it mounts again.
 const Phase = enum {
     both,
     a,
@@ -48,12 +53,12 @@ const Phase = enum {
 
 const State = struct {
     phase: Phase = .both,
-    drafts: [2][]const u8 = .{ "", "" },
+    drafts: [2]gooey.TextBuffer(draft_bytes_max) = .{ .{}, .{} },
 
     pub fn advance(self: *State) void {
         self.phase = self.phase.next();
         for (&self.drafts, 0..) |*draft, i| {
-            if (!self.phase.shown(i)) draft.* = "";
+            if (!self.phase.shown(i)) draft.clear();
         }
     }
 };
@@ -63,20 +68,21 @@ fn render(cx: *gooey.Cx) void {
     cx.render(components.Button{ .label = "Next", .on_click = cx.on(State.advance, .{}) });
     inline for (.{ "a", "b" }, 0..) |key, i| {
         if (state.phase.shown(i)) {
-            cx.render(components.TextInput{ .key = key, .bind = &state.drafts[i] });
+            cx.render(components.TextInput{ .key = key, .bind = state.drafts[i].binding(cx) });
         }
     }
 }
 
 const Field = struct {
     text: []const u8 = "",
-    revision: u64 = 0,
+    // Each mount starts its own revision range. The first check after a mount learns it.
+    revision: ?u64 = null,
     selection: Edit.Range = .{ .start = 0, .end = 0 },
     composing: bool = false,
 
     fn check(self: *const Field, engine: *const gooey.InputEngine) void {
         assert(std.mem.eql(u8, self.text, engine.text()));
-        assert(self.revision == engine.revision);
+        assert(self.revision.? == engine.revision);
         assert(self.selection.start == engine.selectionStart());
         assert(self.selection.end == engine.selectionEnd());
         assert(std.mem.eql(u8, if (self.composing) preedit else "", engine.preeditText()));
@@ -160,7 +166,7 @@ pub const Model = struct {
         assert(doc.owner == self.window.focus);
         const field = &self.fields[index_of(doc.owner)];
         assert(std.mem.eql(u8, doc.bytes, field.text));
-        assert(doc.revision == field.revision);
+        assert(doc.revision == field.revision.?);
         assert(std.meta.eql(doc.selection, field.selection));
         // Autocorrect replaces this whole word, even if the caret later moves.
         self.mirror = .{ .slot = slot(self.window, doc.owner).?, .edit = .{
@@ -206,7 +212,7 @@ pub const Model = struct {
             if (choice == 3) return .{ .compose = preedit };
         }
         var edit = saved.edit;
-        if (edit.revision == field.revision) {
+        if (edit.revision == field.revision.?) {
             // Both words have one ASCII byte before a multibyte scalar.
             switch (choice) {
                 4 => edit.range.end += 1,
@@ -265,11 +271,12 @@ pub const Model = struct {
         if (self.window.frame_in_flight.load(.acquire)) self.counts.in_flight += 1;
         if (!self.phase.shown(i)) {
             self.counts.swept += 1;
-            // Require a collision where revision and range alone cannot protect B.
+            // B now edits through A's released slot. Owner, focus and range could all
+            // line up, so the revision range must be what keeps A's edit away from B.
             const other = &self.fields[1 - i];
             if (self.window.focus != ids[1 - i]) return;
-            if (other.revision != edit.revision or edit.range.end > other.text.len) return;
             if (slot(self.window, ids[1 - i]) == self.mirror.?.slot) {
+                assert(other.revision.? != edit.revision);
                 self.counts.reused += 1;
             }
             return;
@@ -278,7 +285,7 @@ pub const Model = struct {
             self.counts.unfocused += 1;
             return;
         }
-        if (field.revision != edit.revision) {
+        if (field.revision.? != edit.revision) {
             self.counts.stale += 1;
             return;
         }
@@ -302,7 +309,7 @@ pub const Model = struct {
         field.composing = false;
         if (edit.replacement) |value| {
             field.text = value;
-            field.revision += 1;
+            field.revision = field.revision.? + 1;
             const end: u32 = @intCast(value.len);
             field.selection = .{ .start = end, .end = end };
             if (end == 0) self.counts.deletions += 1;
@@ -324,17 +331,22 @@ pub const Model = struct {
         self.pending = null;
     }
 
-    pub fn check(self: *const Model, state: *const State, step: u64) void {
+    pub fn check(self: *Model, state: *const State, step: u64) void {
         assert(state.phase == self.phase);
         for (&self.fields, ids, 0..) |*field, id, i| {
-            if (!std.mem.eql(u8, field.text, state.drafts[i])) {
+            if (!std.mem.eql(u8, field.text, state.drafts[i].text())) {
                 std.debug.panic("native edit step {d} field {d}: expected {s}, got {s}", .{
-                    step, i, field.text, state.drafts[i],
+                    step, i, field.text, state.drafts[i].text(),
                 });
             }
             const index = slot(self.window, id);
             assert((index != null) == self.phase.shown(i));
-            if (index) |live| field.check(@ptrCast(self.window.inputs.slab.slotBytes(live).ptr));
+            const live = index orelse continue;
+            const engine: *const gooey.InputEngine = @ptrCast(
+                self.window.inputs.slab.slotBytes(live).ptr,
+            );
+            if (field.revision == null) field.revision = engine.revision;
+            field.check(engine);
         }
     }
 };

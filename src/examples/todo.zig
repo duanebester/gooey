@@ -14,6 +14,7 @@ const SegmentedControl = components.SegmentedControl;
 
 const todo_count_max = 64;
 const todo_bytes_max = 128;
+const limits: gooey.ResourceLimits = if (builtin.os.tag == .ios) .iphone_standard else .small;
 
 const Todo = struct {
     id: u64 = 0,
@@ -42,7 +43,7 @@ pub const State = struct {
     todos: [todo_count_max]Todo = @splat(.{}),
     count: u32 = 0,
     id_next: u64 = 1,
-    draft: []const u8 = "",
+    draft: gooey.TextBuffer(limits.text.input.bytes_max) = .{},
     filter: Filter = .all,
 
     fn push(self: *State, value: []const u8) void {
@@ -60,8 +61,8 @@ pub const State = struct {
     }
 
     pub fn addTodo(self: *State) void {
-        self.push(self.draft);
-        self.draft = "";
+        self.push(self.draft.text());
+        self.draft.clear();
     }
 
     pub fn toggle(self: *State, id: u64) void {
@@ -121,7 +122,7 @@ pub const App = gooey.App(State, render, .{
     .title = "Todos",
     .width = 480,
     .height = 560,
-    .limits = if (builtin.os.tag == .ios) .iphone_standard else .small,
+    .limits = limits,
     .keymap = gooey.keymaps.text_default,
 });
 
@@ -143,7 +144,7 @@ pub fn render(cx: *Cx) void {
             TextInput{
                 .key = "new-todo",
                 .placeholder = "What needs doing?",
-                .bind = &s.draft,
+                .bind = s.draft.binding(cx),
                 .width = null,
             },
             Button{ .label = "Add", .on_click = cx.on(State.addTodo, .{}) },
@@ -251,10 +252,10 @@ const Footer = struct {
 };
 
 test "the model adds trimmed drafts, toggles, removes, and clears" {
-    var s = State{ .draft = "  buy milk  " };
+    var s = State{ .draft = .init("  buy milk  ") };
     s.addTodo();
     try std.testing.expectEqualStrings("buy milk", s.todos[0].text());
-    try std.testing.expectEqualStrings("", s.draft);
+    try std.testing.expectEqualStrings("", s.draft.text());
     s.push("b");
     s.push("c");
     s.toggle(s.todos[0].id);

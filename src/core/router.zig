@@ -74,7 +74,10 @@ pub const Query = struct {
         if (self.window.store.target_stale(handler.target, self.window.awaiting_flip)) return null;
         inline for (text_engines) |Engine| {
             if (handler.target.type_id == handler_mod.typeId(Engine)) {
-                return self.window.store.resolve(Engine, handler.target).imeDocument(owner);
+                const engine = self.window.store.resolve(Engine, handler.target);
+                const binding = engine.document() orelse return null;
+                if (binding.header.revision != engine.observed_revision) return null;
+                return engine.imeDocument(owner);
             }
         }
         return null;
@@ -1497,13 +1500,16 @@ fn findActionHandler(window: *const Window, action: u64, arg: u64) ?FoundAction 
 
 const text_engines = .{ text_engine.InputEngine, text_engine.AreaEngine, text_engine.EditorEngine };
 
-// Built-in fields cannot run actions while composing, and Copy/Cut need a live selection.
-// An ancestor may provide its own command.
+// Built-in fields cannot run actions while composing or after their document retires, and
+// Copy/Cut need a live selection. An ancestor may provide its own command.
 fn action_target_enabled(window: *const Window, action: u64, target: handler_mod.Target) bool {
+    assert(action != 0);
+    assert(target.type_id != 0);
     if (window.store.target_stale(target, window.awaiting_flip)) return false;
     inline for (text_engines) |Engine| {
         if (target.type_id == handler_mod.typeId(Engine)) {
             const engine = window.store.resolve(Engine, target);
+            if (engine.document() == null) return false;
             if (engine.composingLive()) return false;
             if (action == actions.copy or action == actions.cut) return engine.selection_live();
             return true;
@@ -1707,6 +1713,9 @@ fn clickRequested(window: *Window, id: ElementId, event: ?*const input.InputEven
 fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Effects) void {
     assert(effects.click_request == null);
     assert(!effects.propagation_stopped);
+    // The displayed frame can outlive an entity or a swept retained or text slot while the
+    // next frame is in flight. Skip expired targets; same-drain removals still resolve, and
+    // malformed handles reach the normal diagnostics.
     if (window.store.target_stale(handler.target, window.awaiting_flip)) return;
     effects.clipboard = &window.clipboard;
     effects.store = window.store;

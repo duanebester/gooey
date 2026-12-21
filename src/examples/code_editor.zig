@@ -74,7 +74,8 @@ const FileName = struct {
 };
 
 pub const State = struct {
-    source: []const u8 = sample_code,
+    // Stage one extra byte to detect oversized files before copying at most 256 KiB on open.
+    source: gooey.TextBuffer(file_bytes_max) = .{},
     status: FileStatus = .displaying_code,
     extension_bytes: [extension_bytes_max]u8 = @splat(0),
     extension_len: u8 = 0,
@@ -84,6 +85,12 @@ pub const State = struct {
     file_count: u32 = 0,
     selected: ?u32 = null,
     read_bytes: [file_bytes_max + 1]u8 = @splat(0),
+
+    fn init(self: *State, _: gooey.Init, _: *Effects) void {
+        assert(self.source.text().len == 0);
+        self.source.set(sample_code);
+        assert(self.source.text().len == sample_code.len);
+    }
 
     pub fn openFolder(_: *State, effects: *Effects) void {
         effects.openFileDialog(.{
@@ -143,7 +150,7 @@ pub const State = struct {
         self.setExtension(extensionOf(name));
         if (isBinaryExtension(self.extension())) {
             self.status = if (isImageExtension(self.extension())) .image_file else .binary_file;
-            self.source = "";
+            self.source.clear();
             return;
         }
         var path_buffer: [folder_bytes_max + 1 + name_bytes_max]u8 = undefined;
@@ -152,21 +159,21 @@ pub const State = struct {
         const content = std.Io.Dir.cwd().readFile(io(), path, &self.read_bytes) catch |err| {
             std.log.warn("code editor: cannot read {s}: {s}", .{ path, @errorName(err) });
             self.status = .displaying_code;
-            self.source = "";
+            self.source.clear();
             return;
         };
         if (content.len == self.read_bytes.len) {
             self.status = .file_too_large;
-            self.source = "";
+            self.source.clear();
         } else if (!std.unicode.utf8ValidateSlice(content)) {
             self.status = .binary_file;
-            self.source = "";
+            self.source.clear();
         } else if (longestLine(content) > gooey.text.run_codepoint_count_max) {
             self.status = .line_too_long;
-            self.source = "";
+            self.source.clear();
         } else {
             self.status = .displaying_code;
-            self.source = content;
+            self.source.set(content);
         }
     }
 
@@ -268,6 +275,7 @@ const hover_background = Color.rgba(1, 1, 1, 0.1);
 
 pub const App = gooey.App(State, render, .{
     .title = "Code Editor",
+    .on_init = State.init,
     .width = window_width,
     .height = window_height,
     .limits = limits,
@@ -408,7 +416,7 @@ const EditorPanel = struct {
         const s = cx.state(State);
         cx.render(CodeEditor{
             .key = "source",
-            .bind = &s.source,
+            .bind = s.source.binding(cx),
             .placeholder = "Enter your code here...",
             .width = null,
             .rows = null,

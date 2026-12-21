@@ -24,6 +24,7 @@ const scroll_axes = @import("vopr_scroll_axes_model.zig");
 const openui_stream_model = @import("vopr_openui_stream_model.zig");
 const counters_model = @import("vopr_dynamic_counters_model.zig");
 const scoped_mounts = @import("vopr_scoped_mounts_model.zig");
+const mount_edits = @import("vopr_mount_edits_model.zig");
 const edit_races = @import("vopr_text_edit_races_model.zig");
 const vopr_dialogs = @import("vopr_dialogs.zig");
 const invariants = @import("vopr_invariants.zig");
@@ -106,6 +107,7 @@ fn WorkloadApp(comptime workload: Workload) type {
         .scroll_axes, .mixed_pointer => scroll_axes.App,
         .chat => @import("chat_example").App,
         .components => @import("vopr_components_model.zig").App,
+        .scoped_mounts => scoped_mounts.App,
         .text_edit_races => edit_races.App,
     };
 }
@@ -131,6 +133,7 @@ fn WorkloadModel(comptime workload: Workload) type {
         .scroll_axes, .mixed_pointer => scroll_axes.Model,
         .chat => @import("vopr_chat_model.zig").ChatModel,
         .components => @import("vopr_components_model.zig").ComponentsModel,
+        .scoped_mounts => scoped_mounts.Model,
         .text_edit_races => edit_races.Model,
     };
 }
@@ -140,7 +143,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: vopr [--app todo|drag_drop|virtual_list|splitter|" ++
             "actions|nested_overlay|text_area|images|file_dialog|jobs|jobs_main_thread|" ++
             "runtime_tree|openui_stream|dynamic_counters|retained_counters|animation|" ++
-            "scroll_axes|chat|components|nested_overlay_a11y|text_area_native|" ++
+            "scroll_axes|chat|components|scoped_mounts|nested_overlay_a11y|text_area_native|" ++
             "mixed_pointer|text_edit_races] " ++
             "[seed] [--steps 0..12000] [--verbose] " ++
             "[--require-coverage]\n" ++
@@ -2339,9 +2342,14 @@ test "fuzz: retained_counters vopr" {
     try fuzzCorpus(.retained_counters);
 }
 
+test "fuzz: scoped_mounts vopr" {
+    try fuzzCorpus(.scoped_mounts);
+}
+
 // Runs the counters model's own tests with the VOPR's.
 test {
     _ = counters_model;
+    _ = scoped_mounts;
     _ = @import("vopr_reduce.zig");
 }
 
@@ -2385,7 +2393,7 @@ test "mixed-button capture cancellation agrees with the todo and text area model
 test "scoped mounts distinguish actual slot reuse, native edits and stale revisions" {
     // The second edit has a valid range but a stale revision, so only the revision
     // check can prevent it from changing A. Neither operation may change B.
-    const V = Vopr(scoped_mounts.App, scoped_mounts.ScopedMountsModel);
+    const V = Vopr(mount_edits.App, mount_edits.MountEditsModel);
 
     const instance = try std.testing.allocator.create(V);
     defer std.testing.allocator.destroy(instance);
@@ -2407,8 +2415,8 @@ test "scoped mounts distinguish actual slot reuse, native edits and stale revisi
         instance.quiesce();
     }
     const state = &instance.driver.app.state;
-    try std.testing.expectEqualStrings(" alpha ", state.a_draft);
-    try std.testing.expectEqualStrings(" beta ", state.b_draft);
+    try std.testing.expectEqualStrings(" alpha ", state.a_draft.text());
+    try std.testing.expectEqualStrings(" beta ", state.b_draft.text());
     try std.testing.expectEqual(0, instance.model.counts.front_trims);
     try std.testing.expectEqual(1, instance.model.counts.remounts);
     try std.testing.expectEqual(1, instance.model.counts.owner_changes);
@@ -2434,8 +2442,8 @@ test "scoped mounts distinguish actual slot reuse, native edits and stale revisi
     instance.perform(stale);
     instance.perform(.tick_main);
     instance.quiesce();
-    try std.testing.expectEqualStrings("é", state.a_draft);
-    try std.testing.expectEqualStrings(" beta ", state.b_draft);
+    try std.testing.expectEqualStrings("é", state.a_draft.text());
+    try std.testing.expectEqualStrings(" beta ", state.b_draft.text());
     try std.testing.expectEqual(1, instance.model.counts.native_edits);
     try std.testing.expectEqual(1, instance.model.counts.stale_edits);
     try std.testing.expectEqual(1, instance.model.counts.in_flight_queries);
@@ -2444,7 +2452,7 @@ test "scoped mounts distinguish actual slot reuse, native edits and stale revisi
 
 test "displayed controls cannot reach swept panel or input targets before flip" {
     // Remove both targets in one build, then dispatch through their still-visible records.
-    const V = Vopr(scoped_mounts.App, scoped_mounts.ScopedMountsModel);
+    const V = Vopr(mount_edits.App, mount_edits.MountEditsModel);
 
     const instance = try std.testing.allocator.create(V);
     defer std.testing.allocator.destroy(instance);
@@ -2484,7 +2492,7 @@ test "displayed controls cannot reach swept panel or input targets before flip" 
     instance.perform(.tick_main);
     try std.testing.expectEqual(calls, window.handler_run_count);
     instance.quiesce();
-    try std.testing.expectEqualStrings("", instance.driver.app.state.a_draft);
+    try std.testing.expectEqualStrings("", instance.driver.app.state.a_draft.text());
 }
 
 // Goal: quiescence finishes the run's last input and the stable rebuild's flip. Method:

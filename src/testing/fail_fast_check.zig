@@ -53,6 +53,12 @@ const Mode = enum {
     @"core-dialog-target",
     @"core-dialog-paths",
     @"core-entity-full",
+    @"core-entity-generations",
+    @"core-retained-generations",
+    @"text-stale-binding",
+    @"text-duplicate-key",
+    @"text-shared-buffer",
+    @"text-budget",
     @"core-job-posts",
     @"core-mono-unset",
     @"core-wrap-text",
@@ -136,6 +142,12 @@ fn runMode(init: std.process.Init, mode: Mode) void {
         .@"core-dialog-target" => coreDialogTarget(init.gpa, init.io),
         .@"core-dialog-paths" => coreDialogPaths(init.gpa, init.io),
         .@"core-entity-full" => core_entity_full(init.gpa, init.io),
+        .@"core-entity-generations" => core_entity_generations(init.gpa, init.io),
+        .@"core-retained-generations" => core_retained_generations(init.gpa),
+        .@"text-stale-binding" => text_stale_binding(init.gpa, init.io),
+        .@"text-duplicate-key" => text_tick(init.gpa, init.io, TextApp.duplicate_key),
+        .@"text-shared-buffer" => text_tick(init.gpa, init.io, TextApp.shared_buffer),
+        .@"text-budget" => text_tick(init.gpa, init.io, TextApp.over_budget),
         .@"core-job-posts" => coreJobPosts(init.gpa, init.io),
         .@"core-mono-unset" => coreTick(init.gpa, init.io, CoreApp.monoText),
         .@"core-wrap-text" => coreTick(init.gpa, init.io, CoreApp.wrapText),
@@ -848,6 +860,141 @@ fn core_entity_full(gpa: std.mem.Allocator, io: std.Io) void {
     effects.remove(Counter, first);
     std.debug.assert(app.entity_pools[0].removed_count == 1);
     _ = effects.create(Counter, .{ .count = 0 });
+}
+
+// A slot that has used every generation must stop rather than wrap: a handle or binding
+// kept from generation 0 would otherwise become valid again.
+fn core_entity_generations(gpa: std.mem.Allocator, io: std.Io) void {
+    const config = comptime blk: {
+        var budget = core_config;
+        budget.entities = &.{Counter};
+        break :blk budget;
+    };
+    const app = initCoreApp(gooey.App(CoreState, CoreApp.empty, config), gpa, io);
+    var effects = gooey.Effects.init(null, .root);
+    effects.store = &app.store;
+    const pool = &app.entity_pools[0];
+    std.debug.assert(pool.free_count == pool.capacity());
+    // The next claim takes the last free slot; give it the final generation.
+    const slot = pool.free[pool.free_count - 1];
+    pool.generations[slot] = std.math.maxInt(u32);
+    const handle = effects.create(Counter, .{ .count = 1 });
+    std.debug.assert(handle.slot == slot);
+    std.debug.assert(handle.generation == std.math.maxInt(u32));
+    effects.remove(Counter, handle);
+    app.store.freeRemoved();
+}
+
+fn core_retained_generations(gpa: std.mem.Allocator) void {
+    const Owner = struct {
+        value: u32,
+
+        fn init(self: *@This()) void {
+            self.value = 0;
+        }
+    };
+    const retained = gooey.internals.retained;
+    const owners = gpa.create(retained.Retained) catch |err| {
+        std.debug.panic("setup: Retained allocation failed: {s}", .{@errorName(err)});
+    };
+    const limits: retained.RetainedCapacity = .{
+        .slot_counts = .{ 1, 1, 1, 1 },
+        .sweep_delay_frames = 1,
+    };
+    owners.initInPlace(gpa, &limits) catch |err| {
+        std.debug.panic("setup: Retained init failed: {s}", .{@errorName(err)});
+    };
+    const id = gooey.ElementId.root.child(.{ .name = "owner" });
+    const handle = owners.retain(Owner, id, .owned, Owner.init, 1);
+    const slab = &owners.slabs[0];
+    std.debug.assert(slab.generations[handle.slot] == handle.generation);
+    slab.generations[handle.slot] = std.math.maxInt(u32);
+    owners.release(Owner, .{ .slot = handle.slot, .generation = std.math.maxInt(u32) });
+}
+
+/// Root state for the text modes; nano reserves four inputs of 1024 bytes each.
+const TextState = struct {
+    first: gooey.TextBuffer(16) = .init("first"),
+    second: gooey.TextBuffer(16) = .init("second"),
+    // Exactly one byte past nano's input budget.
+    large: gooey.TextBuffer(gooey.ResourceLimits.nano.text.input.bytes_max + 1) = .{},
+    saved: ?gooey.TextBinding = null,
+};
+
+const Holder = struct {
+    draft: gooey.TextBuffer(16),
+
+    fn init(self: *Holder) void {
+        self.draft = .{};
+    }
+};
+
+const text_config: gooey.Config(TextState) = .{
+    .title = "fail-fast",
+    .width = 200,
+    .height = 200,
+    .limits = .nano,
+};
+
+const TextApp = struct {
+    fn duplicate_key(cx: *gooey.Cx) void {
+        const state = cx.state(TextState);
+        cx.render(.{
+            components.TextInput{ .key = "twin", .bind = state.first.binding(cx) },
+            components.TextInput{ .key = "twin", .bind = state.second.binding(cx) },
+        });
+    }
+
+    fn shared_buffer(cx: *gooey.Cx) void {
+        const state = cx.state(TextState);
+        cx.render(.{
+            components.TextInput{ .key = "a", .bind = state.first.binding(cx) },
+            components.TextInput{ .key = "b", .bind = state.first.binding(cx) },
+        });
+    }
+
+    fn over_budget(cx: *gooey.Cx) void {
+        const state = cx.state(TextState);
+        // A buffer exactly at the budget mounts; one byte more must stop the app.
+        cx.render(.{
+            components.TextInput{ .key = "fits", .bind = state.first.binding(cx) },
+            components.TextInput{ .key = "large", .bind = state.large.binding(cx) },
+        });
+    }
+
+    /// Frame 1 keeps a binding into a frame-scoped holder. Once the holder is swept, the
+    /// saved binding must not mount, even though its address still lies in retained state.
+    fn stale(cx: *gooey.Cx) void {
+        const state = cx.state(TextState);
+        const id = cx.id(.{ .name = "holder" });
+        if (state.saved == null) {
+            const handle = cx.retain(Holder, id, .frame, Holder.init);
+            state.saved = cx.get(Holder, handle).draft.binding(cx);
+        }
+        const saved = &state.saved.?;
+        if (saved.live()) {
+            cx.render(gooey.ui.box(.{}, .{}));
+        } else {
+            cx.render(components.TextInput{ .key = "stale", .bind = saved.* });
+        }
+    }
+};
+
+fn text_tick(gpa: std.mem.Allocator, io: std.Io, comptime render: fn (*gooey.Cx) void) void {
+    const app = initCoreApp(gooey.App(TextState, render, text_config), gpa, io);
+    app.tick(1);
+}
+
+/// Ticks past nano's sweep delay so the holder is released, then mounts its saved binding.
+fn text_stale_binding(gpa: std.mem.Allocator, io: std.Io) void {
+    const App = gooey.App(TextState, TextApp.stale, text_config);
+    const app = initCoreApp(App, gpa, io);
+    const delay = App.limits.retained.sweep_delay_frames;
+    var frame: u64 = 1;
+    while (frame <= delay + 4) : (frame += 1) {
+        app.tick(frame * std.time.ns_per_s);
+        app.window.render_requested = true;
+    }
 }
 
 const Overpost = struct {

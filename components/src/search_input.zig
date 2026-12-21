@@ -19,7 +19,7 @@ const Theme = gooey.Theme;
 /// Escape, as their text cannot change.
 pub const SearchInput = struct {
     key: []const u8,
-    bind: *[]const u8,
+    bind: gooey.TextBinding,
     placeholder: []const u8 = "Search...",
     size: Theme.ControlSize = .medium,
     width: f32 = 200,
@@ -33,16 +33,22 @@ pub const SearchInput = struct {
         assert(self.width > 0);
         const key = Key{ .name = self.key };
         const id = cx.id(key);
-        const handle = cx.retain(SearchState, id, .frame, SearchState.init);
+        const handle = cx.retain(SearchState, id, .{ .scope = id }, SearchState.init);
         const state = cx.get(SearchState, handle);
         state.root = id;
+        if (state.bind) |*previous| {
+            // The version may wrap: handlers can only carry the displayed frame's version,
+            // which is at most one rebind behind.
+            if (!previous.same_document(&self.bind)) state.version +%= 1;
+        }
         state.bind = self.bind;
+        const target = .{ .entity = handle, .arg = state.version };
         const theme = cx.theme();
         const metrics = theme.controlMetrics(self.size);
         const field_id = id.child(.{ .name = "input" });
         const colors = theme.controlColors(.input, text_field.control_state(cx, id, self.disabled));
         const editable = !self.disabled and !self.read_only;
-        const clearable = editable and self.bind.len > 0;
+        const clearable = editable and self.bind.text().len > 0;
         if (clearable) assert(!self.disabled);
         cx.render(ui.box(.{
             .key = key,
@@ -53,7 +59,7 @@ pub const SearchInput = struct {
                 .size = self.size,
                 .width = self.width,
             }),
-            .on_key = if (editable) cx.on(SearchState.onKey, .{ .entity = handle }) else null,
+            .on_key = if (editable) cx.on(SearchState.on_key, target) else null,
         }, .{
             // Shadcn pairs 16 px icons with 36 px rows; the glyph keeps that ratio.
             Icon{
@@ -79,7 +85,7 @@ pub const SearchInput = struct {
                 .accessible_name = "Clear search",
                 .key = "clear",
                 .size = .small,
-                .on_click = cx.on(SearchState.clear, .{ .entity = handle }),
+                .on_click = cx.on(SearchState.clear, target),
             } else null,
         }));
     }
@@ -92,44 +98,56 @@ comptime {
 const SearchState = struct {
     root: ElementId,
     /// The latest build's binding; handlers clear the app's text through it.
-    bind: ?*[]const u8,
+    bind: ?gooey.TextBinding,
+    version: u32 = 0,
 
     fn init(self: *SearchState) void {
         self.* = .{ .root = .root, .bind = null };
     }
 
     /// Escape bubbles up from the input, whose keymap leaves it unbound.
-    fn onKey(self: *SearchState, effects: *Effects) void {
+    fn on_key(self: *SearchState, version: u32, effects: *Effects) void {
         assert(self.root.isKeyed());
-        const bind = self.bind orelse return;
+        // Handlers exist only after a build stored the binding they act on.
+        assert(self.bind != null);
+        if (version != self.version) return;
+        const bind = &self.bind.?;
+        if (!bind.live()) return;
         const event = effects.inputEvent() orelse return;
         if (event.* != .key_down) return;
         const key = event.key_down;
         if (key.key != .escape) return;
         if (key.modifiers.cmd or key.modifiers.ctrl or key.modifiers.alt) return;
-        if (bind.len == 0) return;
-        bind.* = "";
+        if (bind.text().len == 0) return;
+        bind.set("");
         effects.requestRender();
         effects.stopPropagation();
     }
 
     /// The button disappears with the text, so focus returns to the input.
-    fn clear(self: *SearchState, effects: *Effects) void {
+    fn clear(self: *SearchState, version: u32, effects: *Effects) void {
         assert(self.root.isKeyed());
-        const bind = self.bind orelse return;
-        bind.* = "";
+        assert(self.bind != null);
+        if (version != self.version) return;
+        const bind = &self.bind.?;
+        if (!bind.live()) return;
+        bind.set("");
         effects.focus(self.root.child(.{ .name = "input" }));
         effects.requestRender();
     }
 };
 
 const TestState = struct {
-    query: []const u8 = "",
+    query: gooey.TextBuffer(256) = .{},
 
     fn render(cx: *Cx) void {
         const state = cx.state(@This());
         cx.render(ui.box(.{ .style = .{ .width = .fill, .height = .fill } }, .{
-            SearchInput{ .key = "search", .bind = &state.query, .accessible_name = "Search" },
+            SearchInput{
+                .key = "search",
+                .bind = state.query.binding(cx),
+                .accessible_name = "Search",
+            },
         }));
     }
 };

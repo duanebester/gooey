@@ -57,7 +57,7 @@ Count sites once, even in loops. The chat build wiring did not change. The 26 ex
 
 `components.choices` binds handlers for visible options inside Select. The budget change
 replaces two application `limits.openui.?` accesses with checked package declarations.
-The app still snapshots borrowed editor bytes before switching and rebuilds the focus key.
+Both measured versions copied drafts before switching. Today each room owns a `TextBuffer`.
 
 ## State and guarded storage stayed flat
 

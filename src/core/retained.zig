@@ -168,11 +168,21 @@ pub const Slab = struct {
         meta.touched_frame = frame;
     }
 
+    // Never let a checked borrow become valid again by wrapping a slot generation.
+    pub fn advance_generation(self: *Slab, slot: u32) void {
+        assert(slot < self.slotCount());
+        assert(self.meta[slot].in_use);
+        if (self.generations[slot] == std.math.maxInt(u32)) {
+            std.debug.panic("{s} slot {d} exhausted its generations", .{ self.name, slot });
+        }
+        self.generations[slot] += 1;
+    }
+
     pub fn releaseSlot(self: *Slab, slot: u32) void {
         assert(self.meta[slot].in_use);
         assert(self.free_count < self.meta.len);
+        self.advance_generation(slot);
         self.meta[slot].in_use = false;
-        self.generations[slot] +%= 1;
         @memset(self.slotBytes(slot), 0);
         self.free[self.free_count] = slot;
         self.free_count += 1;
@@ -192,7 +202,7 @@ pub const Slab = struct {
                 released += 1;
             }
         }
-        if (released > 0) self.rebuildIndex();
+        if (released > 0) self.rebuild_index();
         assert(released <= self.meta.len);
         return released;
     }
@@ -209,7 +219,7 @@ pub const Slab = struct {
         self.index[position] = slot + 1;
     }
 
-    fn rebuildIndex(self: *Slab) void {
+    pub fn rebuild_index(self: *Slab) void {
         @memset(self.index, 0);
         for (self.meta, 0..) |*meta, slot| {
             if (meta.in_use) self.insertIndex(@intCast(slot));
@@ -327,7 +337,7 @@ pub const Retained = struct {
         const slab = &self.slabs[comptime classOf(T)];
         assert(slab.meta[handle.slot].lifetime == .owned);
         slab.releaseSlot(handle.slot);
-        slab.rebuildIndex();
+        slab.rebuild_index();
     }
 
     pub fn sweep(self: *Retained, frame: u64, rendered: anytype) u32 {
