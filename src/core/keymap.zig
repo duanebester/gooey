@@ -32,7 +32,7 @@ pub const Compiled = struct {
     recent_keys: u32 = std.math.maxInt(u32),
 };
 
-const keys_per_group = 8;
+const group_key_count: u32 = 8;
 
 comptime {
     assert(@sizeOf(Compiled) <= 32);
@@ -76,7 +76,7 @@ pub fn compile(
             table[count] = compileOne(binding, convention);
             count += 1;
             var mask: u32 = 0;
-            for (table[count -| keys_per_group..count]) |*entry| {
+            for (table[count -| group_key_count..count]) |*entry| {
                 mask |= key_bit(entry.keystroke.key);
             }
             table[count - 1].recent_keys = mask;
@@ -141,7 +141,7 @@ pub fn match(
         assert(binding.action != 0);
         assert(binding.recent_keys & key_bit(binding.keystroke.key) != 0);
         if (binding.recent_keys & bit == 0) {
-            index -|= keys_per_group;
+            index -|= group_key_count;
             continue;
         }
         index -= 1;

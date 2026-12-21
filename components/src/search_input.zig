@@ -37,9 +37,12 @@ pub const SearchInput = struct {
         const state = cx.get(SearchState, handle);
         state.root = id;
         if (state.bind) |previous| {
-            if (previous.resolve() == null or previous.binding.header != self.bind.header) {
-                if (state.version == std.math.maxInt(u32)) @panic("search version exhausted");
-                state.version += 1;
+            // The version may wrap: handlers can only carry the displayed frame's version,
+            // which is at most one rebind behind.
+            if (previous.resolve()) |binding| {
+                if (binding.header != self.bind.header) state.version +%= 1;
+            } else {
+                state.version +%= 1;
             }
         }
         state.bind = self.bind.owner(cx);
@@ -99,7 +102,7 @@ comptime {
 const SearchState = struct {
     root: ElementId,
     /// The latest build's binding; handlers clear the app's text through it.
-    bind: ?gooey.TextBinding.Checked,
+    bind: ?gooey.TextBinding.Owner,
     version: u32 = 0,
 
     fn init(self: *SearchState) void {

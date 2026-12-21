@@ -158,19 +158,26 @@ pub const Store = struct {
         }
     }
 
+    /// True only for an expired entity, or for a slot the latest build released while the
+    /// previous frame is still displayed. Malformed handles are not stale: they reach the
+    /// diagnostics in `resolve`.
     pub fn target_stale(self: *const Store, target: Target, awaiting_flip: bool) bool {
+        assert(target.type_id != 0);
+        assert(self.pool_count <= self.pools.len);
         if (target.isRoot()) return false;
         if (self.findPool(target.type_id)) |pool| {
+            assert(pool.type_id == target.type_id);
             if (pool.app_pool) |app_pool| {
                 return app_pool.check(target.slot, target.generation) == .stale;
             }
-            if (target.slot >= pool.generations.len) @panic("invalid text engine slot");
-            const current = pool.generations[target.slot];
-            if (current == target.generation) return false;
-            if (awaiting_flip and current > 0) {
-                if (current - 1 == target.generation) return true;
+            if (!awaiting_flip) return false;
+            if (target.slot < pool.generations.len) {
+                // A mount or sweep advances a text slot at most once per build, and
+                // generations never wrap, so only the previous generation can be stale.
+                const current = pool.generations[target.slot];
+                if (current > 0) return current - 1 == target.generation;
             }
-            @panic("invalid text engine generation");
+            return false;
         }
         if (!awaiting_flip) return false;
         const retained = self.retained orelse return false;
@@ -195,10 +202,23 @@ pub const Store = struct {
             const value = pool.checkedValue(target.slot, target.generation, "handler");
             return @ptrCast(@alignCast(value));
         }
-        assert(target.slot < pool.generations.len);
-        assert(pool.generations[target.slot] == target.generation);
-        const address = pool.base + @as(usize, target.slot) * pool.stride;
-        return @ptrCast(@alignCast(address));
+        if (target.slot < pool.generations.len) {
+            if (pool.generations[target.slot] == target.generation) {
+                const address = pool.base + @as(usize, target.slot) * pool.stride;
+                return @ptrCast(@alignCast(address));
+            }
+        }
+        std.debug.panic(
+            "handler: invalid handle into pool '{s}': slot {d} of {d}, generation {d}, " ++
+                "slot generation {d}",
+            .{
+                pool.name,
+                target.slot,
+                pool.generations.len,
+                target.generation,
+                if (target.slot < pool.generations.len) pool.generations[target.slot] else 0,
+            },
+        );
     }
 };
 

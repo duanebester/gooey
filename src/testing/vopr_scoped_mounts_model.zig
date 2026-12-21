@@ -259,8 +259,11 @@ pub const Model = struct {
             const id = root_id(key);
             const node = frame.findA11y(view, id);
             const slot = slab.find(id, gooey.internals.handler.typeId(gooey.InputEngine));
-            if ((slot != null) != draft.visible or (node != null) != draft.visible) {
-                std.debug.panic("scoped_mounts: {s} visibility or engine lifetime", .{key});
+            if ((slot != null) != draft.visible) {
+                std.debug.panic("scoped_mounts: {s} engine lifetime", .{key});
+            }
+            if ((node != null) != draft.visible) {
+                std.debug.panic("scoped_mounts: {s} visibility", .{key});
             }
             if (!draft.visible) {
                 draft.mounted = false;
@@ -297,12 +300,18 @@ pub const Model = struct {
             const actual = buffer.text();
             const start = @intFromPtr(buffer);
             const address = @intFromPtr(actual.ptr);
-            if (actual.len > bytes_max or address < start or
-                address - start > @sizeOf(Buffer) - actual.len)
-            {
-                std.debug.panic("scoped_mounts: {s} outside owner at step {d}", .{ key, step });
+            // TextBuffer.text asserts its length, so only the address can escape the owner.
+            assert(actual.len <= bytes_max);
+            if (address < start) {
+                std.debug.panic("scoped_mounts: {s} before owner at step {d}", .{ key, step });
             }
-            if (expected.visible != shown or !std.mem.eql(u8, expected.text(), actual)) {
+            if (address - start > @sizeOf(Buffer) - actual.len) {
+                std.debug.panic("scoped_mounts: {s} past owner at step {d}", .{ key, step });
+            }
+            if (expected.visible != shown) {
+                std.debug.panic("scoped_mounts: {s} visibility at step {d}", .{ key, step });
+            }
+            if (!std.mem.eql(u8, expected.text(), actual)) {
                 std.debug.panic("scoped_mounts: {s} at step {d}, expected '{s}', got '{s}'", .{
                     key, step, expected.text(), actual,
                 });

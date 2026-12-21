@@ -19,7 +19,7 @@ const assert = std.debug.assert;
 const buffer = @import("text_buffer.zig");
 pub const TextBuffer = buffer.TextBuffer;
 pub const TextBinding = buffer.TextBinding;
-pub const Owner = buffer.Owner;
+const Owner = TextBinding.Owner;
 
 pub const ElementId = id_mod.ElementId;
 pub const History = history_mod.History;
@@ -305,6 +305,9 @@ pub fn Engine(comptime kind: Kind) type {
             const owner = &(self.owner_ref orelse return null);
             const binding = owner.resolve() orelse return null;
             if (binding.header.editor != @intFromPtr(self)) return null;
+            // An app replacement may shorten the header before sync, never past capacity.
+            assert(binding.header.len <= binding.capacity);
+            assert(self.len <= binding.capacity);
             return binding;
         }
 
@@ -333,12 +336,14 @@ pub fn Engine(comptime kind: Kind) type {
         fn detach(self: *Self) void {
             if (self.document()) |binding| {
                 binding.header.editor = 0;
-                binding.header.window = 0;
+                binding.header.store = 0;
             }
             assert(self.preedit_used <= self.preedit.len);
             @memset(self.preedit[0..self.preedit_used], 0);
             self.history.wipe();
             self.owner_ref = null;
+            assert(self.history.count == 0);
+            assert(self.history.bytes_peak == 0);
         }
 
         // Replacements preserve offsets at scalar boundaries, never undo or composition.
@@ -430,10 +435,13 @@ pub fn Engine(comptime kind: Kind) type {
 
         // Native IME mirrors predict +1 per edit. Never carry into another mount's range.
         fn advance_revision(self: *Self) void {
+            assert(self.owner_ref != null);
+            const range = self.revision >> 32;
             if (@as(u32, @truncate(self.revision)) == std.math.maxInt(u32)) {
                 @panic("text engine exhausted its IME revision range");
             }
             self.revision += 1;
+            assert(self.revision >> 32 == range);
         }
 
         fn splice(self: *Self, start: u32, end: u32, value: []const u8) void {
@@ -1684,24 +1692,27 @@ pub fn Pool(comptime kind: Kind) type {
         ) retained.Handle(E) {
             assert(id.isKeyed());
             assert(frame > 0);
-            if (binding.capacity > self.bytes_max) std.debug.panic(
-                "TextBuffer({d}) exceeds ResourceLimits.text.{s}.bytes_max ({d}), frame {d}",
-                .{ binding.capacity, @tagName(kind), self.bytes_max, frame },
-            );
+            if (binding.capacity > self.bytes_max) {
+                std.debug.panic(
+                    "TextBuffer({d}) exceeds ResourceLimits.text.{s}.bytes_max ({d}), " ++
+                        "key {x}, frame {d}",
+                    .{ binding.capacity, @tagName(kind), self.bytes_max, @backingInt(id), frame },
+                );
+            }
             const owner = binding.locate(store);
             const header = binding.header;
-            if (header.window != 0) {
-                if (header.window != @intFromPtr(store) or header.frame == frame) {
-                    @panic("TextBuffer already has an active editor");
-                }
-            }
+            self.mount_check_editor(header, store, id, frame);
             const type_id = handler_mod.typeId(E);
             const lifetime = retained.Lifetime{ .scope = id };
             const prior = self.slab.find(id, type_id);
             const slot = prior orelse self.slab.claim(id, type_id, lifetime, frame);
             const engine: *E = @ptrCast(self.slab.slotBytes(slot).ptr);
             if (prior != null) {
-                if (self.slab.meta[slot].touched_frame == frame) @panic("duplicate editor key");
+                if (self.slab.meta[slot].touched_frame == frame) {
+                    std.debug.panic("text pool '{s}': key {x} mounted twice in frame {d}", .{
+                        @tagName(kind), @backingInt(id), frame,
+                    });
+                }
                 self.slab.touch(slot, lifetime, frame);
                 if (engine.document()) |current| {
                     if (current.header == header) {
@@ -1715,7 +1726,7 @@ pub fn Pool(comptime kind: Kind) type {
                 self.slab.advance_generation(slot);
                 @memset(self.slab.slotBytes(slot), 0);
             }
-            header.window = @intFromPtr(store);
+            header.store = @intFromPtr(store);
             header.frame = frame;
             const bytes_start = @as(usize, slot) * self.bytes_max;
             const edits_start = @as(usize, slot) * self.undo_depth_max;
@@ -1726,13 +1737,46 @@ pub fn Pool(comptime kind: Kind) type {
                 self.history_bytes[bytes_start..][0..self.bytes_max],
             );
             engine.reset();
-            if (store.document_sequence == std.math.maxInt(u32)) {
-                @panic("window exhausted its text document sequence");
-            }
-            store.document_sequence += 1;
+            // The sequence may wrap. A revision range only has to differ from the ranges a
+            // native IME mirror or a queued edit can still hold. The mirror re-syncs at every
+            // idle point and the event queue drains before the next build, so at most two
+            // builds of mounts separate a stale range from a new one. Each build mounts each
+            // slot at most once (checked above), and ResourceLimits.textFieldHandlerCount
+            // caps all text slots below 2^32 / 9, so two builds cannot wrap back to a range.
+            store.document_sequence +%= 1;
             engine.revision = @as(u64, store.document_sequence) << 32;
             engine.attach(&owner);
+            assert(engine.revision & std.math.maxInt(u32) == 0);
             return .{ .slot = slot, .generation = self.slab.generations[slot] };
+        }
+
+        // A buffer accepts one editor per build. A previous build's editor in this window may
+        // hand it over; any editor in another window may not.
+        fn mount_check_editor(
+            self: *const Self,
+            header: *const buffer.Header,
+            store: *const handler_mod.Store,
+            id: ElementId,
+            frame: u64,
+        ) void {
+            assert(self.slab.slotCount() > 0);
+            if (header.store == 0) assert(header.editor == 0);
+            if (header.store == 0) return;
+            if (header.store != @intFromPtr(store)) {
+                std.debug.panic(
+                    "text pool '{s}': key {x} binds a TextBuffer edited by another window, " ++
+                        "frame {d}",
+                    .{ @tagName(kind), @backingInt(id), frame },
+                );
+            }
+            assert(header.frame <= frame);
+            if (header.frame == frame) {
+                std.debug.panic(
+                    "text pool '{s}': key {x} binds a TextBuffer another editor mounted in " ++
+                        "frame {d}",
+                    .{ @tagName(kind), @backingInt(id), frame },
+                );
+            }
         }
 
         // A different widget can render the same key. Only an actual mount renews a slot.

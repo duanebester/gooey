@@ -53,20 +53,34 @@ pub fn TextBuffer(comptime capacity: u32) type {
     };
 }
 
-const Header = extern struct {
+pub const Header = extern struct {
     revision: u64 = 0,
     frame: u64 = 0,
-    window: usize = 0,
+    store: usize = 0,
     editor: usize = 0,
     len: u32 = 0,
 };
 
-/// A build-time borrow. Only a checked Owner may cross a drain or sweep.
+/// A build-time borrow. Only a checked `TextBinding.Owner` may cross a drain or sweep.
 pub const TextBinding = struct {
     header: *Header,
     capacity: u32,
 
-    pub const Checked = Owner;
+    /// Generation and state arrays live for the window lifetime, even after slot reuse.
+    pub const Owner = struct {
+        binding: TextBinding,
+        generation: ?*const u32 = null,
+        state: ?*const entities.SlotState = null,
+        expected: u32 = 0,
+
+        pub fn resolve(self: *const Owner) ?TextBinding {
+            if (self.state != null) assert(self.generation != null);
+            if (self.generation) |current| if (current.* != self.expected) return null;
+            if (self.state) |state| if (state.* != .live) return null;
+            assert(self.binding.header.len <= self.binding.capacity);
+            return self.binding;
+        }
+    };
 
     pub fn storage(self: TextBinding) []u8 {
         assert(self.capacity > 0);
@@ -99,7 +113,10 @@ pub const TextBinding = struct {
     }
 
     pub fn owner(self: TextBinding, cx: *cx_mod.Cx) Owner {
-        return self.locate(cx_mod.windowOf(cx).store);
+        assert(self.capacity > 0);
+        const result = self.locate(cx_mod.windowOf(cx).store);
+        assert(result.binding.header == self.header);
+        return result;
     }
 
     // One range check per registered entity pool and retained size class, never per slot.
@@ -165,22 +182,6 @@ pub const TextBinding = struct {
         assert(slot < region.count);
         assert(self.capacity <= room - @sizeOf(Header));
         return @intCast(slot);
-    }
-};
-
-/// Generation and state arrays live for the window lifetime, even after slot reuse.
-pub const Owner = struct {
-    binding: TextBinding,
-    generation: ?*const u32 = null,
-    state: ?*const entities.SlotState = null,
-    expected: u32 = 0,
-
-    pub fn resolve(self: *const Owner) ?TextBinding {
-        if (self.state != null) assert(self.generation != null);
-        if (self.generation) |current| if (current.* != self.expected) return null;
-        if (self.state) |state| if (state.* != .live) return null;
-        assert(self.binding.header.len <= self.binding.capacity);
-        return self.binding;
     }
 };
 

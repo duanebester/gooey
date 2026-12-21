@@ -48,6 +48,8 @@ pub const History = struct {
         @memset(self.bytes[0..self.bytes_peak], 0);
         @memset(std.mem.sliceAsBytes(self.edits[0..self.edits_peak]), 0);
         self.* = init(self.edits, self.bytes);
+        assert(self.count == 0);
+        assert(self.bytes_peak == 0);
     }
 
     pub fn seal(self: *History) void {
