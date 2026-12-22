@@ -71,7 +71,7 @@ pub fn AppWith(comptime modifier: Modifier) type {
         .height = 600,
         .limits = limits,
         .windows = &.{Inspector},
-        .keymap = gooey.keymaps.text_default ++ &[_]gooey.keymaps.Binding{
+        .keymap = &.{
             .{ .keys = m ++ "-s", .action = ui.action(Save), .key_context = .named("Editor") },
             .{ .keys = "escape", .action = ui.action(Cancel) },
             .{ .keys = m ++ "-l", .action = ui.action(ToggleLoud) },

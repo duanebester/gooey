@@ -266,7 +266,9 @@ pub const DragDropModel = struct {
                 self.event_count,
             });
         }
-        assert(window.keymap.len == 0);
+        // The model routes keys to `on_key` alone, so no element may handle an action.
+        const shown = window.rendered();
+        for (shown.hits[0..shown.hit_count]) |*record| assert(record.actions_len == 0);
         // The harness chooses the device after queuing the model action. Read only the
         // device from the folded input, keeping the model's own coordinates. One pass
         // over at most event_count_max pairs needs no extra event storage.

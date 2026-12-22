@@ -181,3 +181,33 @@ test "a disabled field ignores focus and input while a read-only field focuses b
         .{ .expect = .{ .role = .textarea, .focused = true, .value = "Notes" } },
     });
 }
+
+test "a text field edits in an app that binds only its own shortcut" {
+    // Leaves the text bindings out of the keymap, as a new app would, then edits with keys
+    // that only a binding can route: Left moves the caret and Backspace deletes before it.
+    const Close = struct {};
+    const Draft = struct {
+        draft: gooey.TextBuffer(64) = .{},
+
+        fn render(cx: *Cx) void {
+            cx.render(@import("text_input.zig").TextInput{
+                .key = "draft",
+                .bind = cx.state(@This()).draft.binding(cx),
+            });
+        }
+    };
+    const App = gooey.App(Draft, Draft.render, .{
+        .title = "Draft",
+        .width = 300,
+        .height = 200,
+        .limits = .small,
+        .keymap = &.{.{ .keys = "escape", .action = ui.action(Close) }},
+    });
+    try gooey.testing.simulate(App, 7, &.{
+        .{ .click = .{ .x = 20, .y = 18 } },
+        .{ .text = "abc" },
+        .{ .key = .left },
+        .{ .key = .delete },
+        .{ .expect = .{ .role = .textbox, .focused = true, .value = "ac" } },
+    });
+}

@@ -23,7 +23,6 @@ pub const App = gooey.App(State, render, .{
     .width = 800,
     .height = 720,
     .limits = limits,
-    .keymap = gooey.keymaps.text_default,
     .jobs = &.{Replay},
     .on_init = init,
 });
