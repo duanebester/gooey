@@ -190,7 +190,7 @@ pub fn render(cx: *Cx) void {
             .key = rooms[state.selected],
             .count = history_count + room.count * 2,
             .anchor = .end,
-            .style = .{ .background = .{ .rgba = .white }, .corner_radius = .all(12) },
+            .style = .{ .background = .surface, .corner_radius = .all(12) },
         },
         ui.box(.{ .key = .{ .name = "composer" }, .style = .{
             .direction = .row,
@@ -284,12 +284,12 @@ const Row = struct {
             .height = .fill,
             .padding = .symmetric(20, 16),
             .gap = 6,
-            .background = if (mine) .{ .rgba = .hex(0xf6f8fe) } else .{ .rgba = .white },
+            .background = if (mine) .bg else .surface,
         } }, .{
             ui.text(label, .{
                 .size = 13,
                 .weight = .bold,
-                .color = if (mine) .primary else .{ .rgba = .hex(0x087568) },
+                .color = if (mine) .primary else .accent,
             }),
             ui.text(content, .{ .size = 16, .overflow = .ellipsis }),
         }));

@@ -4,7 +4,6 @@ const components = @import("gooey-components");
 
 const ui = gooey.ui;
 const Cx = gooey.Cx;
-const Color = ui.Color;
 const List = components.List;
 
 const assert = std.debug.assert;
@@ -129,9 +128,6 @@ pub fn render(cx: *Cx) void {
     }));
 }
 
-const sent_color = Color.rgb(0, 122.0 / 255.0, 1);
-const received_color = Color.rgb(229.0 / 255.0, 229.0 / 255.0, 234.0 / 255.0);
-
 pub const MessageRow = struct {
     index: u32,
 
@@ -169,7 +165,8 @@ pub const MessageRow = struct {
         assert(self.index < message_count);
         const message = &messages[self.index];
         const is_me = isMe(message);
-        const text_color: ui.ColorToken = .{ .rgba = if (is_me) Color.white else Color.black };
+        const text_color: ui.ColorToken = if (is_me) .on_primary else .text;
+        const bubble_color: ui.ColorToken = if (is_me) .primary else .overlay;
         switch (message.kind) {
             .system => cx.render(ui.row(.{
                 .width = .fill,
@@ -179,14 +176,14 @@ pub const MessageRow = struct {
             .image => cx.render(ui.box(.{ .style = .{
                 .width = .fill,
                 .height = .fill,
-                .background = .{ .rgba = if (is_me) sent_color else received_color },
+                .background = bubble_color,
                 .padding = .all(12),
                 .corner_radius = .all(16),
                 .alignment = .center,
             } }, .{ui.text(message.content, .{ .size = 12, .color = text_color })})),
             else => {
                 var style = bubble;
-                style.background = .{ .rgba = if (is_me) sent_color else received_color };
+                style.background = bubble_color;
                 var content_style = body_text;
                 content_style.color = text_color;
                 const content = ui.text(message.content, content_style);

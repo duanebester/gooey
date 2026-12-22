@@ -5,7 +5,6 @@ const components = @import("gooey-components");
 const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Key = gooey.Key;
-const Color = ui.Color;
 const Button = components.Button;
 
 const assert = std.debug.assert;
@@ -39,12 +38,6 @@ const menu_gap: f32 = 4;
 const menu_width: f32 = 160;
 const button_padding_vertical: f32 = 20;
 
-const text_dark: Color = .rgb(0.2, 0.2, 0.2);
-const text_bullet: Color = .rgb(0.4, 0.4, 0.4);
-const text_muted: Color = .rgb(0.5, 0.5, 0.5);
-const hover_gray: Color = .rgb(0.95, 0.95, 0.95);
-const divider_gray: Color = .rgb(0.9, 0.9, 0.9);
-
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{
         .actions = &.{.{
@@ -54,7 +47,7 @@ pub fn render(cx: *Cx) void {
         .style = .{
             .width = .fill,
             .height = .fill,
-            .background = .{ .rgba = .rgb(0.95, 0.95, 0.95) },
+            .background = .bg,
             .padding = .all(20),
             .gap = 20,
         },
@@ -69,7 +62,7 @@ const Header = struct {
         cx.render(ui.row(.{
             .width = .fill,
             .padding = .all(16),
-            .background = .{ .rgba = .white },
+            .background = .surface,
             .corner_radius = .all(8),
             .alignment = .{ .main = .space_between, .cross = .center },
         }, .{
@@ -116,7 +109,7 @@ const DropdownMenu = struct {
             .style = .{
                 .width = .{ .fixed = menu_width },
                 .padding = .all(8),
-                .background = .{ .rgba = .white },
+                .background = .overlay,
                 .corner_radius = .all(8),
                 .gap = 2,
                 .shadow = .{ .blur = 12, .offset_y = 4 },
@@ -144,10 +137,10 @@ const MenuItem = struct {
                 .width = .fill,
                 .padding = .symmetric(12, 8),
                 .corner_radius = .all(4),
-                .background = .{ .rgba = if (hovered) hover_gray else .white },
+                .background = if (hovered) .surface else null,
             },
         }, .{
-            ui.text(self.label, .{ .size = 14, .color = .{ .rgba = text_dark } }),
+            ui.text(self.label, .{ .size = 14, .color = .text }),
         }));
     }
 };
@@ -157,14 +150,14 @@ const MenuDivider = struct {
         cx.render(ui.box(.{ .style = .{
             .width = .fill,
             .height = .{ .fixed = 1 },
-            .background = .{ .rgba = divider_gray },
+            .background = .border,
         } }, .{}));
     }
 };
 
 const bullets = [_][]const u8{
     "Appear below the button",
-    "Have a white background",
+    "Have an opaque background",
     "Show a subtle shadow",
     "Not gray out other content",
     "Close when clicking outside",
@@ -179,18 +172,18 @@ const ContentArea = struct {
             .width = .fill,
             .height = .fill,
             .padding = .all(20),
-            .background = .{ .rgba = .white },
+            .background = .surface,
             .corner_radius = .all(8),
             .gap = 16,
         } }, .{
             ui.text("Content Area", .{ .size = 20 }),
             ui.text("Click the Menu button above to toggle the dropdown.", .{
                 .size = 14,
-                .color = .{ .rgba = text_muted },
+                .color = .subtext,
             }),
             ui.text("The dropdown should:", .{
                 .size = 14,
-                .color = .{ .rgba = .rgb(0.3, 0.3, 0.3) },
+                .color = .text,
             }),
             points,
         }));
@@ -203,8 +196,8 @@ const BulletPoint = struct {
     pub fn render(self: BulletPoint, cx: *Cx) void {
         assert(self.text.len > 0);
         cx.render(ui.row(.{ .gap = 8 }, .{
-            ui.text("•", .{ .size = 14, .color = .{ .rgba = text_bullet } }),
-            ui.text(self.text, .{ .size = 14, .color = .{ .rgba = text_bullet } }),
+            ui.text("•", .{ .size = 14, .color = .subtext }),
+            ui.text(self.text, .{ .size = 14, .color = .subtext }),
         }));
     }
 };

@@ -68,6 +68,7 @@ const pulse_dot_size_max: f32 = 20;
 
 pub fn render(cx: *Cx) void {
     const s = cx.state(State);
+    const theme = cx.theme();
     const fade_in = animation.tween(cx, .{ .name = "main-fade" }, .{ .duration_ms = 500 });
     assert(fade_in >= 0);
     assert(fade_in <= 1);
@@ -76,11 +77,11 @@ pub fn render(cx: *Cx) void {
         .height = .fill,
         .padding = .all(32),
         .gap = 24,
-        .background = .{ .rgba = Color.rgb(0.95, 0.95, 0.95).withAlpha(fade_in) },
+        .background = .{ .rgba = theme.bg.withAlpha(fade_in) },
     } }, .{
         ui.text("Animation Demo", .{
             .size = 28,
-            .color = .{ .rgba = Color.rgb(0.2, 0.2, 0.2).withAlpha(fade_in) },
+            .color = .{ .rgba = theme.text.withAlpha(fade_in) },
         }),
         ui.row(.{ .gap = 24, .alignment = .center_cross }, .{
             CounterDisplay{ .count = s.count },
@@ -132,14 +133,14 @@ const CounterDisplay = struct {
         var digits: [16]u8 = undefined;
         comptime assert(std.fmt.count("{d}", .{std.math.minInt(i32)}) <= digits.len);
         const label = std.fmt.bufPrint(&digits, "{d}", .{self.count}) catch unreachable;
-        const color = if (self.count >= 0) Color.rgb(0.2, 0.5, 0.8) else Color.rgb(0.8, 0.3, 0.3);
+        const color: ui.ColorToken = if (self.count >= 0) .primary else .danger;
         cx.render(ui.box(.{ .style = .{
             .width = .{ .fixed = 120 * scale },
             .height = .{ .fixed = 80 * scale },
-            .background = .{ .rgba = Color.white },
+            .background = .surface,
             .corner_radius = .all(12),
             .alignment = .center,
-        } }, .{ui.text(label, .{ .size = 48, .color = .{ .rgba = color } })}));
+        } }, .{ui.text(label, .{ .size = 48, .color = color })}));
     }
 };
 
@@ -157,7 +158,7 @@ const PulseDot = struct {
         } }, .{ui.box(.{ .style = .{
             .width = .{ .fixed = size },
             .height = .{ .fixed = size },
-            .background = .{ .rgba = Color.rgb(0.2, 0.7, 0.4).withAlpha(0.4 + 0.6 * wave) },
+            .background = .{ .rgba = cx.theme().success.withAlpha(0.4 + 0.6 * wave) },
             .corner_radius = .all(size / 2),
         } }, .{})}));
     }
@@ -175,12 +176,12 @@ const PanelSection = struct {
             .width = .{ .fixed = 300 },
             .height = .{ .fixed = 100 * m.progress },
             .padding = .all(16),
-            .background = .{ .rgba = Color.rgba(0.2, 0.5, 1.0, m.progress) },
+            .background = .{ .rgba = cx.theme().primary.withAlpha(m.progress) },
             .corner_radius = .all(8),
             .alignment = .center,
         } }, .{ui.text("Spring Panel!", .{
             .size = 18,
-            .color = .{ .rgba = Color.white.withAlpha(m.progress) },
+            .color = .{ .rgba = cx.theme().on_primary.withAlpha(m.progress) },
         })}));
     }
 };
@@ -196,7 +197,7 @@ const ListSection = struct {
         cx.render(ui.box(.{ .key = .{ .name = "list" }, .style = .{ .gap = 8 } }, .{
             ui.text("Staggered List", .{
                 .size = 18,
-                .color = .{ .rgba = Color.rgb(0.3, 0.3, 0.3).withAlpha(m.progress) },
+                .color = .{ .rgba = cx.theme().text.withAlpha(m.progress) },
             }),
             ListRows{ .container_progress = m.progress, .exiting = m.phase == .exiting },
         }));

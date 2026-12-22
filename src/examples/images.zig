@@ -16,16 +16,12 @@ pub const App = gooey.App(State, render, .{
     .width = 900,
     .height = 700,
     .limits = .large,
+    .theme = &gooey.Theme.dark,
 });
 
 pub const main = App.main;
 
 pub const logo_path = "assets/ziglang_logo.png";
-
-const background = Color.hex(0x1a1a2e);
-const panel = Color.hex(0x16213e);
-const heading_color = Color.hex(0x888888);
-const label_color = Color.hex(0x666666);
 
 pub const Item = struct {
     label: []const u8,
@@ -90,19 +86,18 @@ pub fn render(cx: *Cx) void {
         .height = .fill,
         .padding = cx.safeArea().plus(.all(if (phone_layout) 16 else 24)),
         .gap = 16,
-        .background = .{ .rgba = background },
+        .background = .bg,
     } }, .{
         ui.text("Image Component Demo", .{
             .size = 24,
             .weight = .bold,
-            .color = .{ .rgba = Color.white },
         }),
         ui.box(.{ .key = .{ .name = "images-scroll" }, .style = .{
             .width = if (phone_layout) .fill else .{ .fixed = 852 },
             .height = .fill,
             .padding = .{ .top = 4, .bottom = 4, .left = 4, .right = if (phone_layout) 12 else 4 },
             .gap = 24,
-            .background = .{ .rgba = background },
+            .background = .bg,
             .scroll = .{},
         } }, .{
             Section{ .title = "Sizing", .items = &sizing },
@@ -124,14 +119,14 @@ const Section = struct {
             ui.text(self.title, .{
                 .size = 16,
                 .weight = .medium,
-                .color = .{ .rgba = heading_color },
+                .color = .subtext,
             }),
             ui.row(.{
                 .width = if (phone_layout) .fill else .fit,
                 .wrap = phone_layout,
                 .gap = 16,
                 .padding = .all(16),
-                .background = .{ .rgba = panel },
+                .background = .surface,
                 .corner_radius = .all(8),
             }, .{Cells{ .items = self.items }}),
         }));
@@ -150,7 +145,7 @@ const Cells = struct {
                     .width = .{ .fixed = item.width },
                     .height = .{ .fixed = item.height },
                 }),
-                ui.text(item.label, .{ .size = 12, .color = .{ .rgba = label_color } }),
+                ui.text(item.label, .{ .size = 12, .color = .subtext }),
             }));
         }
     }

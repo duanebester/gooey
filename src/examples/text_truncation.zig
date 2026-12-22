@@ -3,7 +3,7 @@ const gooey = @import("gooey");
 
 const ui = gooey.ui;
 const Cx = gooey.Cx;
-const Color = ui.Color;
+const ColorToken = ui.ColorToken;
 
 pub const State = struct {};
 
@@ -16,21 +16,20 @@ pub const App = gooey.App(State, render, .{
 
 pub const main = App.main;
 
-const blue: Color = .hex(0x3B82F6);
-const violet: Color = .hex(0x8B5CF6);
-const teal: Color = .hex(0x14B8A6);
-const page: Color = .hex(0xF1F5F9);
-const card: Color = .hex(0xFFFFFF);
-const line: Color = .hex(0xE2E8F0);
-const ink: Color = .hex(0x0F172A);
-const ink_token: ui.ColorToken = .{ .rgba = ink };
-const muted: Color = .hex(0x64748B);
+const blue: ColorToken = .hex(0x3B82F6);
+const violet: ColorToken = .hex(0x8B5CF6);
+const teal: ColorToken = .hex(0x14B8A6);
+const page: ColorToken = .bg;
+const card: ColorToken = .surface;
+const line: ColorToken = .border;
+const ink: ColorToken = .text;
+const muted: ColorToken = .subtext;
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.row(.{
         .width = .fill,
         .height = .fill,
-        .background = .{ .rgba = page },
+        .background = page,
         .padding = .all(16),
         .gap = 12,
     }, .{
@@ -46,13 +45,13 @@ const panel: ui.Style = .{
     .width = .fill,
     .padding = .all(14),
     .gap = 10,
-    .background = .{ .rgba = card },
-    .border = .{ .width = 1, .color = .{ .rgba = line } },
+    .background = card,
+    .border = .{ .width = 1, .color = line },
     .corner_radius = .all(10),
 };
 
 fn title(text: []const u8) ui.Text.Element {
-    return ui.text(text, .{ .size = 15, .weight = .bold, .color = .{ .rgba = ink } });
+    return ui.text(text, .{ .size = 15, .weight = .bold, .color = ink });
 }
 
 const Sidebar = struct {
@@ -71,8 +70,8 @@ const Sidebar = struct {
             .height = .fill,
             .padding = .all(14),
             .gap = 6,
-            .background = .{ .rgba = card },
-            .border = .{ .width = 1, .color = .{ .rgba = line } },
+            .background = card,
+            .border = .{ .width = 1, .color = line },
             .corner_radius = .all(10),
         } }, .{
             title("Channels"),
@@ -99,24 +98,24 @@ const Sidebar = struct {
                 ui.box(.{ .style = .{
                     .width = .{ .fixed = 8 },
                     .height = .{ .fixed = 8 },
-                    .background = .{ .rgba = teal },
+                    .background = teal,
                     .corner_radius = .all(4),
                 } }, .{}),
                 ui.box(.{ .style = .{ .width = .fill } }, .{
                     ui.text(self.channel.name, .{
                         .size = 13,
-                        .color = ink_token,
+                        .color = ink,
                         .overflow = .ellipsis,
                     }),
                 }),
                 ui.box(.{ .style = .{
                     .padding = .symmetric(7, 2),
-                    .background = .{ .rgba = blue },
+                    .background = blue,
                     .corner_radius = .all(9),
                 } }, .{ui.text(self.channel.unread, .{
                     .size = 11,
                     .weight = .bold,
-                    .color = .{ .rgba = .hex(0xFFFFFF) },
+                    .color = .white,
                 })}),
             }));
         }
@@ -167,18 +166,18 @@ const FileTable = struct {
     }
 
     fn header(text: []const u8) ui.Text.Element {
-        return ui.text(text, .{ .size = 12, .weight = .bold, .color = .{ .rgba = muted } });
+        return ui.text(text, .{ .size = 12, .weight = .bold, .color = muted });
     }
 
-    const name_style: ui.Text = .{ .size = 13, .color = ink_token, .overflow = .ellipsis };
+    const name_style: ui.Text = .{ .size = 13, .color = ink, .overflow = .ellipsis };
 
     const Rows = struct {
         pub fn render(_: Rows, cx: *Cx) void {
             for (files) |file| {
                 cx.render(ui.text(file.name, name_style));
-                cx.render(ui.text(file.owner, .{ .size = 13, .color = .{ .rgba = muted } }));
-                cx.render(ui.text(file.note, .{ .size = 13, .color = .{ .rgba = muted } }));
-                cx.render(ui.text(file.size, .{ .size = 13, .color = ink_token }));
+                cx.render(ui.text(file.owner, .{ .size = 13, .color = muted }));
+                cx.render(ui.text(file.note, .{ .size = 13, .color = muted }));
+                cx.render(ui.text(file.size, .{ .size = 13, .color = ink }));
             }
         }
     };
@@ -188,7 +187,7 @@ const Cards = struct {
     const Note = struct {
         heading: []const u8,
         body: []const u8,
-        color: Color,
+        color: ColorToken,
         line_count_max: u8,
         overflow: @FieldType(ui.Text, "overflow"),
     };
@@ -246,19 +245,19 @@ const Cards = struct {
                 .height = .fill,
                 .padding = .all(12),
                 .gap = 4,
-                .background = .{ .rgba = page },
-                .border = .{ .width = 2, .color = .{ .rgba = self.note.color } },
+                .background = page,
+                .border = .{ .width = 2, .color = self.note.color },
                 .corner_radius = .all(8),
             } }, .{
                 ui.text(self.note.heading, .{
                     .size = 12,
                     .weight = .bold,
-                    .color = .{ .rgba = self.note.color },
+                    .color = self.note.color,
                 }),
                 ui.text(self.note.body, .{
                     .size = 14,
                     .wrap = .words,
-                    .color = ink_token,
+                    .color = ink,
                     .line_count_max = self.note.line_count_max,
                     .overflow = self.note.overflow,
                 }),

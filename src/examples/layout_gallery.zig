@@ -3,7 +3,7 @@ const gooey = @import("gooey");
 
 const ui = gooey.ui;
 const Cx = gooey.Cx;
-const Color = ui.Color;
+const ColorToken = ui.ColorToken;
 
 pub const State = struct {};
 
@@ -16,24 +16,23 @@ pub const App = gooey.App(State, render, .{
 
 pub const main = App.main;
 
-const blue: Color = .hex(0x3B82F6);
-const violet: Color = .hex(0x8B5CF6);
-const teal: Color = .hex(0x14B8A6);
-const amber: Color = .hex(0xF59E0B);
-const rose: Color = .hex(0xF43F5E);
-const slate: Color = .hex(0x64748B);
-const page: Color = .hex(0xF1F5F9);
-const card: Color = .hex(0xFFFFFF);
-const line: Color = .hex(0xE2E8F0);
-const ink: Color = .hex(0x0F172A);
-const muted: Color = .hex(0x64748B);
-const white: ui.ColorToken = .{ .rgba = .white };
+const blue: ColorToken = .hex(0x3B82F6);
+const violet: ColorToken = .hex(0x8B5CF6);
+const teal: ColorToken = .hex(0x14B8A6);
+const amber: ColorToken = .hex(0xF59E0B);
+const rose: ColorToken = .hex(0xF43F5E);
+const slate: ColorToken = .hex(0x64748B);
+const page: ColorToken = .bg;
+const card: ColorToken = .surface;
+const line: ColorToken = .border;
+const ink: ColorToken = .text;
+const muted: ColorToken = .subtext;
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.row(.{
         .width = .fill,
         .height = .fill,
-        .background = .{ .rgba = page },
+        .background = page,
         .padding = .all(16),
         .gap = 12,
     }, .{
@@ -49,22 +48,22 @@ const panel: ui.Style = .{
     .width = .fill,
     .padding = .all(14),
     .gap = 10,
-    .background = .{ .rgba = card },
-    .border = .{ .width = 1, .color = .{ .rgba = line } },
+    .background = card,
+    .border = .{ .width = 1, .color = line },
     .corner_radius = .all(10),
 };
 
 fn title(text: []const u8) ui.Text.Element {
-    return ui.text(text, .{ .size = 15, .weight = .bold, .color = .{ .rgba = ink } });
+    return ui.text(text, .{ .size = 15, .weight = .bold, .color = ink });
 }
 
 fn caption(text: []const u8) ui.Text.Element {
-    return ui.text(text, .{ .size = 12, .color = .{ .rgba = muted } });
+    return ui.text(text, .{ .size = 12, .color = muted });
 }
 
 const Block = struct {
     label: []const u8,
-    color: Color,
+    color: ColorToken,
     width: ui.Sizing = .fit,
     height: f32 = 36,
 
@@ -73,10 +72,10 @@ const Block = struct {
             .width = self.width,
             .height = .{ .fixed = self.height },
             .padding = .symmetric(10, 0),
-            .background = .{ .rgba = self.color },
+            .background = self.color,
             .corner_radius = .all(6),
             .alignment = .center,
-        } }, .{ui.text(self.label, .{ .size = 12, .weight = .bold, .color = white })}));
+        } }, .{ui.text(self.label, .{ .size = 12, .weight = .bold, .color = .white })}));
     }
 };
 
@@ -122,7 +121,7 @@ const Distributed = struct {
             .width = .fill,
             .gap = 6,
             .padding = .all(4),
-            .background = .{ .rgba = page },
+            .background = page,
             .corner_radius = .all(6),
             .alignment = .{ .main = self.main, .cross = .center },
         }, .{
@@ -175,17 +174,17 @@ const AspectPanel = struct {
 const Media = struct {
     ratio: f32,
     label: []const u8,
-    color: Color,
+    color: ColorToken,
     weight: f32,
 
     pub fn render(self: Media, cx: *Cx) void {
         cx.render(ui.box(.{ .style = .{
             .width = .{ .grow = self.weight },
             .aspect_ratio = self.ratio,
-            .background = .{ .rgba = self.color },
+            .background = self.color,
             .corner_radius = .all(8),
             .alignment = .center,
-        } }, .{ui.text(self.label, .{ .size = 13, .weight = .bold, .color = white })}));
+        } }, .{ui.text(self.label, .{ .size = 13, .weight = .bold, .color = .white })}));
     }
 };
 
@@ -195,7 +194,7 @@ const PercentPanel = struct {
             .width = .fill,
             .gap = 10,
             .padding = .all(4),
-            .background = .{ .rgba = page },
+            .background = page,
             .corner_radius = .all(6),
         };
         cx.render(ui.box(.{ .style = panel }, .{
@@ -245,11 +244,11 @@ const ScrollRow = struct {
         cx.render(ui.row(.{
             .width = .fill,
             .padding = .symmetric(10, 6),
-            .background = .{ .rgba = page },
+            .background = page,
             .corner_radius = .all(4),
             .alignment = .{ .main = .space_between, .cross = .center },
         }, .{
-            ui.text(names[self.index % names.len], .{ .size = 13, .color = .{ .rgba = ink } }),
+            ui.text(names[self.index % names.len], .{ .size = 13, .color = ink }),
             caption(if (self.index % 2 == 0) "12 new" else "read"),
         }));
     }
@@ -270,19 +269,19 @@ const TextPanel = struct {
                 ui.box(.{ .style = .{
                     .width = .{ .fixed = 40 },
                     .height = .{ .fixed = 40 },
-                    .background = .{ .rgba = violet },
+                    .background = violet,
                     .corner_radius = .all(20),
                 } }, .{}),
                 ui.box(.{ .style = .{ .width = .fill, .gap = 4 } }, .{
                     ui.text("Paragraph in a column", .{ .size = 13, .weight = .bold }),
-                    ui.text(lorem, .{ .size = 13, .wrap = .words, .color = .{ .rgba = muted } }),
+                    ui.text(lorem, .{ .size = 13, .wrap = .words, .color = muted }),
                 }),
             }),
             ui.row(.{
                 .width = .fill,
                 .gap = 8,
                 .padding = .all(6),
-                .background = .{ .rgba = page },
+                .background = page,
                 .corner_radius = .all(6),
                 .alignment = .{ .main = .start, .cross = .center },
             }, .{
@@ -300,7 +299,7 @@ const OverflowPanel = struct {
             .width = .{ .fixed = 300 },
             .gap = 6,
             .padding = .all(4),
-            .border = .{ .width = 1, .color = .{ .rgba = rose } },
+            .border = .{ .width = 1, .color = rose },
             .corner_radius = .all(6),
         };
         cx.render(ui.box(.{ .style = panel }, .{
@@ -333,10 +332,10 @@ const Label = struct {
     pub fn render(self: Label, cx: *Cx) void {
         cx.render(ui.box(.{ .style = .{
             .padding = .symmetric(8, 6),
-            .background = .{ .rgba = page },
-            .border = .{ .width = 1, .color = .{ .rgba = slate } },
+            .background = page,
+            .border = .{ .width = 1, .color = slate },
             .corner_radius = .all(4),
-        } }, .{ui.text(self.text, .{ .size = 13, .color = .{ .rgba = ink } })}));
+        } }, .{ui.text(self.text, .{ .size = 13, .color = ink })}));
     }
 };
 
@@ -344,11 +343,14 @@ const Note = struct {
     text: []const u8,
 
     pub fn render(self: Note, cx: *Cx) void {
-        cx.render(ui.box(.{ .style = .{
-            .height = .fill,
-            .padding = .symmetric(8, 6),
-            .background = .{ .rgba = .hex(0xFEF3C7) },
-            .corner_radius = .all(4),
-        } }, .{ui.text(self.text, .{ .size = 13, .wrap = .words, .color = .{ .rgba = ink } })}));
+        cx.render(ui.box(.{
+            .style = .{
+                .height = .fill,
+                .padding = .symmetric(8, 6),
+                // A fixed fill takes a fixed label, so the note reads in every theme.
+                .background = .hex(0xFEF3C7),
+                .corner_radius = .all(4),
+            },
+        }, .{ui.text(self.text, .{ .size = 13, .wrap = .words, .color = .black })}));
     }
 };

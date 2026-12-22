@@ -4,7 +4,6 @@ const components = @import("gooey-components");
 
 const ui = gooey.ui;
 const Cx = gooey.Cx;
-const Color = ui.Color;
 const List = components.List;
 const Lucide = components.Lucide;
 
@@ -55,14 +54,10 @@ pub const App = gooey.App(State, render, .{
     .width = 700,
     .height = 850,
     .limits = .large,
+    .theme = &gooey.Theme.dark,
 });
 
 pub const main = App.main;
-
-const background = Color.hex(0x0f172a);
-const cell_color = Color.hex(0x1e293b);
-const cell_hover_color = Color.hex(0x334155);
-const stroke_color = Color.hex(0xe2e8f0);
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
@@ -70,22 +65,21 @@ pub fn render(cx: *Cx) void {
         .height = .fill,
         .padding = cx.safeArea().plus(.all(24)),
         .gap = 12,
-        .background = .{ .rgba = background },
+        .background = .bg,
     } }, .{
         ui.text("Lucide Icons", .{
             .size = 24,
             .weight = .bold,
-            .color = .{ .rgba = Color.white },
         }),
         ui.text(std.fmt.comptimePrint(
             "All {d} icons - 24x24 stroke-based SVGs from lucide.dev",
             .{TOTAL_ICONS},
-        ), .{ .size = 12, .color = .{ .rgba = Color.hex(0x94a3b8) } }),
+        ), .{ .size = 12, .color = .subtext }),
         List(IconRow){
             .key = "icon-grid",
             .count = TOTAL_ROWS,
             .gap = ROW_GAP,
-            .style = .{ .background = .{ .rgba = background } },
+            .style = .{ .background = .bg },
         },
     }));
 }
@@ -123,7 +117,7 @@ const IconCells = struct {
                 .height = .{ .fixed = CELL_SIZE },
                 .alignment = .center,
                 .corner_radius = .all(4),
-                .background = .{ .rgba = if (hovered) cell_hover_color else cell_color },
+                .background = if (hovered) .overlay else .surface,
             } }, .{ui.paint(IconEntry, &icon_entries[index], paintIcon, .{
                 .width = .{ .fixed = ICON_SIZE },
                 .height = .{ .fixed = ICON_SIZE },
@@ -136,7 +130,7 @@ fn paintIcon(entry: *const IconEntry, painter: *ui.Painter) void {
     assert(entry.path.len > 0);
     painter.svg(entry.path, painter.bounds, .{
         .fill = null,
-        .stroke = stroke_color,
+        .stroke = painter.theme().text,
         .stroke_width = 1.5,
     });
 }
