@@ -140,7 +140,7 @@ pub const Model = struct {
         return self.counts;
     }
 
-    pub fn generateSettled(self: *Model, smith: *std.testing.Smith, win: *Window) Action {
+    pub fn generateSettled(self: *Model, smith: *std.testing.Smith, win: *Window, _: u64) Action {
         assert(self.pending == null);
         assert(!win.awaiting_flip);
         const roll = vopr.choose(smith, 10, "mount transition");
