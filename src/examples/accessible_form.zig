@@ -145,7 +145,7 @@ pub fn render(cx: *Cx) void {
             .height = .fill,
             .padding = .all(32),
             .gap = 24,
-            .background = .{ .rgba = ui.Color.rgb(0.96, 0.96, 0.98) },
+            .background = .bg,
             .scroll = .{},
         },
     }, .{
@@ -175,23 +175,14 @@ const FormBody = struct {
     }
 };
 
-const error_color = ui.Color.rgb(0.9, 0.3, 0.3);
-const title_color = ui.Color.rgb(0.2, 0.2, 0.3);
-const label_color = ui.Color.rgb(0.3, 0.3, 0.4);
-
 fn card(group: ?[]const u8, has_error: bool) ui.Box {
     return .{
         .style = .{
             .padding = .all(20),
             .gap = 16,
-            .background = .{
-                .rgba = if (has_error) ui.Color.rgb(1, 0.95, 0.95) else ui.Color.white,
-            },
+            .background = .surface,
             .corner_radius = .all(12),
-            .border = .{
-                .width = 1,
-                .color = .{ .rgba = if (has_error) error_color else ui.Color.rgb(0.9, 0.9, 0.9) },
-            },
+            .border = .{ .width = 1, .color = if (has_error) .danger else .border },
         },
         .a11y = if (group) |name| .{ .role = .group, .label = name } else null,
     };
@@ -202,23 +193,18 @@ const Heading = struct {
     level: @FieldType(ui.A11y, "heading_level"),
     size: u16,
     weight: @FieldType(ui.Text, "weight"),
-    color: ui.Color,
 
     pub fn render(self: Heading, cx: *Cx) void {
         cx.render(ui.box(.{
             .a11y = .{ .role = .heading, .label = self.text, .heading_level = self.level },
         }, .{
-            ui.text(self.text, .{
-                .size = self.size,
-                .weight = self.weight,
-                .color = .{ .rgba = self.color },
-            }),
+            ui.text(self.text, .{ .size = self.size, .weight = self.weight }),
         }));
     }
 };
 
 fn sectionHeading(text: []const u8) Heading {
-    return .{ .text = text, .level = .h2, .size = 18, .weight = .semibold, .color = title_color };
+    return .{ .text = text, .level = .h2, .size = 18, .weight = .semibold };
 }
 
 const FormHeader = struct {
@@ -229,11 +215,10 @@ const FormHeader = struct {
                 .level = .h1,
                 .size = 32,
                 .weight = .bold,
-                .color = ui.Color.rgb(0.1, 0.1, 0.2),
             },
             ui.text("Please fill out all required fields marked with *", .{
                 .size = 14,
-                .color = .{ .rgba = ui.Color.rgb(0.5, 0.5, 0.5) },
+                .color = .subtext,
             }),
         }));
     }
@@ -257,7 +242,6 @@ const PersonalInfoSection = struct {
                     .accessible_name = "Full name, required field",
                     .accessible_description = if (errors.name) "Error: Name is required" else null,
                     .width = 300,
-                    .border_color = if (errors.name) error_color else null,
                 },
             },
             FormField(TextInput){
@@ -273,7 +257,6 @@ const PersonalInfoSection = struct {
                     else
                         null,
                     .width = 300,
-                    .border_color = if (errors.email) error_color else null,
                 },
             },
             FormField(TextInput){
@@ -372,11 +355,7 @@ const NotificationsSection = struct {
                 .on_click = cx.on(State.toggleSmsAlerts, .{}),
             },
             // A FormField holds one control; this label also covers the count beside it.
-            ui.text("Emails per week", .{
-                .size = 14,
-                .weight = .medium,
-                .color = .{ .rgba = label_color },
-            }),
+            ui.text("Emails per week", .{ .size = 14, .weight = .medium }),
             ui.row(.{
                 .gap = 16,
                 .alignment = .center_cross,
@@ -391,7 +370,7 @@ const NotificationsSection = struct {
                     .disabled = !s.notifications,
                     .accessible_name = "Emails per week",
                 },
-                ui.text(count, .{ .size = 14, .color = .{ .rgba = label_color } }),
+                ui.text(count, .{ .size = 14 }),
             }),
         }));
     }
@@ -459,22 +438,21 @@ const ErrorMessage = struct {
             .style = .{ .direction = .row, .gap = 4, .alignment = .center_cross },
             .a11y = .{ .role = .alert, .label = self.message, .live = .assertive },
         }, .{
-            ui.text("\u{26A0}", .{ .size = 12, .color = .{ .rgba = error_color } }),
-            ui.text(self.message, .{ .size = 12, .color = .{ .rgba = error_color } }),
+            ui.text("\u{26A0}", .{ .size = 12, .color = .danger }),
+            ui.text(self.message, .{ .size = 12 }),
         }));
     }
 };
 
 const SuccessMessage = struct {
     pub fn render(_: SuccessMessage, cx: *Cx) void {
-        const green = ui.Color.rgb(0.2, 0.7, 0.3);
         cx.render(ui.box(.{
             .style = .{
                 .padding = .all(32),
                 .gap = 20,
-                .background = .{ .rgba = ui.Color.rgb(0.9, 1.0, 0.9) },
+                .background = .surface,
                 .corner_radius = .all(12),
-                .border = .{ .width = 2, .color = .{ .rgba = green } },
+                .border = .{ .width = 2, .color = .success },
                 .alignment = .center,
             },
             .a11y = .{
@@ -483,15 +461,11 @@ const SuccessMessage = struct {
                 .live = .assertive,
             },
         }, .{
-            ui.text("\u{2713}", .{ .size = 48, .color = .{ .rgba = green } }),
-            ui.text("Registration Successful!", .{
-                .size = 24,
-                .weight = .bold,
-                .color = .{ .rgba = ui.Color.rgb(0.2, 0.5, 0.3) },
-            }),
+            ui.text("\u{2713}", .{ .size = 48, .color = .success }),
+            ui.text("Registration Successful!", .{ .size = 24, .weight = .bold }),
             ui.text("Thank you for signing up. We'll be in touch soon.", .{
                 .size = 16,
-                .color = .{ .rgba = ui.Color.rgb(0.3, 0.5, 0.4) },
+                .color = .subtext,
             }),
             Button{
                 .label = "Submit Another Response",
