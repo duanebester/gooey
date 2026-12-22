@@ -10,6 +10,7 @@ pub const vk_draw = @import("vk_draw.zig");
 pub const dbus = @import("dbus.zig");
 
 pub const file_dialog = @import("file_dialog.zig");
+pub const appearance = @import("appearance.zig");
 
 pub const wayland = @import("wayland.zig");
 

@@ -205,6 +205,7 @@ pub const App = gooey.App(State, render, .{
     .width = 640,
     .height = 360,
     .limits = .small,
+    .dark_theme = &gooey.Theme.dark,
     .jobs = &.{ Fetch, CountLines },
     .on_deinit = State.deinit,
 });

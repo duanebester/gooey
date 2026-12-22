@@ -15,6 +15,7 @@ const composition_buffer = @import("composition_buffer.zig");
 const core_window = @import("../../core/window.zig");
 const backend = @import("../../core/backend.zig");
 const core_element = @import("../../core/element.zig");
+const Appearance = @import("../../core/theme.zig").Appearance;
 const core_router = @import("../../core/router.zig");
 const core_events = @import("../../core/events.zig");
 const records = @import("../../core/records.zig");
@@ -110,6 +111,8 @@ pub const Host = struct {
     width: f64,
     height: f64,
     scale_factor: f64,
+    /// The last setting sent to core; null before the first frame.
+    appearance: ?Appearance,
     viewport: backend.Viewport,
     window_limits: limits_mod.WindowLimits,
     downscaled: bool,
@@ -142,6 +145,7 @@ pub const Host = struct {
         self.width = self.window.size.width;
         self.height = self.window.size.height;
         self.scale_factor = self.window.scale_factor;
+        self.appearance = null;
         self.viewport = self.fitViewport(self.width, self.height, self.scale_factor);
         self.renderer = try gpa.create(WebRenderer);
         const render_limits = backend.RenderLimits.fromResourceLimits(&options.limits);
@@ -194,8 +198,19 @@ pub const Host = struct {
         const timestamp_ns = @max(0, timestamp_ms) * std.time.ns_per_ms;
         self.now_ns = @max(self.now_ns, @as(u64, @intFromFloat(timestamp_ns)));
         self.queueResize();
+        self.queueAppearance();
         self.forwardInput();
         return self.now_ns;
+    }
+
+    /// Polled each frame like the canvas size. The query is live, so the read is one property.
+    fn queueAppearance(self: *Host) void {
+        assert(self.core.phase == .idle);
+        const appearance: Appearance = if (imports.isSystemDark()) .dark else .light;
+        if (self.appearance == appearance) return;
+        self.appearance = appearance;
+        self.core.queue.push(.{ .window = .{ .appearance = appearance } });
+        assert(self.appearance != null);
     }
 
     pub fn endFrame(self: *Host) void {

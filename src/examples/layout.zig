@@ -29,6 +29,7 @@ pub const App = gooey.App(State, render, .{
     .width = 600,
     .height = 400,
     .limits = .nano,
+    .dark_theme = &gooey.Theme.dark,
     .keymap = &.{.{ .keys = "escape", .action = ui.action(CloseMenu) }},
 });
 

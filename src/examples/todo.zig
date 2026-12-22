@@ -123,6 +123,7 @@ pub const App = gooey.App(State, render, .{
     .width = 480,
     .height = 560,
     .limits = limits,
+    .dark_theme = &gooey.Theme.dark,
 });
 
 pub const main = App.main;

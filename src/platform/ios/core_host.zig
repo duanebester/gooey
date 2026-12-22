@@ -47,6 +47,7 @@ const core_router = @import("../../core/router.zig");
 const images = @import("../../core/images.zig");
 const reservation = @import("../../core/reservation.zig");
 const element = @import("../../core/element.zig");
+const Appearance = @import("../../core/theme.zig").Appearance;
 const records = @import("../../core/records.zig");
 const input = @import("../../input/events.zig");
 const Keystroke = @import("../../input/keystroke.zig").Keystroke;
@@ -193,6 +194,7 @@ pub const Host = struct {
     presented_count: std.atomic.Value(u64),
     touches: touch_mod.TouchTable,
     safe_area: element.Edges,
+    appearance: Appearance,
     query: core_router.Query,
     text_input_state: text_input.State,
     /// Modifier keys held, as last reported to core.
@@ -230,6 +232,7 @@ pub const Host = struct {
         self.presented_count = .init(0);
         self.touches = .init(options.touch_count_max);
         self.safe_area = .zero;
+        self.appearance = options.window.readLayout().appearance;
         self.query = .{ .window = options.core };
         self.modifiers = .{};
         self.held_keys = .empty;
@@ -280,6 +283,7 @@ pub const Host = struct {
             .height = @floatCast(self.window.size.height),
             .scale_factor = @floatCast(self.window.scale_factor),
         });
+        self.core.queue.push(.{ .window = .{ .appearance = self.appearance } });
         IosPlatform.bindView(.{
             .context = self,
             .touches = onTouches,
@@ -367,7 +371,8 @@ pub const Host = struct {
     }
 
     /// Delivers a layout pass's changes: a new size or scale as a resize, new insets as a
-    /// safe-area event. Rotation arrives this way.
+    /// safe-area event, and a light or dark switch as an appearance event. Rotation arrives
+    /// this way.
     fn applyLayout(self: *Host, layout: PlatformWindow.Layout) void {
         assert(layout.scale_factor >= 1);
         if (layout.size.width < 1 or layout.size.height < 1) return;
@@ -385,8 +390,13 @@ pub const Host = struct {
             self.safe_area = layout.safe_area;
             self.core.queue.push(.{ .window = .{ .safe_area = layout.safe_area } });
         }
+        if (layout.appearance != self.appearance) {
+            self.appearance = layout.appearance;
+            self.core.queue.push(.{ .window = .{ .appearance = layout.appearance } });
+        }
         self.scheduleTick();
         assert(std.meta.eql(self.safe_area, layout.safe_area));
+        assert(self.appearance == layout.appearance);
     }
 
     /// A finger goes down, moves, or lifts at `position` (points). `key` identifies the

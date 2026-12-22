@@ -51,6 +51,9 @@ pub fn Config(comptime State: type) type {
         height: u32,
         limits: ResourceLimits,
         theme: *const Theme = &Theme.light,
+        /// Shown instead of `theme` while the system is in dark mode, until a handler calls
+        /// `effects.setTheme`. Null shows `theme` always.
+        dark_theme: ?*const Theme = null,
         /// The app's bindings. They follow `keymaps.text_default`, which every app has, so they
         /// win over it; bind `actions.Unbind` to remove a default.
         keymap: []const Binding = &.{},
@@ -80,6 +83,19 @@ pub const Fonts = struct {
 
 fn fontSize(comptime State: type, comptime config: Config(State)) f32 {
     return config.fonts.size orelse @floatFromInt(config.theme.font_size_base);
+}
+
+/// A color read with `.app` must exist in both themes, or the app would panic only for users
+/// whose system is set the other way.
+fn checkThemes(comptime State: type, comptime config: Config(State)) void {
+    comptime {
+        const dark = config.dark_theme orelse return;
+        const light_hash = if (config.theme.app_colors) |colors| colors.enum_hash else null;
+        const dark_hash = if (dark.app_colors) |colors| colors.enum_hash else null;
+        if (light_hash != dark_hash) {
+            @compileError("gooey.App: theme and dark_theme need app_colors from the same enum");
+        }
+    }
 }
 
 fn checkFonts(comptime State: type, comptime config: Config(State)) void {
@@ -286,6 +302,7 @@ pub fn App(
         assert(config.width > 0);
         assert(config.height > 0);
         checkFonts(State, config);
+        checkThemes(State, config);
         checkMinSize(State, config);
     }
     return struct {
@@ -333,6 +350,7 @@ pub fn App(
         pub const limits_reserved = debugger.reservedLimits(&config.limits);
         pub const title = config.title;
         pub const theme = config.theme;
+        pub const follows_system_theme = config.dark_theme != null;
         pub const title_bar = config.title_bar;
         pub const min_width = config.min_width;
         pub const min_height = config.min_height;
@@ -489,6 +507,7 @@ pub fn App(
                 .scale_factor = options.scale_factor,
                 .limits = &config.limits,
                 .theme = config.theme,
+                .dark_theme = config.dark_theme orelse config.theme,
                 .keymap = keymap,
                 .store = store,
                 .resources = &self.resources,

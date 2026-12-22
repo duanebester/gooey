@@ -13,6 +13,7 @@ const windows_platform = @import("platform.zig");
 const limits_mod = @import("../../core/limits.zig");
 const backend = @import("../../core/backend.zig");
 const core_events = @import("../../core/events.zig");
+const Appearance = @import("../../core/theme.zig").Appearance;
 const core_router = @import("../../core/router.zig");
 const WindowsPlatform = windows_platform.WindowsPlatform;
 
@@ -68,6 +69,7 @@ pub const Window = struct {
     minimized: bool = false,
     maximized: bool = false,
     title_bar: core_events.TitleBar,
+    appearance: Appearance,
     min_size: ?geometry.Size(f64),
     max_size: ?geometry.Size(f64),
     window_limits: limits_mod.WindowLimits,
@@ -173,7 +175,7 @@ pub const Window = struct {
         plat: *WindowsPlatform,
         options: *const WindowOptions,
     ) void {
-        comptime assert(@typeInfo(Self).@"struct".field_names.len == 36);
+        comptime assert(@typeInfo(Self).@"struct".field_names.len == 37);
         self.allocator = allocator;
         self.platform = plat;
         self.window_id = .invalid;
@@ -185,6 +187,7 @@ pub const Window = struct {
         self.minimized = false;
         self.maximized = false;
         self.title_bar = options.title_bar;
+        self.appearance = .light;
         self.min_size = options.min_size;
         self.max_size = options.max_size;
         self.window_limits = options.limits.window;
@@ -491,6 +494,8 @@ pub const Window = struct {
         assert(self.renderer.initialized);
         self.core = binding;
         self.publish_title_bar();
+        self.appearance = readAppearance();
+        self.publishAppearance();
         assert(self.core != null);
     }
 
@@ -501,6 +506,22 @@ pub const Window = struct {
             .controls = if (self.maximized) .maximized else .normal,
         } } });
         binding.schedule_tick(binding.context);
+    }
+
+    fn publishAppearance(self: *const Self) void {
+        const binding = self.core orelse return;
+        binding.queue.push(.{ .window = .{ .appearance = self.appearance } });
+        binding.schedule_tick(binding.context);
+    }
+
+    /// Windows sends one message for every kind of setting, so most leave this one unchanged.
+    fn handleSettingChange(self: *Self) void {
+        assert(self.hwnd != null);
+        const appearance = readAppearance();
+        if (appearance == self.appearance) return;
+        self.appearance = appearance;
+        self.publishAppearance();
+        assert(self.appearance == appearance);
     }
 
     pub fn setImeEnabled(self: *Self, enabled: bool) void {
@@ -889,6 +910,10 @@ pub const Window = struct {
             win32.WM_GETMINMAXINFO => {
                 self.handleMinMaxInfo(@ptrFromInt(@as(usize, @bitCast(message.lparam))));
             },
+            win32.WM_SETTINGCHANGE => {
+                self.handleSettingChange();
+                return null;
+            },
             win32.WM_SETFOCUS => self.handleSetFocus(),
             win32.WM_KILLFOCUS => self.handleKillFocus(message),
             win32.WM_ENTERSIZEMOVE => self.handleEnterSizeMove(),
@@ -945,6 +970,29 @@ pub const Window = struct {
         return 0;
     }
 };
+
+/// The "Choose your app mode" setting. Windows has no call for it; apps read this value, which
+/// is missing on systems older than the setting.
+fn readAppearance() Appearance {
+    const key = std.unicode.utf8ToUtf16LeStringLiteral(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+    );
+    const value = std.unicode.utf8ToUtf16LeStringLiteral("AppsUseLightTheme");
+    var light: u32 = 1;
+    var size_bytes: u32 = @sizeOf(u32);
+    const status = win32.RegGetValueW(
+        win32.HKEY_CURRENT_USER,
+        key,
+        value,
+        win32.RRF_RT_REG_DWORD,
+        null,
+        &light,
+        &size_bytes,
+    );
+    if (status != win32.ERROR_SUCCESS) return .light;
+    assert(size_bytes == @sizeOf(u32));
+    return if (light == 0) .dark else .light;
+}
 
 pub fn windowProc(
     hwnd: win32.HWND,

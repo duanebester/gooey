@@ -239,7 +239,7 @@ pub const Effects = struct {
     quit_requested: bool,
     file_dialog: ?FileDialogRequest,
     font_request: ?FontRequest,
-    theme_request: ?*const Theme,
+    theme_request: ?ThemeRequest,
     announcement: ?Announcement,
     click_request: ?ElementId,
     clipboard: ?*Clipboard,
@@ -330,6 +330,8 @@ pub const Effects = struct {
     };
 
     pub const FocusRequest = union(enum) { none, focus: ElementId, blur };
+
+    pub const ThemeRequest = union(enum) { set: *const Theme, follow_system };
 
     pub const FontRequest = struct { name: []const u8, size: f32 };
 
@@ -601,9 +603,16 @@ pub const Effects = struct {
         self.font_request = .{ .name = name, .size = size };
     }
 
+    /// Shows `theme` whatever the system setting is, until `followSystemTheme`.
     pub fn setTheme(self: *Effects, theme: *const Theme) void {
-        self.theme_request = theme;
-        assert(self.theme_request.? == theme);
+        self.theme_request = .{ .set = theme };
+        assert(self.theme_request.?.set == theme);
+    }
+
+    /// Undoes `setTheme`: shows `Config.theme`, or `Config.dark_theme` while the system is dark.
+    pub fn followSystemTheme(self: *Effects) void {
+        self.theme_request = .follow_system;
+        assert(self.theme_request.? == .follow_system);
     }
 
     pub fn announce(self: *Effects, text: []const u8, politeness: Live) void {

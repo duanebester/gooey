@@ -18,6 +18,7 @@ const metal_host = @import("../macos/metal_host.zig");
 const platform = @import("platform.zig");
 const uikit = @import("uikit.zig");
 const element = @import("../../core/element.zig");
+const Appearance = @import("../../core/theme.zig").Appearance;
 
 const assert = std.debug.assert;
 
@@ -140,12 +141,14 @@ pub const Window = struct {
         return view;
     }
 
-    /// The view's size in points, its screen's scale, and the edges system UI covers. The
-    /// bottom edge includes the software keyboard while it shows.
+    /// The view's size in points, its screen's scale, the edges system UI covers, and the
+    /// system's light or dark setting. The bottom edge includes the software keyboard while
+    /// it shows.
     pub const Layout = struct {
         size: geometry.Size(f64),
         scale_factor: f64,
         safe_area: element.Edges,
+        appearance: Appearance,
     };
 
     pub fn readLayout(self: *const Window) Layout {
@@ -153,6 +156,7 @@ pub const Window = struct {
         const bounds = self.view.msgSend(uikit.CGRect, "bounds", .{});
         const traits = self.view.msgSend(objc.Object, "traitCollection", .{});
         const scale_factor = traits.msgSend(f64, "displayScale", .{});
+        const style = traits.msgSend(c_long, "userInterfaceStyle", .{});
         const insets = self.view.msgSend(uikit.UIEdgeInsets, "safeAreaInsets", .{});
         assert(insets.top >= 0);
         assert(insets.bottom >= 0);
@@ -168,6 +172,7 @@ pub const Window = struct {
                 .bottom = @floatCast(bottom),
                 .left = @floatCast(insets.left),
             },
+            .appearance = if (style == uikit.user_interface_style_dark) .dark else .light,
         };
     }
 

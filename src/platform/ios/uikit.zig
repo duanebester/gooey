@@ -33,6 +33,8 @@ comptime {
 
 /// `MTLPixelFormatBGRA8Unorm`, the format the shared Metal renderer's pipelines target.
 pub const pixel_format_bgra8_unorm: u64 = 80;
+/// UIUserInterfaceStyleDark. Light is 1 and unspecified 0.
+pub const user_interface_style_dark: c_long = 2;
 
 /// UIKit text-entry traits distinguish literal code entry from prose.
 pub const autocorrection_type_no: c_long = 1;

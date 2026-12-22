@@ -4,6 +4,7 @@ const clipboard = @import("clipboard.zig");
 const a11y_types = @import("../accessibility/types.zig");
 const FixedArray = @import("fixed_array.zig").FixedArray;
 const Edges = @import("element.zig").Edges;
+const Appearance = @import("theme.zig").Appearance;
 
 const assert = std.debug.assert;
 
@@ -17,6 +18,8 @@ pub const WindowEvent = union(enum) {
     /// bottom edge is the larger of the keyboard and home indicator). Zero where nothing
     /// covers it.
     safe_area: Edges,
+    /// The system's light or dark setting, at startup and on each change.
+    appearance: Appearance,
     close_requested,
 };
 

@@ -6,10 +6,12 @@ const interface = @import("../interface.zig");
 const file_dialog = @import("file_dialog.zig");
 const clipboard = @import("clipboard.zig");
 const appkit = @import("appkit.zig");
+const appearance_mod = @import("appearance.zig");
 const metal_host = @import("metal_host.zig");
 const core_window = @import("../../core/window.zig");
 const core_backend = @import("../../core/backend.zig");
 const core_element = @import("../../core/element.zig");
+const Appearance = @import("../../core/theme.zig").Appearance;
 const core_tick = @import("../../core/tick.zig");
 const core_router = @import("../../core/router.zig");
 const core_events = @import("../../core/events.zig");
@@ -123,6 +125,8 @@ pub const Pool = struct {
     kind_of: *const fn (type_id: usize) u8,
     kinds: []const app_mod.WindowKind,
     open_count: u32,
+    appearance: Appearance,
+    appearance_observer: appearance_mod.Observer,
 
     pub const Options = struct {
         platform: *MacPlatform,
@@ -160,6 +164,14 @@ pub const Pool = struct {
                 .io = options.io,
             });
         }
+        errdefer for (self.hosts) |*host| host.deinit();
+        self.appearance = appearance_mod.read(self.platform.app);
+        self.hosts[0].pushAppearance();
+        try self.appearance_observer.start(.{
+            .app = self.platform.app,
+            .context = self,
+            .changed = appearanceChanged,
+        });
         self.platform.setLoopTurnCallback(onLoopTurn);
         if (self.platform.menu_bar) |menu_bar| menu_bar.bind(.{
             .context = self,
@@ -172,6 +184,7 @@ pub const Pool = struct {
     }
 
     pub fn deinit(self: *Pool, gpa: std.mem.Allocator) void {
+        self.appearance_observer.stop();
         self.stopAll();
         if (self.platform.menu_bar) |menu_bar| menu_bar.bind(null);
         self.platform.setLoopTurnCallback(null);
@@ -204,6 +217,8 @@ pub const Pool = struct {
         assert(!host.close_pending);
         assert(!host.core.frame_in_flight.load(.acquire));
         core_window.reopen(host.core, kind);
+        // The setting may have changed while this window was closed.
+        host.pushAppearance();
         const info = &self.kinds[kind - 1];
         host.open.store(true, .release);
         self.open_count += 1;
@@ -215,6 +230,19 @@ pub const Pool = struct {
         });
         host.scheduleTick();
         assert(self.open_count <= self.hosts.len);
+    }
+
+    fn appearanceChanged(context: *anyopaque, appearance: Appearance) void {
+        const self: *Pool = @ptrCast(@alignCast(context));
+        assert(self.open_count >= 1);
+        if (active_pool.load(.acquire) != self) return;
+        if (self.appearance == appearance) return;
+        self.appearance = appearance;
+        for (self.hosts) |*host| {
+            if (!host.open.load(.acquire)) continue;
+            host.pushAppearance();
+            host.scheduleTick();
+        }
     }
 
     /// Windows share `State`: when handlers ran in `changed`'s tick, every other open window
@@ -399,6 +427,11 @@ pub const Host = struct {
             .scale_factor = @floatCast(self.window.scale_factor),
         });
         assert(self.window.core != null);
+    }
+
+    fn pushAppearance(self: *Host) void {
+        assert(self.window.core != null);
+        self.core.queue.push(.{ .window = .{ .appearance = self.pool.appearance } });
     }
 
     pub fn deinit(self: *Host) void {

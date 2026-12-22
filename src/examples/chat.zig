@@ -23,6 +23,7 @@ pub const App = gooey.App(State, render, .{
     .width = 800,
     .height = 720,
     .limits = limits,
+    .dark_theme = &gooey.Theme.dark,
     .jobs = &.{Replay},
     .on_init = init,
 });

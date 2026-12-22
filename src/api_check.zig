@@ -177,6 +177,7 @@ fn pinEffects() void {
         _ = @TypeOf(Effects.stopPropagation);
         _ = @TypeOf(Effects.openFileDialog);
         _ = @TypeOf(Effects.setTheme);
+        _ = @TypeOf(Effects.followSystemTheme);
         _ = @TypeOf(Effects.setFont);
         _ = @TypeOf(Effects.announce);
         _ = @TypeOf(Effects.create);

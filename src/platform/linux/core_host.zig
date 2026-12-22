@@ -6,6 +6,7 @@ const platform_mod = @import("platform.zig");
 const window_mod = @import("window.zig");
 const interface = @import("../interface.zig");
 const file_dialog = @import("file_dialog.zig");
+const appearance_mod = @import("appearance.zig");
 const clipboard = @import("clipboard.zig");
 const linux_backend = @import("../linux_backend.zig");
 const core_window = @import("../../core/window.zig");
@@ -35,7 +36,7 @@ const prepare_read_rounds_max: u32 = 1024;
 
 pub const dispatch_event_count_max: u32 = 2;
 
-pub const host_event_count_max: u32 = 3;
+pub const host_event_count_max: u32 = 4;
 
 pub const input_room_count_single: u32 = dispatch_event_count_max + host_event_count_max;
 
@@ -46,7 +47,7 @@ const dispatch_single_count_max: u32 = 4096 / 8;
 comptime {
     assert(input_room_count_min <= core_limits.input_burst_count_max);
     assert(input_room_count_single <= input_room_count_min);
-    assert(input_room_count_single == 5);
+    assert(input_room_count_single == 6);
 }
 
 const frame_callback_listener = wayland.CallbackListener{ .done = frameCallbackDone };
@@ -93,6 +94,7 @@ pub fn run(comptime App: type, app: *App, backing: std.mem.Allocator, io: std.Io
         .app = app,
         .tick_main = App.tickMainErased,
         .io = io,
+        .follows_system_theme = App.follows_system_theme,
     });
     defer host.deinit();
 
@@ -131,6 +133,7 @@ pub const Host = struct {
     ime_owner: ?core_window.ElementId,
     dialog: ?PendingDialog,
     dialog_paths: []u8,
+    appearance_watch: ?appearance_mod.Watch,
 
     frame_callback: ?*wayland.Callback,
     frame_callback_deadline_ns: u64,
@@ -152,6 +155,7 @@ pub const Host = struct {
         app: *anyopaque,
         tick_main: *const fn (app: *anyopaque, now_ns: u64) void,
         io: std.Io,
+        follows_system_theme: bool,
     };
 
     pub fn initInPlace(self: *Host, options: Options) !void {
@@ -178,6 +182,7 @@ pub const Host = struct {
         self.ime_rect = null;
         self.ime_owner = null;
         self.dialog = null;
+        self.appearance_watch = null;
         self.frame_callback = null;
         self.frame_callback_deadline_ns = 0;
         self.presented_ns = null;
@@ -202,6 +207,8 @@ pub const Host = struct {
         errdefer self.deinitWayland();
         self.bindWindow();
         errdefer self.unbindWindow();
+        if (options.follows_system_theme) self.openAppearance();
+        errdefer self.closeAppearance();
         self.thread = try std.Thread.spawn(.{}, renderThreadMain, .{self});
         assert(self.thread != null);
     }
@@ -276,6 +283,7 @@ pub const Host = struct {
         assert(self.core.presenter.?.context == @as(*anyopaque, self));
         if (self.dialog) |*pending| pending.request.close();
         self.dialog = null;
+        self.closeAppearance();
         if (self.thread) |thread| {
             self.stopping.store(true, .release);
             signal(self.render_wake_fd);
@@ -328,6 +336,7 @@ pub const Host = struct {
             if (self.quit) break;
             self.syncIme();
             self.pollDialog();
+            self.pollAppearance();
             if (!self.waitForEvents()) {
                 std.log.err("core host: the Wayland connection failed", .{});
                 break;
@@ -380,6 +389,7 @@ pub const Host = struct {
             .{ .fd = self.display_fd, .events = posix.POLL.IN, .revents = 0 },
             .{ .fd = self.main_wake_fd, .events = posix.POLL.IN, .revents = 0 },
             .{ .fd = dialog_fd, .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = self.appearanceFd(), .events = posix.POLL.IN, .revents = 0 },
         };
         _ = posix.poll(&fds, timeout_ms) catch {
             wayland.wl_display_cancel_read(self.display);
@@ -421,6 +431,46 @@ pub const Host = struct {
         assert(self.core.queue.count > 0 or dispatched == dispatch_single_count_max);
         self.scheduleTick();
         return .held;
+    }
+
+    /// A desktop without the portal is normal, so a failure leaves the app light.
+    fn openAppearance(self: *Host) void {
+        assert(self.appearance_watch == null);
+        self.appearance_watch = @as(appearance_mod.Watch, undefined);
+        const watch = &self.appearance_watch.?;
+        watch.open() catch |err| {
+            self.appearance_watch = null;
+            return std.log.info("core host: no system appearance: {t}", .{err});
+        };
+        const appearance = watch.read() catch |err| {
+            return std.log.info("core host: the portal has no color-scheme: {t}", .{err});
+        };
+        self.core.queue.push(.{ .window = .{ .appearance = appearance } });
+    }
+
+    fn closeAppearance(self: *Host) void {
+        if (self.appearance_watch) |*watch| watch.close();
+        self.appearance_watch = null;
+        assert(self.appearance_watch == null);
+    }
+
+    fn appearanceFd(self: *Host) posix.fd_t {
+        const watch = if (self.appearance_watch) |*watch| watch else return -1;
+        return watch.fd() orelse -1;
+    }
+
+    fn pollAppearance(self: *Host) void {
+        assert(self.core.phase == .idle);
+        const watch = if (self.appearance_watch) |*watch| watch else return;
+        const status = watch.poll() catch |err| {
+            std.log.warn("core host: the system appearance is no longer known: {t}", .{err});
+            return self.closeAppearance();
+        };
+        if (status.appearance) |appearance| {
+            self.core.queue.push(.{ .window = .{ .appearance = appearance } });
+            self.scheduleTick();
+        }
+        if (status.more) self.scheduleTick();
     }
 
     fn pollDialog(self: *Host) void {

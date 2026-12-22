@@ -179,6 +179,7 @@ pub const WHEEL_DELTA: i32 = 120;
 pub const WM_CREATE: u32 = 0x0001;
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_SETFOCUS: u32 = 0x0007;
 pub const WM_KILLFOCUS: u32 = 0x0008;
 pub const WM_PAINT: u32 = 0x000F;
@@ -278,6 +279,20 @@ pub const DwmTimingInfo = struct {
 pub extern "dwmapi" fn DwmGetCompositionTimingInfo(
     hwnd: ?HWND,
     pTimingInfo: *align(4) [DwmTimingInfo.bytes_count]u8,
+) callconv(.winapi) i32;
+
+/// A `HKEY` constant is a sign-extended 32-bit value, not an address.
+pub const HKEY_CURRENT_USER: usize = @bitCast(@as(isize, @as(i32, @bitCast(@as(u32, 0x80000001)))));
+pub const RRF_RT_REG_DWORD: u32 = 0x00000010;
+pub const ERROR_SUCCESS: i32 = 0;
+pub extern "advapi32" fn RegGetValueW(
+    hkey: usize,
+    lpSubKey: [*:0]const u16,
+    lpValue: [*:0]const u16,
+    dwFlags: u32,
+    pdwType: ?*u32,
+    pvData: ?*anyopaque,
+    pcbData: ?*u32,
 ) callconv(.winapi) i32;
 
 pub extern "user32" fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) callconv(.winapi) ATOM;
