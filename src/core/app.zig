@@ -10,6 +10,7 @@ const tree_dump = @import("tree_dump.zig");
 const lifecycle = @import("lifecycle.zig");
 const cx_mod = @import("cx.zig");
 const keymap_mod = @import("keymap.zig");
+const keymaps = @import("keymaps.zig");
 const app_resources = @import("app_resources.zig");
 const text_mod = @import("../text/mod.zig");
 const web_host = @import("../platform/web/core_host.zig");
@@ -50,6 +51,8 @@ pub fn Config(comptime State: type) type {
         height: u32,
         limits: ResourceLimits,
         theme: *const Theme = &Theme.light,
+        /// The app's bindings. They follow `keymaps.text_default`, which every app has, so they
+        /// win over it; bind `actions.Unbind` to remove a default.
         keymap: []const Binding = &.{},
         entities: []const type = &.{},
         fonts: Fonts = .{},
@@ -336,7 +339,10 @@ pub fn App(
         pub const width = config.width;
         pub const height = config.height;
         pub const font_limits = config.limits.text.fonts;
-        pub const keymap = keymap_mod.compileBoth(config.keymap);
+        // An app that lists only its own shortcuts must not lose Backspace in its text fields,
+        // so the defaults are always present. Without a text field no box handles their
+        // actions, and the keys reach `on_key`.
+        pub const keymap = keymap_mod.compileBoth(keymaps.text_default ++ config.keymap);
         pub const shaders = shader_mod.specList(config.shaders);
         pub const menu_table = menu_mod.table(
             State,

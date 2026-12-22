@@ -311,7 +311,7 @@ holds the `ui.A11y` enums.
 | `height`     | required        | Initial height in logical pixels.                          |
 | `limits`     | required        | The `ResourceLimits` budget. There is no default.          |
 | `theme`      | `&Theme.light`  | The theme every color token resolves against.              |
-| `keymap`     | `&.{}`          | Key bindings; text fields need `keymaps.text_default`.     |
+| `keymap`     | `&.{}`          | App key bindings, added after the text editing defaults.   |
 | `entities`   | `&.{}`          | Entity types, one fixed pool each.                         |
 | `fonts`      | `.{}`           | App and mono families, and their size.                     |
 | `jobs`       | `&.{}`          | Background job types `effects.spawn` may start.            |
@@ -372,7 +372,6 @@ pub const App = gooey.App(State, render, .{
     .height = window_height,
     .limits = limits,
     .theme = &gooey.Theme.dark,
-    .keymap = gooey.keymaps.text_default,
 });
 ```
 
@@ -911,18 +910,8 @@ box on the focus path that lists its action handles it. A handled key does not r
 `TextInput`, `TextArea`, and `CodeEditor` read no keys themselves: they handle the shared
 actions `gooey.actions.Undo`, `Redo`, `Cut`, `Copy`, `Paste`, and `SelectAll`, and one
 `gooey.actions.TextCommand` action whose binding names the command, such as
-`.move_word_backward` or `.newline`. An app with text fields must add the default bindings
-to its keymap, or arrows, Backspace, and Cmd/Ctrl+Z do nothing in them:
-
-```zig
-pub const App = gooey.App(State, render, .{
-    .title = "Notes",
-    .width = 800,
-    .height = 600,
-    .limits = .small,
-    .keymap = gooey.keymaps.text_default,
-});
-```
+`.move_word_backward` or `.newline`. Every app has the default bindings,
+`gooey.keymaps.text_default`, so text fields work without a `keymap`.
 
 `text_default` holds two tables: macOS conventions (Alt+Left moves by word, Cmd+Left to the
 line start, and the Emacs keys Ctrl+A, Ctrl+E, and Ctrl+K) and Linux and Windows
@@ -932,8 +921,8 @@ a web build picks one at init from the browser's platform. `text_mac` and `text_
 tables alone. Their bindings are scoped to `keymaps.context_input`, `context_area`, and
 `context_editor`.
 
-App bindings go after the defaults, so they win. Bind an action to replace a default, and
-`gooey.actions.Unbind` to remove one, which lets the key reach `on_key`:
+Gooey adds the bindings in `Config.keymap` after the defaults, so they win. Bind an action to
+replace a default, and `gooey.actions.Unbind` to remove one, which lets the key reach `on_key`:
 
 ```zig
 const keymaps = gooey.keymaps;
@@ -945,7 +934,7 @@ pub const App = gooey.App(State, render, .{
     .width = 800,
     .height = 600,
     .limits = .small,
-    .keymap = keymaps.text_default ++ &[_]keymaps.Binding{
+    .keymap = &.{
         .{ .keys = "enter", .action = ui.action(Send), .key_context = keymaps.context_area },
         .{ .keys = "secondary-f", .action = ui.action(Find) },
         .{

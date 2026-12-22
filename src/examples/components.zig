@@ -13,7 +13,6 @@ pub const App = gooey.App(State, render, .{
     .width = 760,
     .height = 540,
     .limits = limits,
-    .keymap = gooey.keymaps.text_default,
     .fonts = .{ .mono = .{ .system = .monospace } },
 });
 

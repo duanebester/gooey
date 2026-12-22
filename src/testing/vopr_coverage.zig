@@ -24,6 +24,10 @@ const scoped_mounts_minimum = .{
     .edits_b = 10,
     .fills = 10,
     .full_refusals = 10,
+    .inserts_inside = 10,
+    .moves_left = 10,
+    .erases = 10,
+    .erases_inside = 10,
     .counter_resets = 10,
 };
 

@@ -1,7 +1,9 @@
-//! One click or insertion per settled frame. The model holds two independent eight-byte
-//! documents and one previous owner per nano input slot. Each build checks two textboxes,
-//! two engine slots and one retained counter; all scans stay within nano's frame and slab
-//! limits. No allocation, external I/O or GPU work during the replay.
+//! One click, insertion or key press per settled frame. The app sets no keymap, so Left and
+//! Backspace reach its fields only through the default text bindings. The model holds two
+//! independent eight-byte documents, one caret and one previous owner per nano input slot.
+//! Each build checks two textboxes, two engine slots and one retained counter; all scans stay
+//! within nano's frame and slab limits. No allocation, external I/O or GPU work during the
+//! replay.
 const std = @import("std");
 const gooey = @import("gooey");
 const components = @import("gooey-components");
@@ -94,7 +96,14 @@ const Draft = struct {
     }
 };
 
-const Intent = union(enum) { command: Command, tap, focus: u32, insert: u32 };
+const Intent = union(enum) {
+    command: Command,
+    tap,
+    focus: u32,
+    insert: u32,
+    move_left: u32,
+    erase: u32,
+};
 
 pub const Model = struct {
     drafts: [2]Draft = .{ .{ .visible = true }, .{} },
@@ -102,11 +111,15 @@ pub const Model = struct {
     taps: u32 = 0,
     reset_pending: bool = false,
     focused: ?u32 = null,
+    /// The focused draft's caret in bytes. A focus click puts it at the end.
+    caret: u32 = 0,
     intent: Intent = .tap,
     pending: ?Action = null,
     counts: Stats = .{},
 
-    pub const action_kinds: []const vopr.ActionKind = &.{ .pointer, .text, .tick_main, .present };
+    pub const action_kinds: []const vopr.ActionKind = &.{
+        .pointer, .key, .text, .tick_main, .present,
+    };
 
     pub const Stats = struct {
         remounts: u32 = 0,
@@ -118,6 +131,10 @@ pub const Model = struct {
         edits_b: u32 = 0,
         fills: u32 = 0,
         full_refusals: u32 = 0,
+        inserts_inside: u32 = 0,
+        moves_left: u32 = 0,
+        erases: u32 = 0,
+        erases_inside: u32 = 0,
         counter_resets: u32 = 0,
 
         pub fn format(self: *const Stats, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -147,12 +164,7 @@ pub const Model = struct {
         // Follow a focus click with an edit. After that keep rolls 0..4 available for
         // commands even when both inputs are visible, or focus can trap us at capacity.
         if (self.focused) |index| {
-            if (self.intent == .focus or roll >= 6) {
-                self.intent = .{ .insert = index };
-                const words = [_][]const u8{ "x", "12345678", "y", "é" };
-                const choices: u32 = if (index == 0) 3 else 4;
-                return .{ .text = words[vopr.choose(smith, choices, "append")] };
-            }
+            if (self.intent == .focus or roll >= 6) return self.generateEdit(smith, index);
         }
         if (roll == 5 and self.drafts[0].visible) {
             self.intent = .tap;
@@ -171,6 +183,27 @@ pub const Model = struct {
         return click(win, @tagName(command));
     }
 
+    fn generateEdit(self: *Model, smith: *std.testing.Smith, index: u32) Action {
+        assert(self.focused == index);
+        assert(self.drafts[index].visible);
+        switch (vopr.choose(smith, 4, "edit")) {
+            0 => {
+                self.intent = .{ .move_left = index };
+                return .{ .key = .{ .key = .left, .modifiers = .{} } };
+            },
+            1 => {
+                self.intent = .{ .erase = index };
+                return .{ .key = .{ .key = .delete, .modifiers = .{} } };
+            },
+            else => {
+                self.intent = .{ .insert = index };
+                const words = [_][]const u8{ "x", "12345678", "y", "é" };
+                const choices: u32 = if (index == 0) 3 else 4;
+                return .{ .text = words[vopr.choose(smith, choices, "insert")] };
+            },
+        }
+    }
+
     pub fn pendingRoom(self: *const Model) u32 {
         return @intFromBool(self.pending == null);
     }
@@ -179,6 +212,7 @@ pub const Model = struct {
         assert(self.pending == null);
         switch (self.intent) {
             .insert => assert(action == .text),
+            .move_left, .erase => assert(action == .key),
             .focus, .tap, .command => assert(action == .pointer),
         }
         self.pending = action;
@@ -188,6 +222,7 @@ pub const Model = struct {
         assert(win.phase == .idle);
         if (self.pending) |action| {
             if (action == .text) assert(self.focused != null);
+            if (action == .key) assert(self.focused != null);
         }
     }
 
@@ -195,8 +230,13 @@ pub const Model = struct {
         if (self.pending) |action| {
             self.pending = null;
             switch (self.intent) {
-                .insert => |index| self.append(index, action.text),
-                .focus => |index| self.focused = index,
+                .insert => |index| self.insert(index, action.text),
+                .move_left => |index| self.moveLeft(index),
+                .erase => |index| self.erase(index),
+                .focus => |index| {
+                    self.focused = index;
+                    self.caret = self.drafts[index].len;
+                },
                 .tap => {
                     self.focused = null;
                     self.taps += 1;
@@ -210,21 +250,57 @@ pub const Model = struct {
         if (published) self.check_build(win);
     }
 
-    fn append(self: *Model, index: u32, value: []const u8) void {
+    fn insert(self: *Model, index: u32, value: []const u8) void {
         assert(self.focused == index);
         assert(value.len > 0);
         const draft = &self.drafts[index];
+        assert(self.caret <= draft.len);
         if (draft.len == bytes_max) {
             self.counts.full_refusals += 1;
             return;
         }
         // The only multi-byte input is a single scalar, never a mixed string.
         if (value[0] >= 128 and value.len > bytes_max - draft.len) return;
-        const count = @min(value.len, bytes_max - draft.len);
-        @memcpy(draft.bytes[draft.len..][0..count], value[0..count]);
-        draft.len += @intCast(count);
+        const count: u32 = @intCast(@min(value.len, bytes_max - draft.len));
+        const tail = draft.bytes[self.caret..draft.len];
+        if (tail.len > 0) self.counts.inserts_inside += 1;
+        std.mem.copyBackwards(u8, draft.bytes[self.caret + count ..][0..tail.len], tail);
+        @memcpy(draft.bytes[self.caret..][0..count], value[0..count]);
+        draft.len += count;
+        self.caret += count;
         if (draft.len == bytes_max) self.counts.fills += 1;
         if (index == 0) self.counts.edits_a += 1 else self.counts.edits_b += 1;
+    }
+
+    fn moveLeft(self: *Model, index: u32) void {
+        const start = self.previousStart(index);
+        if (start < self.caret) self.counts.moves_left += 1;
+        self.caret = start;
+    }
+
+    fn erase(self: *Model, index: u32) void {
+        const start = self.previousStart(index);
+        if (start == self.caret) return;
+        const draft = &self.drafts[index];
+        const tail = draft.bytes[self.caret..draft.len];
+        if (tail.len > 0) self.counts.erases_inside += 1;
+        std.mem.copyForwards(u8, draft.bytes[start..][0..tail.len], tail);
+        draft.len -= self.caret - start;
+        self.caret = start;
+        self.counts.erases += 1;
+    }
+
+    /// The start of the character before the caret, or the caret at the start of the draft.
+    fn previousStart(self: *const Model, index: u32) u32 {
+        assert(self.focused == index);
+        const text = self.drafts[index].text();
+        assert(self.caret <= text.len);
+        var start = self.caret;
+        while (start > 0) {
+            start -= 1;
+            if (text[start] & 0xC0 != 0x80) break;
+        }
+        return start;
     }
 
     fn apply(self: *Model, command: Command) void {
@@ -331,7 +407,7 @@ fn click(win: *Window, name: []const u8) Action {
     const bounds = view.hits[index].bounds;
     assert(bounds.width > 0);
     assert(bounds.height > 0);
-    // Aim past all eight characters so editing is append-only, including on remount.
+    // Aim past all eight characters so the caret starts at the end, including on remount.
     return .{ .pointer = .{
         .kind = .click,
         .button = .left,

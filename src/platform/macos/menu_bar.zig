@@ -8,7 +8,8 @@
 //! sink whether the focus path handles the action and whether the entry is checked. The
 //! window's view claims a keystroke the keymap handles before AppKit offers it to the menu
 //! (`performKeyEquivalent:`), so a shortcut runs once, through the keymap, and the item's
-//! key equivalent only labels it.
+//! key equivalent only labels it. AppKit would still consume the shortcut of a disabled item,
+//! so the main menu declines it (`performKeyEquivalent`) and the key reaches `on_key`.
 
 const std = @import("std");
 const objc = @import("objc");
@@ -30,11 +31,18 @@ const modifier_shift: c_ulong = 1 << 17;
 const modifier_control: c_ulong = 1 << 18;
 const modifier_option: c_ulong = 1 << 19;
 const modifier_command: c_ulong = 1 << 20;
+const modifier_mask = modifier_shift | modifier_control | modifier_option | modifier_command;
 
 const control_state_on: isize = 1;
 const control_state_off: isize = 0;
 
 var target_class: ?objc.Class = null;
+var main_menu_class: ?objc.Class = null;
+
+const Super = extern struct { receiver: objc.c.id, class: objc.c.Class };
+
+/// `[super performKeyEquivalent:]`.
+extern "c" fn objc_msgSendSuper(super: *const Super, sel: objc.c.SEL, event: objc.c.id) bool;
 
 pub const MenuBar = struct {
     entries: []const menu.Entry,
@@ -62,7 +70,7 @@ pub const MenuBar = struct {
         assert(options.entries.len <= options.budget.item_count_max);
         assert(options.app.value != null);
         assert(options.quit_window.value != null);
-        const NSMenu = objc.getClass("NSMenu") orelse return error.ClassNotFound;
+        const main_class = try registerMainMenuClass();
         self.items = try gpa.alloc(objc.Object, options.budget.item_count_max);
         errdefer gpa.free(self.items);
         self.submenus = try gpa.alloc(objc.Object, options.budget.item_count_max);
@@ -74,9 +82,10 @@ pub const MenuBar = struct {
         errdefer self.target.release();
         const self_id: objc.c.id = @ptrCast(self);
         self.target.setInstanceVariable("_gooeyMenuBar", objc.Object.fromId(self_id));
-        self.main_menu = NSMenu.msgSend(objc.Object, "new", .{});
+        self.main_menu = main_class.msgSend(objc.Object, "new", .{});
         if (self.main_menu.value == null) return error.MenuUnavailable;
         errdefer self.main_menu.release();
+        self.main_menu.setInstanceVariable("_gooeyMenuBar", objc.Object.fromId(self_id));
         self.entries = options.entries;
         self.sink = null;
 
@@ -167,6 +176,47 @@ pub const MenuBar = struct {
         return sink.claims(sink.context, entry.action);
     }
 
+    /// Overrides `NSMenu`'s: declines a key that only disabled action items show, which
+    /// AppKit would consume without running anything. One pass over the menu's entries.
+    fn performKeyEquivalent(
+        main_menu: objc.c.id,
+        sel: objc.c.SEL,
+        event: objc.c.id,
+    ) callconv(.c) bool {
+        assert(main_menu != null);
+        assert(event != null);
+        const pointer = objc.Object.fromId(main_menu).getInstanceVariable("_gooeyMenuBar");
+        const self: *const Self = @ptrCast(@alignCast(pointer.value.?));
+        assert(self.main_menu.value == main_menu);
+        if (self.onlyDisabled(objc.Object.fromId(event))) return false;
+        const NSMenu = objc.getClass("NSMenu").?;
+        return objc_msgSendSuper(&.{ .receiver = main_menu, .class = NSMenu.value }, sel, event);
+    }
+
+    /// Whether at least one entry shows the event's shortcut and none of those can run.
+    fn onlyDisabled(self: *const Self, event: objc.Object) bool {
+        const flags = event.msgSend(c_ulong, "modifierFlags", .{}) & modifier_mask;
+        // The key's own character in the current layout, as AppKit matches equivalents.
+        const none: c_ulong = 0;
+        const string = event.msgSend(objc.Object, "charactersByApplyingModifiers:", .{none});
+        if (string.value == null) return false;
+        const bytes = string.msgSend(?[*:0]const u8, "UTF8String", .{}) orelse return false;
+        const characters = std.mem.span(bytes);
+        if (characters.len == 0) return false;
+        var disabled = false;
+        for (self.entries) |*entry| {
+            const shortcut = standardShortcut(entry.role) orelse shortcutOf(entry.keystroke);
+            if (shortcut.modifiers != flags) continue;
+            if (!std.mem.eql(u8, shortcut.characters, characters)) continue;
+            if (entry.role != .action) return false;
+            if (self.sink) |sink| {
+                if (sink.claims(sink.context, entry.action)) return false;
+            }
+            disabled = true;
+        }
+        return disabled;
+    }
+
     fn entryOf(self: *const Self, item: objc.c.id) *const menu.Entry {
         assert(item != null);
         const tag = objc.Object.fromId(item).msgSend(isize, "tag", .{});
@@ -194,6 +244,20 @@ pub const MenuBar = struct {
         }
         objc.registerClassPair(class);
         target_class = class;
+        return class;
+    }
+
+    fn registerMainMenuClass() !objc.Class {
+        if (main_menu_class) |class| return class;
+        const NSMenu = objc.getClass("NSMenu") orelse return error.ClassNotFound;
+        var class = objc.allocateClassPair(NSMenu, "GooeyMainMenu") orelse
+            return error.ClassAllocationFailed;
+        if (!class.addIvar("_gooeyMenuBar")) return error.IvarAddFailed;
+        if (!class.addMethod("performKeyEquivalent:", performKeyEquivalent)) {
+            return error.MethodAddFailed;
+        }
+        objc.registerClassPair(class);
+        main_menu_class = class;
         return class;
     }
 };
