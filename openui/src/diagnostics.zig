@@ -112,8 +112,8 @@ fn walkStatement(program: anytype, options: Options, statement: u32, list: *List
         const visit: Visit = .{ .node = entry >> 1, .value_position = entry & 1 == 1 };
         const node = program.nodes[visit.node];
         const children_in_value = checkNode(program, options, visit, statement, list);
-        const children = directChildren(program, node);
-        for (children.slice()) |child| {
+        var operands: [3]u32 = undefined;
+        for (directChildren(program, node, &operands)) |child| {
             // Each node is pushed once from its single parent, so the stack holds at most
             // the node count, which the walk buffer is sized to.
             assert(count < stack.len);
@@ -271,33 +271,26 @@ fn fromCatalog(code: catalog.Code) Code {
     return result;
 }
 
-const Children = struct {
-    buffer: [3]u32 = undefined,
-    list: []const u32 = &.{},
-    fn slice(self: *const Children) []const u32 {
-        return self.list;
-    }
-};
-
-fn directChildren(program: anytype, node: Node) Children {
-    var children: Children = .{};
-    switch (node.kind) {
-        .array, .object, .call => children.list = program.pool.children(node),
-        .unary, .member => {
-            children.buffer[0] = node.a;
-            children.list = children.buffer[0..1];
+/// Containers borrow their children from the pool; other nodes write theirs to `operands`.
+/// The caller owns `operands` because the result may point into it.
+fn directChildren(program: anytype, node: Node, operands: *[3]u32) []const u32 {
+    const children: []const u32 = switch (node.kind) {
+        .array, .object, .call => program.pool.children(node),
+        .unary, .member => children: {
+            operands[0] = node.a;
+            break :children operands[0..1];
         },
-        .binary, .index => {
-            children.buffer = .{ node.a, node.b, 0 };
-            children.list = children.buffer[0..2];
+        .binary, .index => children: {
+            operands[0..2].* = .{ node.a, node.b };
+            break :children operands[0..2];
         },
-        .ternary => {
-            children.buffer = .{ node.a, node.b, node.c };
-            children.list = children.buffer[0..3];
+        .ternary => children: {
+            operands.* = .{ node.a, node.b, node.c };
+            break :children operands[0..3];
         },
-        else => {},
-    }
-    assert(children.list.len <= program.pool.node_count);
+        else => &.{},
+    };
+    assert(children.len <= program.pool.node_count);
     return children;
 }
 
