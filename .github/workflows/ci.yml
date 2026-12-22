@@ -5,13 +5,11 @@
 #
 # Jobs:
 #   - test-linux: Run unit tests on Linux
-#   - test-macos: Run unit tests on macOS
+#   - macos: Run tests, all builds, and the benchmark smoke test on macOS
 #   - test-windows: Run Windows tests and build the examples, per renderer
 #   - build-linux: Build all optimization levels on Linux
-#   - build-macos: Build all optimization levels on macOS
 #   - build-wasm: Build WebAssembly targets
 #   - valgrind: Memory leak detection (Linux only)
-#   - bench-macos: Run every benchmark on macOS as a smoke test (no gate)
 #   - bench-ir: Instruction-count benchmark gate on PRs (Linux, not required)
 #   - zig-fmt: Code formatting check
 # =============================================================================
@@ -47,14 +45,12 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - test-linux
-      - test-macos
+      - macos
       - test-windows
       - build-linux
-      - build-macos
       - build-wasm
       - valgrind
       - zig-fmt
-      - bench-macos
     if: always()
     steps:
       - name: Determine status
@@ -134,29 +130,26 @@ jobs:
         run: zig build test -Dlinux-backend=eve
 
   # ==========================================================================
-  # macOS Tests
+  # macOS (Tests, Builds, Benchmarks)
   # ==========================================================================
-  test-macos:
-    name: Test (macOS)
-    runs-on: macos-latest
+  # One job, so a run needs one macOS runner: GitHub cancels a job that waits
+  # about 15 minutes for a runner, and every extra macOS job is another chance of
+  # that. The steps also share one checkout and one Zig cache. The first failing
+  # step ends the job. The image is pinned so benchmark results stay comparable.
+  macos:
+    name: macOS
+    runs-on: macos-26
+    # Stops a hung step. Time spent waiting for a runner does not count.
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
+      # Also restores and saves the Zig cache, so no actions/cache step is needed.
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-
-      - name: Cache Zig
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/Library/Caches/zig
-            zig-cache
-          key: zig-cache-macos-${{ hashFiles('build.zig', 'build.zig.zon') }}
-          restore-keys: |
-            zig-cache-macos-
 
       - name: Run tests
         run: zig build test
@@ -170,6 +163,34 @@ jobs:
       # backend can be analyzed from macOS with no SDK or import libraries.
       - name: Typecheck Windows backend
         run: zig build typecheck-windows
+
+      # Debug builds every example. Release modes build only the todo app,
+      # because optimizing all examples dominates the job's run time.
+      - name: Build (Debug)
+        run: zig build -Doptimize=Debug
+
+      - name: Build (ReleaseSafe)
+        run: zig build todo -Doptimize=ReleaseSafe
+
+      - name: Build (ReleaseFast)
+        run: zig build todo -Doptimize=ReleaseFast
+
+      # A smoke test: every benchmark still builds and runs against the macOS
+      # backends (CoreText, CoreGraphics). Nothing gates on its timings, which
+      # are too noisy on shared VM runners; performance regressions are gated by
+      # instruction counts in bench-ir. The uploaded results stay available for
+      # manual comparison.
+      - name: Run all benchmarks
+        id: bench
+        run: zig build bench-all -Dbench-json-dir=bench-results
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v6
+        if: always() && steps.bench.outcome != 'skipped'
+        with:
+          name: bench-macos
+          path: bench-results/
+          retention-days: 90
 
   # ==========================================================================
   # Windows Tests
@@ -256,44 +277,6 @@ jobs:
         run: zig build -Doptimize=${{ matrix.optimize }} -Dskip-shader-compile=true
 
   # ==========================================================================
-  # macOS Build (Multiple Optimization Levels)
-  # ==========================================================================
-  build-macos:
-    name: Build (macOS)
-    runs-on: macos-latest
-    needs: test-macos
-    strategy:
-      fail-fast: false
-      matrix:
-        optimize: [Debug, ReleaseSafe, ReleaseFast]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-
-      - name: Cache Zig
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/Library/Caches/zig
-            zig-cache
-          key: zig-cache-macos-${{ matrix.optimize }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
-          restore-keys: |
-            zig-cache-macos-${{ matrix.optimize }}-
-            zig-cache-macos-
-
-      # Debug builds every example. Release modes build only the todo app,
-      # because optimizing all examples dominates the job's run time.
-      - name: Build (${{ matrix.optimize }})
-        run: >-
-          zig build ${{ matrix.optimize != 'Debug' && 'todo' || '' }}
-          -Doptimize=${{ matrix.optimize }}
-
-  # ==========================================================================
   # WebAssembly Build
   # ==========================================================================
   build-wasm:
@@ -327,49 +310,6 @@ jobs:
           name: gooey-wasm
           path: zig-out/web/
           retention-days: 14
-
-  # ==========================================================================
-  # Benchmarks (macOS)
-  # ==========================================================================
-  # A smoke test: every benchmark still builds and runs against the macOS
-  # backends (CoreText, CoreGraphics). Nothing gates on its timings, which are
-  # too noisy on shared VM runners; performance regressions are gated by
-  # instruction counts in bench-ir. The uploaded results stay available for
-  # manual comparison. The image is pinned so those results stay comparable.
-  bench-macos:
-    name: Benchmarks (macOS)
-    runs-on: macos-26
-    needs: test-macos
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-
-      - name: Cache Zig
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/Library/Caches/zig
-            zig-cache
-          key: zig-cache-bench-macos-${{ hashFiles('build.zig', 'build.zig.zon') }}
-          restore-keys: |
-            zig-cache-bench-macos-
-            zig-cache-macos-
-
-      - name: Run all benchmarks
-        run: zig build bench-all -Dbench-json-dir=bench-results
-
-      - name: Upload benchmark results
-        uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: bench-macos
-          path: bench-results/
-          retention-days: 90
 
   # ==========================================================================
   # Instruction-Count Benchmark Gate (Linux, PR only)
