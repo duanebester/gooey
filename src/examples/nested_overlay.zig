@@ -44,10 +44,10 @@ pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
         .width = .fill,
         .height = .fill,
-        .background = .{ .rgba = .rgb(0.15, 0.24, 0.38) },
+        .background = .bg,
         .alignment = .center,
     } }, .{
-        ui.text("Background content", .{ .size = 28, .color = .{ .rgba = .white } }),
+        ui.text("Background content", .{ .size = 28 }),
         Modal(ModalContent){
             .key = "nested-overlay-modal",
             .open = true,
@@ -66,7 +66,7 @@ const ModalContent = struct {
             ui.text("Modal with nested Select", .{ .size = 22, .wrap = .words }),
             ui.text("Open the dropdown: its options should show above this modal.", .{
                 .size = 14,
-                .color = .{ .rgba = .rgb(0.35, 0.35, 0.4) },
+                .color = .subtext,
                 .wrap = .words,
             }),
             Select{
@@ -78,12 +78,14 @@ const ModalContent = struct {
             ui.box(.{ .key = .{ .name = "expected-area" }, .style = .{
                 .width = .fill,
                 .height = .{ .fixed = 120 },
-                .background = .{ .rgba = .rgb(1.0, 0.93, 0.72) },
+                .background = .rgb(1.0, 0.93, 0.72),
                 .padding = .all(16),
                 .corner_radius = .all(8),
             } }, .{
                 ui.text("Expected: Alpha / Bravo / Charlie overlay this yellow area.", .{
                     .size = 14,
+                    // The yellow is fixed, so its label is too.
+                    .color = .black,
                     .wrap = .words,
                 }),
             }),

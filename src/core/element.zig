@@ -139,7 +139,28 @@ pub const ColorToken = union(enum) {
     border,
     border_focus,
     link,
+    /// A color the app names, from the theme's `app_colors`. Write it as `.app(Enum.tag)`.
+    app_color: ui_theme.AppColorKey,
     rgba: Color,
+
+    pub const white: ColorToken = .{ .rgba = .white };
+    pub const black: ColorToken = .{ .rgba = .black };
+
+    /// A fixed color as 0xRRGGBB, or 0xRRGGBBAA above 0xFFFFFF. It ignores the theme.
+    pub fn hex(value: u32) ColorToken {
+        return .{ .rgba = .hex(value) };
+    }
+
+    /// A fixed color from components in 0 to 1. It ignores the theme.
+    pub fn rgb(r: f32, g: f32, b: f32) ColorToken {
+        return .{ .rgba = .rgb(r, g, b) };
+    }
+
+    /// The color `tag` names in the active theme's `app_colors`, which must hold a color
+    /// for every tag of the same enum.
+    pub fn app(comptime tag: anytype) ColorToken {
+        return .{ .app_color = comptime .of(tag) };
+    }
 
     pub fn literal(color: Color) ColorToken {
         return .{ .rgba = color };
@@ -148,6 +169,7 @@ pub const ColorToken = union(enum) {
     pub fn resolve(self: ColorToken, theme: *const Theme) Color {
         return switch (self) {
             .rgba => |color| color,
+            .app_color => |key| theme.appColor(key),
             inline else => |_, tag| @field(theme, @tagName(tag)),
         };
     }
@@ -481,7 +503,9 @@ test "color tokens resolve against the theme" {
     const literal = ColorToken.literal(Color.white).resolve(theme);
     try std.testing.expectEqual(@as(f32, 1), literal.g);
     inline for (@typeInfo(ColorToken).@"union".field_names) |name| {
-        if (comptime !std.mem.eql(u8, name, "rgba")) {
+        const payload = comptime std.mem.eql(u8, name, "rgba") or
+            std.mem.eql(u8, name, "app_color");
+        if (!payload) {
             try std.testing.expect(@hasField(Theme, name));
         }
     }

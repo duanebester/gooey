@@ -6,7 +6,6 @@ const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Effects = gooey.Effects;
 const Entity = gooey.Entity;
-const Color = ui.Color;
 const Button = components.Button;
 
 const assert = std.debug.assert;
@@ -79,20 +78,18 @@ pub const App = gooey.App(State, render, .{
 
 pub const main = App.main;
 
-const muted: Color = .rgb(0.5, 0.5, 0.5);
-
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
         .width = .fill,
         .height = .fill,
-        .background = .{ .rgba = .rgb(0.95, 0.95, 0.95) },
+        .background = .bg,
         .padding = .all(24),
         .gap = 24,
     } }, .{
         ui.text("Dynamic Counters", .{ .size = 24 }),
         ui.text("Pure state: Counter.increment/decrement bind to their entity with .entity", .{
             .size = 14,
-            .color = .{ .rgba = muted },
+            .color = .subtext,
         }),
         ControlPanel{},
         CounterGrid{},
@@ -111,7 +108,7 @@ const ControlPanel = struct {
                 .variant = .secondary,
                 .on_click = cx.on(State.removeCounter, .{}),
             },
-            ui.text(count, .{ .size = 14, .color = .{ .rgba = muted } }),
+            ui.text(count, .{ .size = 14, .color = .subtext }),
         }));
     }
 };
@@ -137,13 +134,13 @@ const CounterCard = struct {
             .style = .{
                 .padding = .all(16),
                 .gap = 8,
-                .background = .{ .rgba = .white },
+                .background = .surface,
                 .corner_radius = .all(8),
                 .width_min = 120,
                 .shadow = .{ .blur = 8, .offset_y = 4, .color = .{ .rgba = .rgba(0, 0, 0, 0.1) } },
             },
         }, .{
-            ui.text(data.label, .{ .size = 12, .color = .{ .rgba = muted } }),
+            ui.text(data.label, .{ .size = 12, .color = .subtext }),
             ui.text(count, .{ .size = 32 }),
             ui.row(.{ .gap = 8 }, .{
                 Button{
@@ -169,10 +166,10 @@ const TotalDisplay = struct {
         const text = cx.fmt("Total: {d}", .{total});
         cx.render(ui.box(.{ .style = .{
             .padding = .all(16),
-            .background = .{ .rgba = .rgb(0.2, 0.6, 0.9) },
+            .background = .primary,
             .corner_radius = .all(8),
         } }, .{
-            ui.text(text, .{ .size = 24, .color = .{ .rgba = .white } }),
+            ui.text(text, .{ .size = 24, .color = .on_primary }),
         }));
     }
 };

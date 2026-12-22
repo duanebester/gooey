@@ -68,7 +68,7 @@ pub const FrameOptions = struct {
     focused: bool,
     disabled: bool,
     border_width: f32,
-    border_color: ?Color = null,
+    border_color: ?ui.ColorToken = null,
     size: gooey.Theme.ControlSize,
     width: ui.Sizing,
     height: ui.Sizing,
@@ -79,17 +79,19 @@ pub const FrameOptions = struct {
 pub fn frame_style(theme: *const gooey.Theme, options: FrameOptions) ui.Style {
     assert(options.border_width >= 0);
     if (options.disabled) assert(!options.focused);
-    const border_color = if (options.focused)
-        theme.controlFocusColor()
-    else
-        options.border_color orelse options.colors.border;
+    const border_color: ?ui.ColorToken = color: {
+        if (options.focused) break :color .{ .rgba = theme.controlFocusColor() };
+        if (options.border_color) |color| break :color color;
+        if (options.colors.border) |color| break :color .{ .rgba = color };
+        break :color null;
+    };
     return .{
         .width = options.width,
         .height = options.height,
         .padding = options.padding,
         .background = .{ .rgba = options.colors.background },
         .border = if (border_color) |color|
-            .{ .width = options.border_width, .color = .{ .rgba = color } }
+            .{ .width = options.border_width, .color = color }
         else
             null,
         .corner_radius = .all(theme.controlMetrics(options.size).radius),

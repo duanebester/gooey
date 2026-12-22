@@ -5403,8 +5403,8 @@ test "lucide_demo builds the icon rows in view and lights the cell under the poi
     try testing.expect(sprites >= count);
     try testing.expect(sprites <= count + 3 * 16);
 
-    const hover = ui.Color.hex(0x334155);
-    const plain = ui.Color.hex(0x1e293b);
+    const hover = gooey.Theme.dark.overlay;
+    const plain = gooey.Theme.dark.surface;
     try testing.expectEqual(plain.r, lucideCellQuad(&app.window, cells[1]).?.r);
     const pointer = mouse(cells[1].x + 16, cells[1].y + 16);
     app.window.queue.push(.{ .input = .{ .mouse_moved = pointer } });
@@ -5604,11 +5604,11 @@ test "dashboard draws every chart within .standard and t switches its theme" {
     try testing.expect(triangle_meshes >= 1 + 3 + 5 + 2 + 3);
     try checkRevenueArea(frame);
 
-    try testing.expectEqual(ui.Color.hex(0x0f172a), rootFill(&app.window));
+    try testing.expectEqual(gooey.Theme.dark.bg, rootFill(&app.window));
     app.window.queue.push(.{ .input = .{ .key_down = chord(.t, .{}) } });
     app.tick(1);
     try testing.expect(!app.state.is_dark_theme);
-    try testing.expectEqual(ui.Color.hex(0xf1f5f9), rootFill(&app.window));
+    try testing.expectEqual(gooey.Theme.light.bg, rootFill(&app.window));
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }
 

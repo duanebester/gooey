@@ -5,7 +5,6 @@ const components = @import("gooey-components");
 const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Effects = gooey.Effects;
-const Color = ui.Color;
 const Button = components.Button;
 const CodeEditor = components.CodeEditor;
 const List = components.List;
@@ -268,11 +267,6 @@ fn isBinaryExtension(extension: []const u8) bool {
     }));
 }
 
-const text_color = Color.rgba(1, 1, 1, 0.95);
-const text_muted = Color.rgba(1, 1, 1, 0.6);
-const selected_background = Color.rgba(0.3, 0.5, 1.0, 0.4);
-const hover_background = Color.rgba(1, 1, 1, 0.1);
-
 pub const App = gooey.App(State, render, .{
     .title = "Code Editor",
     .on_init = State.init,
@@ -290,7 +284,7 @@ pub fn render(cx: *Cx) void {
         .height = .fill,
         .padding = .all(outer_padding),
         .gap = panel_gap,
-        .background = .{ .rgba = Color.rgb(0.08, 0.08, 0.12) },
+        .background = .bg,
     }, .{
         Sidebar{},
         EditorPanel{},
@@ -306,7 +300,7 @@ const Sidebar = struct {
         cx.render(ui.box(.{ .style = .{
             .width = .{ .fixed = sidebar_width },
             .height = .fill,
-            .background = .{ .rgba = Color.rgba(0, 0, 0, 0.3) },
+            .background = .surface,
             .corner_radius = .all(8),
             .padding = .all(8),
             .gap = 8,
@@ -319,9 +313,9 @@ const Sidebar = struct {
             ui.text(s.folderName(), .{
                 .size = 13,
                 .weight = .bold,
-                .color = .{ .rgba = text_color },
+                .color = .text,
             }),
-            ui.text(count, .{ .size = 11, .color = .{ .rgba = text_muted } }),
+            ui.text(count, .{ .size = 11, .color = .subtext }),
             List(FileRow){ .key = "files", .count = s.file_count },
         }));
     }
@@ -333,7 +327,7 @@ const FileRow = struct {
     pub const row_height: f32 = 26;
 
     const file_icon = Icon{ .path = Lucide.file };
-    const file_icon_lit = Icon{ .path = Lucide.file, .lit_color = true };
+    const file_icon_lit = Icon{ .path = Lucide.file, .on_primary = true };
 
     pub fn render(self: FileRow, cx: *Cx) void {
         const s = cx.state(State);
@@ -342,10 +336,10 @@ const FileRow = struct {
         const selected = s.selected == self.index;
         const hovered = cx.hovered(cx.id(key));
         const name = s.files[self.index].text();
-        const color = if (selected) text_color else text_muted;
-        const background = if (selected)
-            selected_background
-        else if (hovered) hover_background else Color.transparent;
+        const color: ui.ColorToken = if (selected) .on_primary else .subtext;
+        const background: ?ui.ColorToken = if (selected)
+            .primary
+        else if (hovered) .overlay else null;
         cx.render(ui.box(.{
             .key = key,
             .on_click = cx.on(State.openFile, .{ .arg = self.index }),
@@ -357,7 +351,7 @@ const FileRow = struct {
                 .padding = .{ .left = 20, .right = 8 },
                 .gap = 4,
                 .alignment = .center_cross,
-                .background = .{ .rgba = background },
+                .background = background,
                 .corner_radius = .all(4),
                 .cursor = .pointer,
             },
@@ -366,19 +360,20 @@ const FileRow = struct {
                 .width = .{ .fixed = 14 },
                 .height = .{ .fixed = 14 },
             }),
-            ui.text(name, .{ .size = 12, .color = .{ .rgba = color } }),
+            ui.text(name, .{ .size = 12, .color = color }),
         }));
     }
 };
 
 const Icon = struct {
     path: []const u8,
-    lit_color: bool = false,
+    on_primary: bool = false,
     stroke_width: f32 = 1.5,
 
     fn paint(self: *const Icon, painter: *ui.Painter) void {
         assert(self.path.len > 0);
-        const color = if (self.lit_color) text_color else text_muted;
+        const theme = painter.theme();
+        const color = if (self.on_primary) theme.on_primary else theme.subtext;
         painter.svg(self.path, painter.bounds, .{
             .fill = null,
             .stroke = color,
@@ -401,10 +396,10 @@ const EditorPanel = struct {
                 ui.text(s.selectedName(), .{
                     .size = 14,
                     .weight = .bold,
-                    .color = .{ .rgba = text_color },
+                    .color = .text,
                 }),
                 ui.box(.{ .style = .{ .width = .fill } }, .{}),
-                ui.text(language, .{ .size = 12, .color = .{ .rgba = text_muted } }),
+                ui.text(language, .{ .size = 12, .color = .subtext }),
             }),
             ui.when(s.status == .displaying_code, editorView),
             ui.when(s.status != .displaying_code, statusView),
@@ -440,7 +435,7 @@ const EditorPanel = struct {
         cx.render(ui.box(.{ .style = .{
             .width = .fill,
             .height = .fill,
-            .background = .{ .rgba = Color.rgba(0, 0, 0, 0.2) },
+            .background = .surface,
             .corner_radius = .all(8),
             .gap = 16,
             .alignment = .center,
@@ -452,7 +447,7 @@ const EditorPanel = struct {
             ui.text(s.status.message(), .{
                 .size = 16,
                 .weight = .medium,
-                .color = .{ .rgba = text_muted },
+                .color = .subtext,
             }),
         }));
     }

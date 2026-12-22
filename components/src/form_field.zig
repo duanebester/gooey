@@ -63,7 +63,7 @@ pub fn FormField(comptime Control: type) type {
             }
             if (@hasField(Control, "border_color")) {
                 if (self.error_message != null and child.border_color == null) {
-                    child.border_color = danger;
+                    child.border_color = .{ .rgba = danger };
                 }
             }
             assert(child.accessible_name != null);

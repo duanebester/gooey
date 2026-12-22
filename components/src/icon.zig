@@ -23,15 +23,17 @@ pub const Icon = struct {
         assert(std.math.isFinite(self.size));
         assert(self.size > 0);
         assert(self.size <= icon_size_max);
-        // A literal color cannot reach paint without per-frame storage; icons use theme tokens.
+        // Paint data holds only the path, so a color with a payload, literal or the app's own,
+        // cannot reach paint without per-frame storage. Icons use the theme's own tokens.
         assert(self.color != .rgba);
+        assert(self.color != .app_color);
         if (self.accessible_name) |name| assert(name.len > 0);
         const style: ui.Style = .{
             .width = .{ .fixed = self.size },
             .height = .{ .fixed = self.size },
         };
         const icon = switch (self.color) {
-            .rgba => unreachable,
+            .rgba, .app_color => unreachable,
             inline else => |_, tag| ui.paint(u8, &self.path[0], paintToken(tag), style),
         };
         if (self.accessible_name) |name| {
@@ -59,6 +61,7 @@ pub fn strokeIcon(first: *const u8, painter: *ui.Painter, color: gooey.Color) vo
 
 fn paintToken(comptime tag: std.meta.Tag(ui.ColorToken)) PaintFn {
     comptime assert(tag != .rgba);
+    comptime assert(tag != .app_color);
     return struct {
         fn paint(first: *const u8, painter: *ui.Painter) void {
             const color = @field(painter.theme(), @tagName(tag));

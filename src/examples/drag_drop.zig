@@ -106,6 +106,7 @@ pub const App = gooey.App(State, render, .{
     .width = 700,
     .height = 500,
     .limits = .small,
+    .theme = &gooey.Theme.dark,
 });
 
 pub const main = App.main;
@@ -116,12 +117,12 @@ pub fn render(cx: *Cx) void {
         .height = .fill,
         .padding = .all(32),
         .gap = 24,
-        .background = .{ .rgba = .rgb(0.12, 0.12, 0.14) },
+        .background = .bg,
     } }, .{
-        ui.text("Drag & Drop Demo", .{ .size = 28, .color = .{ .rgba = .white } }),
+        ui.text("Drag & Drop Demo", .{ .size = 28 }),
         ui.text("Drag items between the two lists", .{
             .size = 14,
-            .color = .{ .rgba = .rgb(0.6, 0.6, 0.6) },
+            .color = .subtext,
         }),
         ui.row(.{ .gap = 32 }, .{
             ItemList{ .side = .left },
@@ -152,16 +153,11 @@ const ItemList = struct {
                 .padding = .all(16),
                 .gap = 8,
                 .corner_radius = .all(12),
-                .background = .{
-                    .rgba = if (over) .rgb(0.25, 0.35, 0.45) else .rgb(0.18, 0.18, 0.2),
-                },
-                .border = .{
-                    .width = 2,
-                    .color = .{ .rgba = if (over) .rgb(0.4, 0.6, 0.9) else .rgb(0.25, 0.25, 0.28) },
-                },
+                .background = if (over) .overlay else .surface,
+                .border = .{ .width = 2, .color = if (over) .border_focus else .border },
             },
         }, .{
-            ui.text(title, .{ .size = 18, .color = .{ .rgba = .rgb(0.8, 0.8, 0.8) } }),
+            ui.text(title, .{ .size = 18 }),
             ui.box(.{ .style = .{ .height = .fill } }, .{}),
             Cards{ .ids = ids },
             ui.when(ids.len == 0, emptyState),
@@ -200,7 +196,7 @@ const Cards = struct {
                 },
             }, .{
                 DragHandle{},
-                ui.text(items[id].name, .{ .size = 16, .color = .{ .rgba = .white } }),
+                ui.text(items[id].name, .{ .size = 16, .color = .white }),
             }));
         }
     }
@@ -229,7 +225,7 @@ fn emptyState(cx: *Cx) void {
         .padding = .all(32),
         .alignment = .center,
     } }, .{
-        ui.text("Drop items here", .{ .size = 14, .color = .{ .rgba = .rgb(0.4, 0.4, 0.4) } }),
+        ui.text("Drop items here", .{ .size = 14, .color = .subtext }),
     }));
 }
 
@@ -252,7 +248,7 @@ const DragPreview = struct {
                 .shadow = .{ .blur = 12, .offset_y = 4, .color = .{ .rgba = .rgba(0, 0, 0, 0.4) } },
             },
         }, .{
-            ui.text(item.name, .{ .size = 16, .color = .{ .rgba = .white } }),
+            ui.text(item.name, .{ .size = 16, .color = .white }),
         }));
     }
 };

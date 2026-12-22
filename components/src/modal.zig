@@ -4,7 +4,6 @@ const assert = std.debug.assert;
 const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Handler = gooey.Handler;
-const Color = ui.Color;
 
 pub fn Modal(comptime Child: type) type {
     return struct {
@@ -13,15 +12,15 @@ pub fn Modal(comptime Child: type) type {
         child: Child,
         on_close: ?Handler = null,
         close_on_backdrop: bool = true,
-        backdrop: Color = Color.rgba(0, 0, 0, 0.5),
+        backdrop: ui.ColorToken = .{ .rgba = .rgba(0, 0, 0, 0.5) },
         content_max_width: ?f32 = 500,
         content_padding: f32 = 24,
-        content_background: ?Color = null,
+        content_background: ui.ColorToken = .surface,
         content_corner_radius: ?f32 = null,
         content_shadow: ?ui.Shadow = .{
             .blur = 24,
             .offset_y = 8,
-            .color = .{ .rgba = Color.rgba(0, 0, 0, 0.25) },
+            .color = .{ .rgba = .rgba(0, 0, 0, 0.25) },
         },
         accessible_name: ?[]const u8 = null,
         accessible_description: ?[]const u8 = null,
@@ -36,14 +35,13 @@ pub fn Modal(comptime Child: type) type {
             assert(self.role == .dialog or self.role == .alertdialog);
             if (!self.open) return;
             const theme = cx.theme();
-            const background = self.content_background orelse theme.surface;
             cx.render(ui.box(.{
                 .key = .{ .name = self.key },
                 .layer = .{ .kind = .modal, .anchor = .{ .window = .{} }, .clip = .escape },
                 .style = .{
                     .width = .{ .grow = 1 },
                     .height = .{ .grow = 1 },
-                    .background = .{ .rgba = self.backdrop },
+                    .background = self.backdrop,
                     .alignment = .center,
                 },
                 .a11y = .{
@@ -56,7 +54,7 @@ pub fn Modal(comptime Child: type) type {
                 .style = .{
                     .width_max = self.content_max_width,
                     .padding = .all(self.content_padding),
-                    .background = .{ .rgba = background },
+                    .background = self.content_background,
                     .corner_radius = .all(self.content_corner_radius orelse theme.radius_lg),
                     .shadow = self.content_shadow,
                 },

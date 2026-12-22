@@ -186,7 +186,7 @@ const EditorPanel = struct {
         cx.render(ui.box(.{
             .key_context = .named("Editor"),
             .actions = &.{.{ .action = ui.action(Save), .handler = cx.on(State.save, .{}) }},
-            .style = .{ .background = .{ .rgba = .rgb(0.95, 0.95, 0.95) } },
+            .style = .{ .background = .surface },
         }, .{
             TextInput{
                 .key = "editor",

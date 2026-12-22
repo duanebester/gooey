@@ -3,7 +3,7 @@ const gooey = @import("gooey");
 
 const ui = gooey.ui;
 const Cx = gooey.Cx;
-const Color = ui.Color;
+const ColorToken = ui.ColorToken;
 
 pub const State = struct {};
 
@@ -16,23 +16,22 @@ pub const App = gooey.App(State, render, .{
 
 pub const main = App.main;
 
-const blue: Color = .hex(0x3B82F6);
-const violet: Color = .hex(0x8B5CF6);
-const teal: Color = .hex(0x14B8A6);
-const amber: Color = .hex(0xF59E0B);
-const page: Color = .hex(0xF1F5F9);
-const card: Color = .hex(0xFFFFFF);
-const line: Color = .hex(0xE2E8F0);
-const hover: Color = .hex(0xEFF6FF);
-const ink: Color = .hex(0x0F172A);
-const ink_token: ui.ColorToken = .{ .rgba = ink };
-const muted: Color = .hex(0x64748B);
+const blue: ColorToken = .hex(0x3B82F6);
+const violet: ColorToken = .hex(0x8B5CF6);
+const teal: ColorToken = .hex(0x14B8A6);
+const amber: ColorToken = .hex(0xF59E0B);
+const page: ColorToken = .bg;
+const card: ColorToken = .surface;
+const line: ColorToken = .border;
+const hover: ColorToken = .overlay;
+const ink: ColorToken = .text;
+const muted: ColorToken = .subtext;
 
 pub fn render(cx: *Cx) void {
     cx.render(ui.box(.{ .style = .{
         .width = .fill,
         .height = .fill,
-        .background = .{ .rgba = page },
+        .background = page,
         .padding = .all(16),
         .gap = 12,
     } }, .{
@@ -48,21 +47,21 @@ const panel: ui.Style = .{
     .width = .fill,
     .padding = .all(14),
     .gap = 10,
-    .background = .{ .rgba = card },
-    .border = .{ .width = 1, .color = .{ .rgba = line } },
+    .background = card,
+    .border = .{ .width = 1, .color = line },
     .corner_radius = .all(10),
 };
 
 fn title(text: []const u8) ui.Text.Element {
-    return ui.text(text, .{ .size = 15, .weight = .bold, .color = .{ .rgba = ink } });
+    return ui.text(text, .{ .size = 15, .weight = .bold, .color = ink });
 }
 
 fn caption(text: []const u8) ui.Text.Element {
-    return ui.text(text, .{ .size = 12, .color = .{ .rgba = muted } });
+    return ui.text(text, .{ .size = 12, .color = muted });
 }
 
 fn label(text: []const u8) ui.Text.Element {
-    return ui.text(text, .{ .size = 13, .color = .{ .rgba = ink } });
+    return ui.text(text, .{ .size = 13, .color = ink });
 }
 
 const FormPanel = struct {
@@ -99,10 +98,10 @@ const Field = struct {
         cx.render(ui.box(.{ .style = .{
             .width = .fill,
             .padding = .symmetric(10, 7),
-            .background = .{ .rgba = page },
-            .border = .{ .width = 1, .color = .{ .rgba = line } },
+            .background = page,
+            .border = .{ .width = 1, .color = line },
             .corner_radius = .all(6),
-        } }, .{ui.text(self.text, .{ .size = 13, .wrap = .words, .color = .{ .rgba = muted } })}));
+        } }, .{ui.text(self.text, .{ .size = 13, .wrap = .words, .color = muted })}));
     }
 };
 
@@ -170,13 +169,13 @@ const TablePanel = struct {
                 .cell = .{ .row = true },
                 .padding = .{ .top = 7, .bottom = 7 },
                 .alignment = .center_cross,
-                .background = .{ .rgba = if (hovered) hover else card },
-                .border = .{ .width = 1, .color = .{ .rgba = line } },
+                .background = if (hovered) hover else card,
+                .border = .{ .width = 1, .color = line },
             } }, .{
-                ui.text(self.person.id, .{ .size = 13, .color = .{ .rgba = muted } }),
-                ui.text(self.person.name, .{ .size = 13, .wrap = .words, .color = ink_token }),
-                ui.text(self.person.team, .{ .size = 13, .color = .{ .rgba = muted } }),
-                ui.text(self.person.amount, .{ .size = 13, .weight = .bold, .color = ink_token }),
+                ui.text(self.person.id, .{ .size = 13, .color = muted }),
+                ui.text(self.person.name, .{ .size = 13, .wrap = .words, .color = ink }),
+                ui.text(self.person.team, .{ .size = 13, .color = muted }),
+                ui.text(self.person.amount, .{ .size = 13, .weight = .bold, .color = ink }),
             }));
         }
     };
@@ -187,7 +186,7 @@ const HeaderCell = struct {
 
     pub fn render(self: HeaderCell, cx: *Cx) void {
         cx.render(ui.box(.{ .style = .{ .padding = .{ .bottom = 6 } } }, .{
-            ui.text(self.text, .{ .size = 12, .weight = .bold, .color = .{ .rgba = muted } }),
+            ui.text(self.text, .{ .size = 12, .weight = .bold, .color = muted }),
         }));
     }
 };
@@ -223,7 +222,7 @@ const DashboardPanel = struct {
 
 const Card = struct {
     span: u8,
-    color: Color,
+    color: ColorToken,
     heading: []const u8,
     body: []const u8,
 
@@ -236,16 +235,16 @@ const Card = struct {
             .height = .fill,
             .padding = .all(12),
             .gap = 4,
-            .background = .{ .rgba = page },
-            .border = .{ .width = 2, .color = .{ .rgba = self.color } },
+            .background = page,
+            .border = .{ .width = 2, .color = self.color },
             .corner_radius = .all(8),
         } }, .{
             ui.text(self.heading, .{
                 .size = 12,
                 .weight = .bold,
-                .color = .{ .rgba = self.color },
+                .color = self.color,
             }),
-            ui.text(self.body, .{ .size = 15, .wrap = .words, .color = ink_token }),
+            ui.text(self.body, .{ .size = 15, .wrap = .words, .color = ink }),
         }));
     }
 };

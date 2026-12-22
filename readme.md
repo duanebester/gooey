@@ -1247,15 +1247,49 @@ as the theme check in `src/testing/goldens/core_checks.zig` does:
     }
 ```
 
-A custom theme is a `gooey.Theme` value with every color field set: `bg`, `surface`,
+Color tokens such as `.surface` and `.text` resolve against the active theme, so prefer them to
+fixed colors. When you do want a fixed color, write `.hex(0x1e66f5)`, `.rgb(0.1, 0.4, 0.9)`,
+`.white` or `.black` wherever a token goes.
+
+Build your own theme from a background, a text and a primary color. `Theme.from` derives the
+other tokens and picks readable labels. It also takes `accent`, `success`, `warning` and
+`danger`, and needs 4.5:1 contrast between `text` and `bg`:
+
+```zig
+const forest = gooey.Theme.from(.{
+    .bg = .hex(0xfbf7ef),
+    .text = .hex(0x3a2f24),
+    .primary = .hex(0x06684f),
+});
+```
+
+To change part of a theme, copy it and set fields. Its color fields are `bg`, `surface`,
 `overlay`, `primary`, `secondary`, `accent`, `success`, `warning`, `danger`, `on_primary`,
-`on_danger`, `text`, `subtext`, `muted`, `border`, and `border_focus`. `on_primary` and
+`on_danger`, `text`, `subtext`, `muted`, `border`, `border_focus`, and `link`. `on_primary` and
 `on_danger` colour text and marks drawn on those fills (primary and danger buttons, the
-checkbox's check), and `text` is drawn on `secondary` (secondary buttons); every built-in
-theme keeps all three pairs at WCAG's 4.5:1 or better, checked at comptime with
-`Theme.contrastRatio`. `radius_sm`, `radius_md`, `radius_lg`, and
-`font_size_base` have defaults. Color tokens of the same names resolve against the active
-theme, and components scale their text from `font_size_base`.
+checkbox's check), and `text` is drawn on `secondary` (secondary buttons); keep all three pairs
+at WCAG's 4.5:1 or better, which `Theme.contrastRatio` measures. `radius_sm`, `radius_md`,
+`radius_lg`, and `font_size_base` have defaults, and components scale their text from
+`font_size_base`.
+
+Name the app's own colors with an enum and give each theme a set. A missing color is a compile
+error, and `.app` follows `setTheme` as the built-in tokens do:
+
+```zig
+const Palette = enum { sidebar, bubble };
+
+const day = blk: {
+    var theme = gooey.Theme.light;
+    theme.app_colors = .of(Palette, .{ .sidebar = .hex(0xe6e9ef), .bubble = .hex(0xf6f8fe) });
+    break :blk theme;
+};
+```
+
+```zig
+ui.box(.{ .style = .{ .background = .app(Palette.bubble) } }, .{})
+```
+
+Every theme the app switches to needs the set. Using `.app` on a theme without it panics.
 
 `Config.fonts` sets the app family (`name`, null for the platform's sans-serif), the point
 size (`size`, null for `font_size_base`), and an optional second family (`mono`). The faces

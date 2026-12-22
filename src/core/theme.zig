@@ -3,6 +3,56 @@ const assert = std.debug.assert;
 
 const Color = @import("../geometry/geometry.zig").Color;
 
+/// One tag of the enum an app names its colors with. The hash tells two enums apart.
+pub const AppColorKey = struct {
+    enum_hash: u32,
+    index: u8,
+
+    pub fn of(comptime tag: anytype) AppColorKey {
+        const Tag = @TypeOf(tag);
+        if (@typeInfo(Tag) != .@"enum") {
+            @compileError("an app color is an enum tag such as Palette.sidebar, found " ++
+                @typeName(Tag));
+        }
+        const index = comptime std.mem.indexOfScalar(Tag, std.enums.values(Tag), tag).?;
+        comptime assert(index < AppColors.count_max);
+        return .{ .enum_hash = comptime enumHash(Tag), .index = index };
+    }
+
+    fn enumHash(comptime Tag: type) u32 {
+        return @truncate(std.hash.Wyhash.hash(0, @typeName(Tag)));
+    }
+};
+
+/// The colors an app adds to a theme: static storage, one color per tag of its enum.
+pub const AppColors = struct {
+    enum_hash: u32,
+    enum_name: []const u8,
+    colors: []const Color,
+
+    pub const count_max: u32 = 256;
+
+    /// `values` names a color for every tag of `Tag`; a missing one is a compile error.
+    pub fn of(
+        comptime Tag: type,
+        comptime values: std.enums.EnumFieldStruct(Tag, Color, null),
+    ) AppColors {
+        const tags = comptime std.enums.values(Tag);
+        comptime assert(tags.len > 0);
+        comptime assert(tags.len <= count_max);
+        const colors = comptime ordered: {
+            var ordered: [tags.len]Color = undefined;
+            for (tags, 0..) |tag, index| ordered[index] = @field(values, @tagName(tag));
+            break :ordered ordered;
+        };
+        return .{
+            .enum_hash = comptime AppColorKey.enumHash(Tag),
+            .enum_name = @typeName(Tag),
+            .colors = &colors,
+        };
+    }
+};
+
 pub const Theme = struct {
     bg: Color,
     surface: Color,
@@ -34,6 +84,97 @@ pub const Theme = struct {
     /// Optional static overrides. Omitted states continue to resolve from this theme.
     control_palette: ?*const ControlPalette = null,
     control_focus_fallback: ?*const ControlFocusFallback = null,
+    /// The app's own colors, read with `.app(Palette.tag)`. Give every theme the app uses a set.
+    app_colors: ?AppColors = null,
+
+    /// The colors a theme starts from. `from` derives every one left null.
+    pub const Seeds = struct {
+        bg: Color,
+        text: Color,
+        primary: Color,
+        accent: ?Color = null,
+        success: ?Color = null,
+        warning: ?Color = null,
+        danger: ?Color = null,
+    };
+
+    /// A complete theme from three to seven opaque colors. Fields can still be changed on the
+    /// result. `text` on `bg` needs WCAG's 4.5:1, so the derived surfaces stay readable.
+    pub fn from(seeds: Seeds) Theme {
+        @setEvalBranchQuota(20_000);
+        const ratio = contrastRatio(seeds.text, seeds.bg);
+        if (ratio < contrast_text_min) {
+            if (@inComptime()) @compileError("Theme.from: text on bg is below 4.5:1 contrast");
+            std.debug.panic("Theme.from: text on bg has contrast {d:.2}; it needs {d}", .{
+                ratio, contrast_text_min,
+            });
+        }
+        assert(seeds.primary.a == 1);
+        const dark_seeds = luma(seeds.bg) < luma(seeds.text);
+        const base: *const Theme = if (dark_seeds) &dark else &light;
+        const danger = seeds.danger orelse base.danger;
+        assert(danger.a == 1);
+        const secondary = readableTint(seeds.bg, seeds.text, 0.14);
+        return .{
+            .bg = seeds.bg,
+            .surface = readableTint(seeds.bg, seeds.text, 0.05),
+            .overlay = readableTint(seeds.bg, seeds.text, 0.10),
+            .primary = seeds.primary,
+            .secondary = secondary,
+            .accent = seeds.accent orelse seeds.primary,
+            .success = seeds.success orelse base.success,
+            .warning = seeds.warning orelse base.warning,
+            .danger = danger,
+            .on_primary = readableOn(seeds.primary),
+            .on_danger = readableOn(danger),
+            .text = seeds.text,
+            .subtext = mix(seeds.text, seeds.bg, 0.15),
+            .muted = mix(seeds.text, seeds.bg, 0.45),
+            .border = mix(seeds.bg, seeds.text, 0.25),
+            .border_focus = visibleOn(seeds.primary, seeds.bg, seeds.text),
+            .link = visibleOn(seeds.primary, seeds.bg, seeds.text),
+        };
+    }
+
+    /// `bg` moved toward `text` by at most `weight`, halved until `text` reads on it.
+    fn readableTint(canvas: Color, foreground: Color, weight: f32) Color {
+        assert(contrastRatio(foreground, canvas) >= contrast_text_min);
+        var step = weight;
+        for (0..8) |_| {
+            const tint = mix(canvas, foreground, step);
+            if (contrastRatio(foreground, tint) >= contrast_text_min) return tint;
+            step *= 0.5;
+        }
+        return canvas;
+    }
+
+    /// Black or white, whichever reads better on `fill`. The better one is always above 4.5:1.
+    fn readableOn(fill: Color) Color {
+        const on_white = contrastRatio(.white, fill);
+        const on_black = contrastRatio(.black, fill);
+        assert(@max(on_white, on_black) >= contrast_text_min);
+        return if (on_white >= contrast_text_min) .white else .black;
+    }
+
+    /// `color` where it reads as text on `canvas`, else `foreground`, which always does.
+    fn visibleOn(color: Color, canvas: Color, foreground: Color) Color {
+        assert(contrastRatio(foreground, canvas) >= contrast_text_min);
+        return if (contrastRatio(color, canvas) >= contrast_text_min) color else foreground;
+    }
+
+    pub fn appColor(self: *const Theme, key: AppColorKey) Color {
+        const app = self.app_colors orelse std.debug.panic(
+            "an app color was used, but the active theme has no app_colors; " ++
+                "set them on every theme the app uses",
+            .{},
+        );
+        if (app.enum_hash != key.enum_hash) {
+            std.debug.panic("an app color from another enum was used; the active theme's " ++
+                "app_colors come from {s}", .{app.enum_name});
+        }
+        assert(key.index < app.colors.len);
+        return app.colors[key.index];
+    }
 
     const ControlFocusFallback = struct {
         original_border: Color,
@@ -662,4 +803,54 @@ test "Theme black and white fills still give hover and press feedback with reada
         try testing.expect(disabled.background.a < rest.background.a);
         try testing.expect(disabled.foreground.a < rest.foreground.a);
     }
+}
+
+test "Theme.from keeps controls readable from three seeds, light, dark and extreme" {
+    // The built-in audit's ratios must hold for whatever canvas and brand color an app picks:
+    // near the 4.5:1 floor, at black and white, and for fills that need black labels.
+    const seeds = [_]Theme.Seeds{
+        .{ .bg = .white, .text = .black, .primary = .hex(0x06684f) },
+        .{ .bg = .black, .text = .white, .primary = .hex(0xffe14d) },
+        .{ .bg = .hex(0xfbf7ef), .text = .hex(0x3a2f24), .primary = .hex(0xffd166) },
+        .{ .bg = .white, .text = .hex(0x767676), .primary = .hex(0x767676) },
+        .{ .bg = .hex(0x10151f), .text = .hex(0xd8e0ee), .primary = .hex(0x101a30) },
+    };
+    for (seeds) |seed| {
+        const theme = Theme.from(seed);
+        try testing.expectEqual(seed.bg, theme.bg);
+        try testing.expectEqual(Theme.luma(seed.bg) < Theme.luma(seed.text), theme.isDark());
+        const pairs = [_][2]Color{
+            .{ theme.text, theme.surface },   .{ theme.text, theme.overlay },
+            .{ theme.text, theme.secondary }, .{ theme.on_primary, theme.primary },
+            .{ theme.link, theme.bg },        .{ theme.on_danger, theme.danger },
+        };
+        for (pairs) |pair| {
+            try testing.expect(Theme.contrastRatio(pair[0], pair[1]) >= Theme.contrast_text_min);
+        }
+        try testing.expect(Theme.contrastRatio(theme.controlFocusColor(), theme.bg) >= 3);
+    }
+    const themed = comptime Theme.from(.{
+        .bg = .white,
+        .text = .black,
+        .primary = .hex(0x06684f),
+        .danger = .hex(0xffb3b3),
+    });
+    try testing.expectEqual(Color.hex(0xffb3b3), themed.danger);
+    try testing.expectEqual(Color.black, themed.on_danger);
+}
+
+test "an app color follows the active theme and keeps its enum's order" {
+    // Sparse tag values make a tag's value differ from its position.
+    const Palette = enum(u8) { sidebar = 7, bubble = 3 };
+    const Token = @import("element.zig").ColorToken;
+    var day = Theme.light;
+    day.app_colors = .of(Palette, .{ .bubble = .hex(0xf6f8fe), .sidebar = .hex(0xe0e0e0) });
+    var night = Theme.dark;
+    night.app_colors = .of(Palette, .{ .bubble = .hex(0x223344), .sidebar = .hex(0x111111) });
+    const bubble: Token = .app(Palette.bubble);
+    const sidebar: Token = .app(Palette.sidebar);
+    try testing.expectEqual(Color.hex(0xf6f8fe), bubble.resolve(&day));
+    try testing.expectEqual(Color.hex(0x223344), bubble.resolve(&night));
+    try testing.expectEqual(Color.hex(0xe0e0e0), sidebar.resolve(&day));
+    try testing.expectEqual(@as(usize, @sizeOf(Color) + 4), @sizeOf(Token));
 }

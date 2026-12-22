@@ -5,7 +5,6 @@ const components = @import("gooey-components");
 const ui = gooey.ui;
 const Cx = gooey.Cx;
 const Effects = gooey.Effects;
-const Color = ui.Color;
 const List = components.List;
 
 const assert = std.debug.assert;
@@ -233,7 +232,7 @@ const Header = struct {
             .width = .fill,
             .width_min = table_width,
             .height = .{ .fixed = header_height },
-            .background = .{ .rgba = Color.rgba(0, 0, 0, 0.05) },
+            .background = .{ .rgba = cx.theme().text.withAlpha(0.08) },
         }, .{HeaderCells{ .sort_column = s.sort_column, .direction = s.sort_direction }}));
     }
 };
@@ -282,7 +281,7 @@ const TableRow = struct {
         assert(self.index < row_count);
         const row = &s.rows[s.order[self.index]];
         const background: ?ui.ColorToken = if (self.index % 2 == 1)
-            .{ .rgba = Color.rgba(0, 0, 0, 0.02) }
+            .{ .rgba = cx.theme().text.withAlpha(0.04) }
         else
             null;
         var id_buffer: [16]u8 = undefined;

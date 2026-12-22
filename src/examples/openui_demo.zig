@@ -142,7 +142,7 @@ pub fn render(cx: *Cx) void {
         .height = .fill,
         .padding = .all(24),
         .gap = 16,
-        .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
+        .background = .bg,
     } });
     const stats = state.reply.render(cx, .{
         .on_button = cx.on(State.press, .{ .arg = @as(u32, 0) }),
@@ -180,13 +180,13 @@ fn footer(
         length, response.len, stats.visits, bound, pressed,
     }) catch unreachable;
     cx.render(ui.row(.{ .gap = 12 }, .{
-        ui.text(status, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
+        ui.text(status, .{ .size = 12, .color = .subtext }),
         ui.box(.{
             .key = .{ .name = "replay" },
             .style = .{ .padding = .symmetric(10, 4), .corner_radius = .all(6) },
             .on_click = cx.on(State.replay, .{}),
             .focusable = true,
             .a11y = .{ .role = .button, .label = "Replay" },
-        }, .{ui.text("Replay", .{ .size = 12, .color = .{ .rgba = .rgb(0.2, 0.4, 0.9) } })}),
+        }, .{ui.text("Replay", .{ .size = 12, .color = .link })}),
     }));
 }

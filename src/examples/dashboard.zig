@@ -39,34 +39,6 @@ pub const State = struct {
         self.is_dark_theme = !self.is_dark_theme;
         effects.setTheme(if (self.is_dark_theme) &gooey.Theme.dark else &gooey.Theme.light);
     }
-
-    fn pick(self: *const State, dark: u32, light: u32) Color {
-        return Color.hex(if (self.is_dark_theme) dark else light);
-    }
-
-    fn chartTheme(self: *const State) *const charts.ChartTheme {
-        return if (self.is_dark_theme) &charts.ChartTheme.dark else &charts.ChartTheme.light;
-    }
-
-    fn background(self: *const State) Color {
-        return self.pick(0x0f172a, 0xf1f5f9);
-    }
-
-    fn card(self: *const State) Color {
-        return self.pick(0x1e293b, 0xffffff);
-    }
-
-    fn textColor(self: *const State) Color {
-        return self.pick(0xf1f5f9, 0x1e293b);
-    }
-
-    fn mutedText(self: *const State) Color {
-        return self.pick(0x94a3b8, 0x64748b);
-    }
-
-    fn grid(self: *const State) Color {
-        return self.pick(0x334155, 0xe2e8f0);
-    }
 };
 
 pub const App = gooey.App(State, render, .{
@@ -141,7 +113,6 @@ fn fillSegment(
 }
 
 pub fn render(cx: *Cx) void {
-    const state = cx.state(State);
     const toggle = cx.on(State.toggleTheme, .{});
     cx.render(ui.box(.{
         .actions = &.{.{ .action = ui.action(ToggleTheme), .handler = toggle }},
@@ -151,7 +122,7 @@ pub fn render(cx: *Cx) void {
             // The background fills the window; content keeps clear of system bars.
             .padding = cx.safeArea().plus(.all(24)),
             .gap = 20,
-            .background = .{ .rgba = state.background() },
+            .background = .bg,
         },
     }, .{ Header{}, Content{} }));
 }
@@ -168,12 +139,12 @@ const Header = struct {
                     paintBox(state, paintAccentDot, 8, 8),
                     ui.text("Analytics Dashboard", .{
                         .size = 26,
-                        .color = .{ .rgba = state.textColor() },
+                        .color = .text,
                     }),
                 }),
                 ui.text("Real-time business metrics & insights", .{
                     .size = 13,
-                    .color = .{ .rgba = state.mutedText() },
+                    .color = .subtext,
                 }),
             }),
             // Clickable too, so a touch screen without a keyboard can toggle the theme.
@@ -183,12 +154,12 @@ const Header = struct {
                 .style = .{
                     .padding = .symmetric(12, 6),
                     .corner_radius = .all(6),
-                    .background = .{ .rgba = state.card() },
+                    .background = .surface,
                 },
             }, .{
                 ui.text("[T] Toggle theme", .{
                     .size = 11,
-                    .color = .{ .rgba = state.mutedText() },
+                    .color = .subtext,
                 }),
             }),
         }));
@@ -227,13 +198,12 @@ const Section = struct {
     subtitle: []const u8,
 
     pub fn render(self: Section, cx: *Cx) void {
-        const state = cx.state(State);
         cx.render(ui.row(.{
             .gap = 8,
             .alignment = .{ .cross = .end },
         }, .{
-            ui.text(self.title, .{ .size = 15, .color = .{ .rgba = state.textColor() } }),
-            ui.text(self.subtitle, .{ .size = 11, .color = .{ .rgba = state.mutedText() } }),
+            ui.text(self.title, .{ .size = 15, .color = .text }),
+            ui.text(self.subtitle, .{ .size = 11, .color = .subtext }),
         }));
     }
 };
@@ -255,7 +225,12 @@ fn paintAccentDot(_: *const State, painter: *Painter) void {
     painter.circle(.{ bounds.x + 4, bounds.y + 4 }, 4, Palette.primary);
 }
 
-fn paintCard(state: *const State, painter: *Painter) void {
+fn chartTheme(painter: *const Painter) *const charts.ChartTheme {
+    return if (painter.theme().isDark()) &charts.ChartTheme.dark else &charts.ChartTheme.light;
+}
+
+fn paintCard(painter: *Painter) void {
+    const card = painter.theme().surface;
     const b = painter.bounds;
     const shadow: ui.Rect = .{
         .x = b.x + 2,
@@ -263,13 +238,13 @@ fn paintCard(state: *const State, painter: *Painter) void {
         .width = b.width - 2,
         .height = b.height - 2,
     };
-    charts.paint.rect(painter, shadow, 12, state.card().withAlpha(0.3));
-    charts.paint.rect(painter, b, 12, state.card());
+    charts.paint.rect(painter, shadow, 12, card.withAlpha(0.3));
+    charts.paint.rect(painter, b, 12, card);
 }
 
 const KpiPart = struct { x: f32, y: f32, width: f32, height: f32, radius: f32, color: Color };
 
-fn paintKpiRow(state: *const State, painter: *Painter) void {
+fn paintKpiRow(_: *const State, painter: *Painter) void {
     const accents = [_]Color{
         Palette.primary, Palette.secondary, Palette.warning, Palette.success,
     };
@@ -277,7 +252,7 @@ fn paintKpiRow(state: *const State, painter: *Painter) void {
     for (accents, positive, 0..) |accent, up, index| {
         const left = @as(f32, @floatFromInt(index)) * (kpi_card_width + kpi_card_gap);
         const change = if (up) Palette.success else Palette.danger;
-        paintKpiCard(state, painter, .{ .left = left, .accent = accent, .change = change });
+        paintKpiCard(painter, .{ .left = left, .accent = accent, .change = change });
     }
 }
 
@@ -286,14 +261,15 @@ const kpi_card_gap: f32 = 16;
 
 const KpiCard = struct { left: f32, accent: Color, change: Color };
 
-fn paintKpiCard(state: *const State, painter: *Painter, kpi: KpiCard) void {
+fn paintKpiCard(painter: *Painter, kpi: KpiCard) void {
     assert(kpi.left >= 0);
     const width = kpi_card_width;
     const height = painter.bounds.height - 10;
-    const card = state.card();
+    const theme = painter.theme();
+    const card = theme.surface;
     const shadow = card.withAlpha(0.3);
-    const muted = state.mutedText().withAlpha(0.25);
-    const value = state.textColor().withAlpha(0.25);
+    const muted = theme.subtext.withAlpha(0.25);
+    const value = theme.text.withAlpha(0.25);
     const pill = kpi.change.withAlpha(0.15);
     const change = kpi.change.withAlpha(0.6);
     const parts = [_]KpiPart{
@@ -317,8 +293,8 @@ fn paintKpiCard(state: *const State, painter: *Painter, kpi: KpiCard) void {
 }
 
 fn paintRevenue(state: *const State, painter: *Painter) void {
-    paintCard(state, painter);
-    const theme = state.chartTheme();
+    paintCard(painter);
+    const theme = chartTheme(painter);
     const items = [_]charts.Legend.Item{
         .initWithShape("Revenue", Palette.primary, .line),
         .initWithShape("Target", Palette.neutral_light, .line),
@@ -349,7 +325,7 @@ fn paintRevenue(state: *const State, painter: *Painter) void {
 }
 
 fn paintCategories(state: *const State, painter: *Painter) void {
-    paintCard(state, painter);
+    paintCard(painter);
     var chart = SalesChart.init(&state.categories);
     chart.width = painter.bounds.width;
     chart.height = painter.bounds.height;
@@ -359,13 +335,13 @@ fn paintCategories(state: *const State, painter: *Painter) void {
     chart.margin_left = 50;
     chart.corner_radius = 4;
     chart.bar_padding = 0.35;
-    chart.chart_theme = state.chartTheme();
+    chart.chart_theme = chartTheme(painter);
     chart.grid_opts = .{ .show_horizontal = true, .show_vertical = false };
     chart.render(painter);
 }
 
 fn paintTraffic(state: *const State, painter: *Painter) void {
-    paintCard(state, painter);
+    paintCard(painter);
     var chart = TrafficChart.init(&state.traffic);
     chart.width = painter.bounds.width;
     chart.height = painter.bounds.height - 30;
@@ -375,8 +351,8 @@ fn paintTraffic(state: *const State, painter: *Painter) void {
 }
 
 fn paintSegments(state: *const State, painter: *Painter) void {
-    paintCard(state, painter);
-    const theme = state.chartTheme();
+    paintCard(painter);
+    const theme = chartTheme(painter);
     const items = [_]charts.Legend.Item{
         .initWithShape("Premium", Palette.secondary, .circle),
         .initWithShape("Regular", Palette.primary, .circle),
@@ -420,13 +396,13 @@ fn drawLegend(
     }, items, options);
 }
 
-fn paintConversion(state: *const State, painter: *Painter) void {
-    paintCard(state, painter);
+fn paintConversion(_: *const State, painter: *Painter) void {
+    paintCard(painter);
     const conversion_percent: f32 = 3.24;
     const scale_max_percent: f32 = 10;
     const ring = [ConversionChart.slice_count_max]charts.CategoryPoint{
         .initColored("Converted", conversion_percent, Palette.success),
-        .initColored("Remaining", scale_max_percent - conversion_percent, state.grid()),
+        .initColored("Remaining", scale_max_percent - conversion_percent, painter.theme().border),
     };
     var chart = ConversionChart.init(&ring);
     chart.width = painter.bounds.width;

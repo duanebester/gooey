@@ -19,7 +19,7 @@ pub const TextInput = struct {
     /// Overrides horizontal padding and sets the minimum vertical padding.
     padding: ?f32 = null,
     border_width: f32 = 1,
-    border_color: ?Color = null,
+    border_color: ?ui.ColorToken = null,
     accessible_name: ?[]const u8 = null,
     accessible_description: ?[]const u8 = null,
     /// Not focusable, ignores input and shows the disabled colors.

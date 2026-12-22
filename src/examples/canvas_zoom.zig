@@ -110,9 +110,9 @@ const Rows = struct {
 fn paintGrid(s: *const State, painter: *ui.Painter) void {
     const bounds = painter.bounds;
     assert(s.zoom > 0);
-    painter.fill(bounds, ui.Color.rgb(0.97, 0.97, 0.99));
+    painter.fill(bounds, painter.theme().bg);
     const step = grid_cell_px * s.zoom;
-    const line_color = ui.Color.rgb(0.8, 0.82, 0.88);
+    const line_color = painter.theme().border;
     if (bounds.width / step < grid_line_count_max and bounds.height / step < grid_line_count_max) {
         var x = bounds.x + @mod(s.origin_x - bounds.x, step);
         while (x < bounds.x + bounds.width) : (x += step) {
