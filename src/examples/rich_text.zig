@@ -18,6 +18,7 @@ pub const App = gooey.App(State, render, .{
     .width = 640,
     .height = 520,
     .limits = limits,
+    .dark_theme = &gooey.Theme.dark,
     .fonts = .{ .mono = .{ .system = .monospace } },
 });
 

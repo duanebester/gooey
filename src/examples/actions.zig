@@ -70,6 +70,7 @@ pub fn AppWith(comptime modifier: Modifier) type {
         .width = 800,
         .height = 600,
         .limits = limits,
+        .dark_theme = &gooey.Theme.dark,
         .windows = &.{Inspector},
         .keymap = &.{
             .{ .keys = m ++ "-s", .action = ui.action(Save), .key_context = .named("Editor") },

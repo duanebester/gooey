@@ -19,6 +19,7 @@ pub const PORTAL_BUS_NAME = "org.freedesktop.portal.Desktop";
 pub const PORTAL_OBJECT_PATH = "/org/freedesktop/portal/desktop";
 pub const PORTAL_FILE_CHOOSER_INTERFACE = "org.freedesktop.portal.FileChooser";
 pub const PORTAL_REQUEST_INTERFACE = "org.freedesktop.portal.Request";
+pub const PORTAL_SETTINGS_INTERFACE = "org.freedesktop.portal.Settings";
 
 pub const DBusConnection = opaque {};
 pub const DBusMessage = opaque {};
@@ -70,6 +71,10 @@ pub extern fn dbus_error_is_set(err: *const DBusError) c_uint;
 
 pub extern fn dbus_bus_get_private(bus_type: c_int, err: *DBusError) ?*DBusConnection;
 pub extern fn dbus_connection_close(connection: *DBusConnection) void;
+pub extern fn dbus_connection_set_exit_on_disconnect(
+    connection: *DBusConnection,
+    exit_on_disconnect: c_uint,
+) void;
 pub extern fn dbus_connection_unref(connection: *DBusConnection) void;
 pub extern fn dbus_connection_flush(connection: *DBusConnection) void;
 pub extern fn dbus_connection_read_write(connection: *DBusConnection, timeout_milliseconds: c_int) c_uint;
@@ -167,6 +172,11 @@ pub const Connection = struct {
             dbus_connection_close(self.conn);
         }
         dbus_connection_unref(self.conn);
+    }
+
+    /// libdbus ends the process when the bus goes away unless told not to.
+    pub fn surviveDisconnect(self: *Self) void {
+        dbus_connection_set_exit_on_disconnect(self.conn, 0);
     }
 
     pub fn flush(self: *Self) void {

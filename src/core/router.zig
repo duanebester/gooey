@@ -179,6 +179,10 @@ pub fn route(window: *Window, event: *const events.Event) void {
                 window.safe_area = inset;
                 window.render_requested = true;
             },
+            .appearance => |appearance| {
+                window.themes.system = appearance;
+                window_mod.applyTheme(window);
+            },
             .close_requested => window.quit_requested = true,
         },
         .action => |command| routeAction(window, command),
@@ -1754,9 +1758,12 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     }
     if (effects.file_dialog) |request| requestDialog(window, request);
     if (effects.font_request) |request| requestFont(window, request);
-    if (effects.theme_request) |theme| {
-        window.theme = theme;
-        window.render_requested = true;
+    if (effects.theme_request) |request| {
+        window.themes.chosen = switch (request) {
+            .set => |theme| theme,
+            .follow_system => null,
+        };
+        window_mod.applyTheme(window);
     }
     if (effects.announcement) |announcement| {
         window.announcements.push(

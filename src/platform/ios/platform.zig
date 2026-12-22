@@ -127,6 +127,7 @@ fn registerViewClass() void {
     // The view has no subviews, so UIView's own layoutSubviews has nothing to lay out.
     assert(view_class.addMethod("layoutSubviews", viewLayout));
     assert(view_class.addMethod("safeAreaInsetsDidChange", viewLayout));
+    assert(view_class.addMethod("traitCollectionDidChange:", traitsDidChange));
     assert(view_class.addMethod("keyboardWillChangeFrame:", keyboardWillChangeFrame));
     addKeyboardMethods(view_class, ui_view);
     objc.registerClassPair(view_class);
@@ -309,6 +310,12 @@ fn viewLayout(view: objc.c.id, _: objc.c.SEL) callconv(.c) void {
     assert(view != null);
     const events = IosPlatform.view_events orelse return;
     events.layout(events.context);
+}
+
+/// The light or dark setting is a trait, and changing it alone runs no layout pass.
+fn traitsDidChange(view: objc.c.id, selector: objc.c.SEL, _: objc.c.id) callconv(.c) void {
+    assert(view != null);
+    viewLayout(view, selector);
 }
 
 fn appDidFinishLaunching(

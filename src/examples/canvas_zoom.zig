@@ -55,6 +55,7 @@ pub const App = gooey.App(State, render, .{
     .height = 600,
     // A phone needs a framebuffer for its 3x screen in both orientations.
     .limits = if (builtin.os.tag == .ios) .iphone_standard else .small,
+    .dark_theme = &gooey.Theme.dark,
 });
 
 pub const main = App.main;

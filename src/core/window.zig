@@ -12,6 +12,7 @@ const retained_mod = @import("retained.zig");
 const text_engine = @import("text_engine.zig");
 const clipboard_mod = @import("clipboard.zig");
 const element = @import("element.zig");
+const theme_mod = @import("theme.zig");
 const limits_mod = @import("limits.zig");
 const layout_mod = @import("../layout/layout.zig");
 const text_mod = @import("../text/mod.zig");
@@ -559,7 +560,9 @@ pub const Window = struct {
     gpa: std.mem.Allocator,
     limits: ResourceLimits,
     shaders: []const *const shader_mod.Spec,
+    /// `themes.current()`, kept here because every styled box reads it.
     theme: *const element.Theme,
+    themes: theme_mod.ThemeSelection,
     keymap: []const keymap_mod.Compiled,
     keymap_tables: keymap_mod.Tables,
     store: *handler_mod.Store,
@@ -840,6 +843,7 @@ pub const Options = struct {
     scale_factor: f32,
     limits: *const ResourceLimits,
     theme: *const element.Theme,
+    dark_theme: *const element.Theme,
     keymap: keymap_mod.Tables,
     store: *handler_mod.Store,
     resources: *AppResources,
@@ -906,6 +910,17 @@ pub fn reopen(self: *Window, kind: u8) void {
     assert(self.kind == kind);
 }
 
+/// Shows the theme `themes` now picks. Rebuilds only when that is a different one, so a system
+/// change costs nothing in an app that chose its theme.
+pub fn applyTheme(self: *Window) void {
+    self.assertPhase(.drain);
+    const theme = self.themes.current();
+    if (theme == self.theme) return;
+    self.theme = theme;
+    self.render_requested = true;
+    assert(self.theme == self.themes.current());
+}
+
 pub fn useKeymapConvention(self: *Window, convention: keymap_mod.Convention) void {
     assert(self.phase == .idle);
     self.keymap = self.keymap_tables.of(convention);
@@ -920,7 +935,8 @@ pub noinline fn initInPlace(self: *Window, gpa: std.mem.Allocator, options: *con
     const limits = options.limits;
     self.gpa = gpa;
     self.limits = limits.*;
-    self.theme = options.theme;
+    self.themes = .{ .light = options.theme, .dark = options.dark_theme };
+    self.theme = self.themes.current();
     self.keymap_tables = options.keymap;
     self.keymap = options.keymap.of(keymap_mod.native);
     self.store = options.store;

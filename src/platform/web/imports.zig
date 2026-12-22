@@ -22,6 +22,7 @@ pub fn err(comptime fmt: []const u8, args: anytype) void {
 pub extern "env" fn getCanvasWidth() u32;
 pub extern "env" fn getCanvasHeight() u32;
 pub extern "env" fn getDevicePixelRatio() f64;
+pub extern "env" fn isSystemDark() bool;
 pub extern "env" fn setCanvasSize(width: u32, height: u32) void;
 pub extern "env" fn setDocumentTitle(ptr: [*]const u8, len: u32) void;
 

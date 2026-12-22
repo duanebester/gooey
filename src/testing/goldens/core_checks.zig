@@ -3547,6 +3547,86 @@ test "setTheme reaches the next build and announcements ride exactly one frame" 
     try testing.expectEqual(@as(u32, 0), window.rendered().announcements.count);
 }
 
+/// Differs from both system themes, so a fill shows which of the three painted it.
+const chosen_theme = gooey.Theme.from(.{ .bg = .white, .text = .black, .primary = .black });
+
+const SystemThemeState = struct {
+    pub fn press(_: *SystemThemeState, effects: *Effects) void {
+        const event = effects.inputEvent() orelse return;
+        if (event.* != .key_down) return;
+        switch (event.key_down.key) {
+            .d => effects.setTheme(&chosen_theme),
+            .s => effects.followSystemTheme(),
+            else => {},
+        }
+    }
+};
+
+const SystemThemeApp = gooey.App(SystemThemeState, systemThemeRender, .{
+    .title = "System theme",
+    .width = 200,
+    .height = 100,
+    .limits = .nano,
+    .dark_theme = &gooey.Theme.dark,
+});
+
+fn systemThemeRender(cx: *Cx) void {
+    cx.render(ui.box(.{
+        .key = .{ .name = "page" },
+        .focusable = true,
+        .on_key = cx.on(SystemThemeState.press, .{}),
+        .style = .{ .width = .fill, .height = .fill, .background = .surface },
+    }, .{}));
+}
+
+test "the system appearance picks the theme until setTheme, and followSystemTheme resumes" {
+    // Each step checks the painted fill. The change to light while a theme is chosen is the
+    // one a host that stops reporting, or a window that forgets, would lose.
+    const app = try testing.allocator.create(SystemThemeApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const window = &app.window;
+    const Step = struct { event: internals.events.Event, theme: *const gooey.Theme };
+    const steps = [_]Step{
+        .{ .event = .{ .window = .{ .appearance = .light } }, .theme = &gooey.Theme.light },
+        .{ .event = .{ .window = .{ .appearance = .dark } }, .theme = &gooey.Theme.dark },
+        .{ .event = .{ .input = .{ .key_down = chord(.d, .{}) } }, .theme = &chosen_theme },
+        .{ .event = .{ .window = .{ .appearance = .light } }, .theme = &chosen_theme },
+        .{ .event = .{ .input = .{ .key_down = chord(.s, .{}) } }, .theme = &gooey.Theme.light },
+        .{ .event = .{ .window = .{ .appearance = .dark } }, .theme = &gooey.Theme.dark },
+    };
+    app.tick(0);
+    try testing.expectEqual(gooey.Theme.light.surface, firstFill(window.rendered()));
+    window.queue.push(.{ .input = .{ .key_down = chord(.tab, .{}) } });
+    app.tick(0);
+    for (steps, 1..) |step, now| {
+        window.queue.push(step.event);
+        app.tick(now);
+        try testing.expectEqual(step.theme.surface, firstFill(window.rendered()));
+        try testing.expectEqual(step.theme.bg, window.clear_color);
+    }
+
+    // Reporting the same setting again must not rebuild.
+    const frame_number = window.frame_number;
+    window.queue.push(.{ .window = .{ .appearance = .dark } });
+    app.tick(steps.len + 1);
+    try testing.expectEqual(frame_number, window.frame_number);
+}
+
+test "an app without a dark_theme keeps its theme when the system goes dark" {
+    const app = try testing.allocator.create(ThemeApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    app.tick(0);
+    const frame_number = app.window.frame_number;
+    app.window.queue.push(.{ .window = .{ .appearance = .dark } });
+    app.tick(1);
+    try testing.expectEqual(gooey.Theme.light.surface, firstFill(app.window.rendered()));
+    try testing.expectEqual(frame_number, app.window.frame_number);
+}
+
 test "keymapClaims answers from the rendered focus path" {
     const Driver = core_driver.CoreDriver(actions.AppWith(.cmd));
     const driver = try testing.allocator.create(Driver);

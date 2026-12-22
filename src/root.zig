@@ -243,6 +243,7 @@ test {
     }
     _ = @import("platform/ios/memory_budget.zig");
     if (comptime builtin.os.tag == .macos) {
+        _ = @import("platform/macos/appearance.zig");
         _ = @import("platform/macos/input_view.zig");
         _ = @import("platform/macos/metal_host.zig");
         _ = @import("platform/macos/video.zig");

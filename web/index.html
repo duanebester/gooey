@@ -71,6 +71,7 @@
 
       let device, queue, context, format;
       let wasmInstance;
+      const systemDarkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
       const handles = {
         shaderModules: new Map(),
@@ -989,6 +990,7 @@
         getCanvasWidth: () => canvas.clientWidth,
         getCanvasHeight: () => canvas.clientHeight,
         getDevicePixelRatio: () => window.devicePixelRatio || 1,
+        isSystemDark: () => systemDarkQuery.matches,
         setCanvasSize: (w, h) => {
           canvas.width = w;
           canvas.height = h;

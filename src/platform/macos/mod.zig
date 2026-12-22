@@ -6,6 +6,7 @@ pub const metal = @import("metal/metal.zig");
 
 pub const clipboard = @import("clipboard.zig");
 pub const file_dialog = @import("file_dialog.zig");
+pub const appearance = @import("appearance.zig");
 
 pub const appkit = @import("appkit.zig");
 

@@ -311,6 +311,7 @@ holds the `ui.A11y` enums.
 | `height`     | required        | Initial height in logical pixels.                          |
 | `limits`     | required        | The `ResourceLimits` budget. There is no default.          |
 | `theme`      | `&Theme.light`  | The theme every color token resolves against.              |
+| `dark_theme` | `null`          | Shown instead of `theme` while the system is in dark mode. |
 | `keymap`     | `&.{}`          | App key bindings, added after the text editing defaults.   |
 | `entities`   | `&.{}`          | Entity types, one fixed pool each.                         |
 | `fonts`      | `.{}`           | App and mono families, and their size.                     |
@@ -602,6 +603,7 @@ returns.
 | `requestRender()`, `stopPropagation()`   | Render again; stop the event from bubbling further. |
 | `openFileDialog(request)`                | Open or save dialog; see below.                     |
 | `setTheme(theme)`, `setFont(name, size)` | Switch the theme or the app font family.            |
+| `followSystemTheme()`                    | Undo `setTheme` and follow the system again.        |
 | `announce(text, politeness)`             | Ask the screen reader to speak.                     |
 | `create(T, value)`, `remove(T, handle)`  | Create or remove an entity.                         |
 | `handler(method)`                        | A root-state handler for a completion.              |
@@ -1237,7 +1239,19 @@ palette with opaque tokens:
 | `border_focus` | lavender          | `danger`    | red               |
 | `on_primary`   | base              | `on_danger` | base              |
 
-Set one in `Config` with `.theme = &gooey.Theme.dark`, or switch at run time from a handler,
+Set `dark_theme` to follow the system's light or dark setting. The app shows `theme` while the
+system is light and `dark_theme` while it is dark, and switches when the setting changes:
+
+```zig
+    .theme = &gooey.Theme.light,
+    .dark_theme = &gooey.Theme.dark,
+```
+
+This works on macOS, iOS, Windows, the web, and Linux desktops whose portal reports
+`color-scheme`. Elsewhere, and in headless runs, the setting is light. Without `dark_theme` the
+app always shows `theme`.
+
+Set a single theme with `.theme = &gooey.Theme.dark`, or switch at run time from a handler,
 as the theme check in `src/testing/goldens/core_checks.zig` does:
 
 ```zig
@@ -1246,6 +1260,9 @@ as the theme check in `src/testing/goldens/core_checks.zig` does:
         effects.announce("Dark theme", .polite);
     }
 ```
+
+`setTheme` wins over the system setting until a handler calls `effects.followSystemTheme()`.
+Both act on the window whose handler called them.
 
 Color tokens such as `.surface` and `.text` resolve against the active theme, so prefer them to
 fixed colors. When you do want a fixed color, write `.hex(0x1e66f5)`, `.rgb(0.1, 0.4, 0.9)`,
@@ -1290,6 +1307,7 @@ ui.box(.{ .style = .{ .background = .app(Palette.bubble) } }, .{})
 ```
 
 Every theme the app switches to needs the set. Using `.app` on a theme without it panics.
+`theme` and `dark_theme` must both have it, which is checked at compile time.
 
 `Config.fonts` sets the app family (`name`, null for the platform's sans-serif), the point
 size (`size`, null for `font_size_base`), and an optional second family (`mono`). The faces

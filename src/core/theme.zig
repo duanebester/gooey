@@ -53,6 +53,28 @@ pub const AppColors = struct {
     }
 };
 
+/// The system's light or dark setting.
+pub const Appearance = enum { light, dark };
+
+/// Picks the theme a window shows: the one the app chose, else the one for the system setting.
+pub const ThemeSelection = struct {
+    light: *const Theme,
+    /// Shown while the system is dark. The same as `light` for an app with a single theme.
+    dark: *const Theme,
+    chosen: ?*const Theme = null,
+    /// Hosts report changes even while `chosen` hides them, so following again is up to date.
+    /// Light until a host reports, which keeps headless runs deterministic.
+    system: Appearance = .light,
+
+    pub fn current(self: *const ThemeSelection) *const Theme {
+        if (self.chosen) |theme| return theme;
+        return switch (self.system) {
+            .light => self.light,
+            .dark => self.dark,
+        };
+    }
+};
+
 pub const Theme = struct {
     bg: Color,
     surface: Color,
