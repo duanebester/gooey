@@ -30,7 +30,7 @@ const evaluate = @import("evaluate.zig");
 const assert = std.debug.assert;
 const ui = gooey.ui;
 const Cx = gooey.Cx;
-const Color = ui.Color;
+const Theme = gooey.Theme;
 const Value = evaluate.Value;
 
 /// The renderer's capacities, from the app's `Budget.openui.render`.
@@ -373,8 +373,8 @@ fn Walker(comptime limits: Limits) type {
             const box: ui.Box = .{ .style = .{
                 .padding = .all(16),
                 .gap = 10,
-                .background = .{ .rgba = .white },
-                .border = .{ .width = 1, .color = .{ .rgba = .rgb(0.88, 0.88, 0.9) } },
+                .background = .surface,
+                .border = .{ .width = 1 },
                 .corner_radius = .all(10),
                 .width = .{ .grow = 1 },
             } };
@@ -388,18 +388,22 @@ fn Walker(comptime limits: Limits) type {
             assert(props.len == 2);
             const content = self.string(props[0]) orelse return;
             assert(content.len <= limits.text_bytes_max);
-            const color: Color = switch (self.choice(.tag, 1, props[1]) orelse 0) {
-                1 => .rgb(0.13, 0.55, 0.3),
-                2 => .rgb(0.75, 0.2, 0.2),
-                else => .rgb(0.4, 0.4, 0.45),
+            // Status hues are too light for small text on some themes. Alert colors keep the
+            // hue in the fill and border, and the label in the theme's text color.
+            const tone: Theme.AlertTone = switch (self.choice(.tag, 1, props[1]) orelse 0) {
+                1 => .success,
+                2 => .danger,
+                else => .default,
             };
+            const colors = self.cx.theme().alertColors(tone);
             if (!self.box_fits()) return;
             if (!self.claim(.{ .elements = 2, .bytes = content.len })) return;
             self.cx.render(ui.box(.{ .style = .{
                 .padding = .symmetric(8, 3),
-                .background = .{ .rgba = color.withAlpha(0.12) },
+                .background = .{ .rgba = colors.background },
+                .border = .{ .width = 1, .color = .{ .rgba = colors.border } },
                 .corner_radius = .all(6),
-            } }, .{ui.text(content, .{ .size = 12, .color = .{ .rgba = color } })}));
+            } }, .{ui.text(content, .{ .size = 12, .color = .{ .rgba = colors.foreground } })}));
         }
 
         fn emitMetric(self: *Self, props: []const Value) void {
@@ -413,7 +417,7 @@ fn Walker(comptime limits: Limits) type {
             if (!self.box_fits()) return;
             if (!self.claim(.{ .elements = 3, .bytes = label.len + value.len })) return;
             self.cx.render(ui.box(.{ .style = .{ .gap = 2, .width_min = 120 } }, .{
-                ui.text(label, .{ .size = 12, .color = .{ .rgba = .rgb(0.45, 0.45, 0.5) } }),
+                ui.text(label, .{ .size = 12 }),
                 ui.text(value, .{ .size = 28, .weight = .semibold }),
             }));
         }
@@ -422,7 +426,7 @@ fn Walker(comptime limits: Limits) type {
             assert(props.len == 3);
             assert(id < self.store.value_count);
             const label = self.string(props[0]) orelse return;
-            const primary = (self.choice(.button, 2, props[2]) orelse 0) == 0;
+            const secondary = (self.choice(.button, 2, props[2]) orelse 0) == 1;
             // A skipped button takes no ordinal, so later buttons keep theirs.
             if (!self.box_fits()) return;
             if (self.stats.buttons == self.buttons_max) {
@@ -445,22 +449,25 @@ fn Walker(comptime limits: Limits) type {
             // Keyed by ordinal too, so hover and focus stay on a button when streamed
             // components appear in other parts of the tree.
             const key: gooey.Key = .{ .index = ordinal };
-            const hovered = self.cx.hovered(self.cx.id(key));
-            const base: Color = if (primary) .rgb(0.2, 0.4, 0.9) else .rgb(0.9, 0.9, 0.93);
+            const colors = self.cx.theme().controlColors(
+                if (secondary) .secondary else .primary,
+                if (self.cx.hovered(self.cx.id(key))) .hovered else .rest,
+            );
             self.cx.render(ui.box(.{
                 .key = key,
                 .style = .{
                     .padding = .symmetric(14, 7),
-                    .background = .{ .rgba = if (hovered) base.withAlpha(0.85) else base },
+                    .background = .{ .rgba = colors.background },
+                    .border = if (colors.border) |border|
+                        .{ .width = 1, .color = .{ .rgba = border } }
+                    else
+                        null,
                     .corner_radius = .all(6),
                 },
                 .on_click = handler,
                 .focusable = handler != null,
                 .a11y = .{ .role = .button, .label = label },
-            }, .{ui.text(label, .{
-                .size = 14,
-                .color = .{ .rgba = if (primary) .white else .rgb(0.15, 0.15, 0.2) },
-            })}));
+            }, .{ui.text(label, .{ .size = 14, .color = .{ .rgba = colors.foreground } })}));
         }
 
         /// A string prop, cut at a codepoint boundary past `text_bytes_max`.
@@ -734,6 +741,53 @@ test "evaluated props render and a null required prop drops its component" {
     const stats = try harness.frame("root = Stack([Text(\"a\" + 1), Text($unset)])\n");
     try std.testing.expectEqual(@as(u32, 2), stats.visits);
     try std.testing.expectEqual(@as(u32, 0), stats.truncated);
+}
+
+// Goal: generated UI is readable on every built-in theme. Method: draw every component and
+// variant, on the page and inside a card, then compare each text's color with the nearest
+// fill behind it. Before the fix, cards were white on dark themes, under near-white text.
+test "every component's text meets AA contrast on every built-in theme" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    const themes = [_]*const Theme{
+        &.light,
+        &.dark,
+        &.catppuccin_latte,
+        &.catppuccin_macchiato,
+    };
+    for (themes) |theme| {
+        harness.app.window.theme = theme;
+        const stats = try harness.frame(
+            \\root = Stack([all, Card("Card", [all])])
+            \\all = Stack([body, head, Metric("Label", 7), tags, buttons])
+            \\body = Text("Body")
+            \\head = Text("Head", "heading")
+            \\tags = Stack([Tag("Gray"), Tag("Green", "green"), Tag("Red", "red")], "row")
+            \\buttons = Stack([Button("Primary"), Button("Secondary", null, "secondary")], "row")
+        );
+        try std.testing.expectEqual(@as(u32, 0), stats.truncated);
+        const window = &harness.app.window;
+        var text_count: u32 = 0;
+        for (window.nodes[0..window.node_count]) |*node| {
+            if (node.text.len == 0) continue;
+            text_count += 1;
+            var fill = theme.bg;
+            var parent = node.parent;
+            while (parent != gooey.internals.records.index_none) {
+                assert(parent < window.node_count);
+                if (window.nodes[parent].background) |background| {
+                    fill = background;
+                    break;
+                }
+                parent = window.nodes[parent].parent;
+            }
+            try std.testing.expect(
+                Theme.contrastRatio(node.text_color, fill) >= Theme.contrast_text_min,
+            );
+        }
+        // Nine texts on the page, nine in the card, and the card's title.
+        try std.testing.expectEqual(@as(u32, 19), text_count);
+    }
 }
 
 fn TightButtonApp(comptime hit_max: u32, comptime a11y_max: u32) type {
