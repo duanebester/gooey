@@ -1913,6 +1913,71 @@ fn thumbDragged(app: *ScrollApp) bool {
     return false;
 }
 
+const ExactFitState = struct {
+    top: f32 = 0,
+    extra: f32 = 0,
+
+    fn render(cx: *Cx) void {
+        const state = cx.state(ExactFitState);
+        const row = ui.Style{ .width = .fill, .height = .{ .fixed = 36 } };
+        const last = ui.Style{ .width = .fill, .height = .{ .fixed = 36 + state.extra } };
+        cx.render(ui.box(.{}, .{
+            ui.box(.{ .style = .{ .height = .{ .fixed = state.top } } }, .{}),
+            ui.box(.{ .key = .{ .name = "menu" }, .style = .{
+                .width = .{ .fixed = 100 },
+                .height = .{ .fixed = 3 * 36 + 2 * 2 + 2 * 4 },
+                .padding = .all(4),
+                .gap = 2,
+                .scroll = .{ .anchor = .end },
+            } }, .{
+                ui.box(.{ .style = row }, .{}),
+                ui.box(.{ .style = row }, .{}),
+                ui.box(.{ .style = last }, .{}),
+            }),
+        }));
+    }
+};
+
+test "a scroll box whose rows fit exactly has no scrollbar at any position" {
+    // A box below a fractional safe area sums its rows from a fractional origin, so f32
+    // rounding can leave the content an ulp taller than the box. One pixel more must scroll.
+    const App = gooey.App(ExactFitState, ExactFitState.render, .{
+        .title = "Exact fit",
+        .width = 300,
+        .height = 600,
+        .limits = .small,
+    });
+    const app = try testing.allocator.create(App);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 3 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    for (0..300) |step| {
+        app.state.top = @as(f32, @floatFromInt(step)) * 1.1;
+        app.window.render_requested = true;
+        for (0..3) |_| {
+            app.tick(now);
+            now += 1;
+        }
+        try testing.expect(!app.window.render_requested);
+        const scroll = exactFitScroll(&app.window);
+        try testing.expectEqual(null, scroll.track(.y));
+        try testing.expectEqual(@as(f32, 0), scroll.offset_y);
+    }
+    app.state.extra = 1;
+    app.window.render_requested = true;
+    app.tick(now);
+    try testing.expect(exactFitScroll(&app.window).track(.y) != null);
+}
+
+fn exactFitScroll(window: *internals.window.Window) *internals.window.ScrollState {
+    const frame = window.rendered();
+    for (frame.hits[0..frame.hit_count]) |*record| {
+        if (record.scroll) return window.retained.find(internals.window.ScrollState, record.id).?;
+    }
+    unreachable;
+}
+
 test "a scroll box's thumb drags and its track jumps, as 0.3.1's did" {
     const app = try testing.allocator.create(ScrollApp);
     defer testing.allocator.destroy(app);

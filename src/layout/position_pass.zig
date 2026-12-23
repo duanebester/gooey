@@ -269,8 +269,8 @@ fn resolveScrollTarget(engine: *LayoutEngine, parent_index: u32, plan: ContentPl
     else if (is_wrap) content_box.width else flow_width;
     const height = if (is_horizontal) cross_length else main_length;
     const along_x = is_horizontal and !is_wrap and !is_grid;
-    const max_x: f32 = if (scroll.horizontal) @max(0, width - content_box.width) else 0;
-    const max_y: f32 = if (scroll.vertical) @max(0, height - content_box.height) else 0;
+    const max_x: f32 = if (scroll.horizontal) scrollMax(width, content_box.width) else 0;
+    const max_y: f32 = if (scroll.vertical) scrollMax(height, content_box.height) else 0;
     var offset = scroll.scroll_offset;
     switch (scroll.target) {
         .none => unreachable,
@@ -298,6 +298,16 @@ fn resolveScrollTarget(engine: *LayoutEngine, parent_index: u32, plan: ContentPl
     scroll.target = .none;
     std.debug.assert(scroll.scroll_offset.x <= max_x);
     std.debug.assert(scroll.scroll_offset.y <= max_y);
+}
+
+/// An overflow below half a pixel is rounding, so the content fits and does not scroll.
+pub const scroll_fit_slop_px: f32 = 0.5;
+
+fn scrollMax(content_length: f32, view_length: f32) f32 {
+    std.debug.assert(content_length >= 0);
+    std.debug.assert(view_length >= 0);
+    const length = content_length - view_length;
+    return if (length > scroll_fit_slop_px) length else 0;
 }
 
 fn crossExtent(engine: *const LayoutEngine, first_child: u32, is_horizontal: bool) f32 {
