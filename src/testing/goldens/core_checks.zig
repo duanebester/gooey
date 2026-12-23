@@ -189,6 +189,108 @@ fn submitPress(app: *SubmitApp, now_ns: u64) !void {
     try testing.expectEqual(@as(u32, 0), app.window.queue.count);
 }
 
+const CopyState = struct {
+    text: []const u8 = "",
+    text_second: ?[]const u8 = null,
+    refused_count: u32 = 0,
+
+    /// Copies from a stack buffer that is overwritten before the handler returns, so a copy
+    /// that only borrowed the text would deliver the overwritten bytes.
+    pub fn copy(self: *CopyState, effects: *Effects) void {
+        var scratch: [bytes_max + 1]u8 = undefined;
+        @memcpy(scratch[0..self.text.len], self.text);
+        effects.copyText(scratch[0..self.text.len]) catch |err| switch (err) {
+            error.TextTooLong => self.refused_count += 1,
+        };
+        @memset(&scratch, '#');
+        const second = self.text_second orelse return;
+        effects.copyText(second) catch unreachable; // Every second text in the test is short.
+    }
+
+    fn render(cx: *Cx) void {
+        cx.render(ui.box(.{
+            .style = .{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 } },
+            .on_click = cx.on(CopyState.copy, .{}),
+        }, .{}));
+    }
+
+    const bytes_max = CopyApp.limits.text.input.bytes_max;
+};
+
+const CopyApp = gooey.App(CopyState, CopyState.render, .{
+    .title = "Copy",
+    .width = 200,
+    .height = 100,
+    .limits = .nano,
+});
+
+const CopiedText = struct {
+    bytes: [CopyState.bytes_max]u8 = undefined,
+    len: u32 = 0,
+    write_count: u32 = 0,
+
+    fn read(_: *anyopaque, _: []u8) u32 {
+        unreachable; // The app under test has no text field to paste into.
+    }
+
+    fn write(context: *anyopaque, value: []const u8) void {
+        const self: *CopiedText = @ptrCast(@alignCast(context));
+        assert(value.len <= self.bytes.len);
+        @memcpy(self.bytes[0..value.len], value);
+        self.len = @intCast(value.len);
+        self.write_count += 1;
+    }
+
+    fn text(self: *const CopiedText) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+// Each click runs a handler that copies. The fake platform records what reaches it, so the
+// test sees what another app would paste: whole text up to the buffer's exact size, the last
+// copy of a drain, and nothing new after a refused or an empty copy.
+test "effects.copyText puts whole text on the clipboard or refuses it" {
+    const app = try testing.allocator.create(CopyApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var copied = CopiedText{};
+    app.window.clipboard.service = .{
+        .context = &copied,
+        .read = CopiedText.read,
+        .write = CopiedText.write,
+    };
+    app.tick(0);
+
+    const longer: [CopyState.bytes_max + 1]u8 = @splat('x');
+    const full = longer[0..CopyState.bytes_max];
+    const Case = struct {
+        text: []const u8,
+        text_second: ?[]const u8 = null,
+        expected: []const u8,
+        write_count: u32,
+        refused_count: u32,
+    };
+    const cases = [_]Case{
+        .{ .text = "caf\u{e9}", .expected = "caf\u{e9}", .write_count = 1, .refused_count = 0 },
+        .{ .text = "", .expected = "caf\u{e9}", .write_count = 1, .refused_count = 0 },
+        .{ .text = full, .expected = full, .write_count = 2, .refused_count = 0 },
+        .{ .text = "a", .text_second = "b", .expected = "b", .write_count = 3, .refused_count = 0 },
+        .{ .text = &longer, .expected = "b", .write_count = 3, .refused_count = 1 },
+    };
+    for (cases, 1..) |case, step| {
+        app.state.text = case.text;
+        app.state.text_second = case.text_second;
+        app.window.queue.push(.{ .input = .{ .mouse_down = mouse(50, 50) } });
+        app.window.queue.push(.{ .input = .{ .mouse_up = mouse(50, 50) } });
+        app.tick(step);
+        try testing.expectEqualStrings(case.expected, copied.text());
+        try testing.expectEqual(case.write_count, copied.write_count);
+        try testing.expectEqual(case.refused_count, app.state.refused_count);
+    }
+    try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
+}
+
 test "menu actions on a focused text field are disabled while IME composition is active" {
     const Driver = core_driver.CoreDriver(todo.App);
     const driver = try testing.allocator.create(Driver);

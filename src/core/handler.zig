@@ -289,6 +289,8 @@ pub const Effects = struct {
 
     pub const DialogError = error{DialogBusy};
 
+    pub const CopyError = error{TextTooLong};
+
     pub const DragStart = struct { id: ElementId, started: bool };
 
     pub const PointerDrag = struct {
@@ -620,6 +622,28 @@ pub const Effects = struct {
         assert(politeness != .off);
         assert(self.announcement == null);
         self.announcement = .{ .text = text, .politeness = politeness };
+    }
+
+    /// Replaces the system clipboard's text once this drain's handlers have run. `text` is
+    /// copied now, so it may live on the handler's stack. The last copy in a drain wins,
+    /// whether it came from here or from a text field.
+    ///
+    /// The buffer is the one text fields copy through, sized to the largest `bytes_max` of the
+    /// kinds `ResourceLimits.text` reserves. Longer text is refused, because a cut link or
+    /// token looks whole. Refused and empty text leave the clipboard as it was, as Copy
+    /// without a selection does.
+    pub fn copyText(self: *Effects, text: []const u8) CopyError!void {
+        const clipboard = self.clipboard orelse std.debug.panic(
+            "effects.copyText outside a routed handler; on_init copies nothing",
+            .{},
+        );
+        assert(clipboard.buffer.len > 0);
+        if (text.len == 0) return;
+        if (text.len > clipboard.buffer.len) return error.TextTooLong;
+        // Platforms differ on invalid bytes: iOS asserts, and macOS clears the clipboard first.
+        assert(std.unicode.utf8ValidateSlice(text));
+        clipboard.write(text);
+        assert(clipboard.pending_len.? == text.len);
     }
 
     pub fn create(self: *Effects, comptime T: type, value: T) Entity(T) {
