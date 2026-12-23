@@ -53,29 +53,15 @@ jobs:
       - zig-fmt
     if: always()
     steps:
-      - name: Determine status
-        id: status
+      # Only success passes. GitHub gives a job that never got a runner the result
+      # "abandoned", which its docs do not list, so naming the bad results lets a
+      # run pass without its tests.
+      - name: Require every job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          results='${{ toJSON(needs.*.result) }}'
-          if echo "$results" | grep -qE '"(failure|cancelled)"'; then
-            echo "result=failed" >> $GITHUB_OUTPUT
-          else
-            echo "result=success" >> $GITHUB_OUTPUT
-          fi
-          {
-            echo 'results<<EOF'
-            echo "$results"
-            echo 'EOF'
-          } >> $GITHUB_OUTPUT
-
-      - name: Check for failed status
-        if: steps.status.outputs.result != 'success'
-        run: |
-          echo "One or more required jobs failed: ${{ steps.status.outputs.results }}"
-          exit 1
-
-      - name: All checks passed
-        run: echo "All required checks passed!"
+          jq 'map_values(.result)' <<< "$NEEDS"
+          jq --exit-status 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS"
 
   # ==========================================================================
   # Linux Tests
@@ -134,8 +120,9 @@ jobs:
   # ==========================================================================
   # One job, so a run needs one macOS runner: GitHub cancels a job that waits
   # about 15 minutes for a runner, and every extra macOS job is another chance of
-  # that. The steps also share one checkout and one Zig cache. The first failing
-  # step ends the job. The image is pinned so benchmark results stay comparable.
+  # that. rerun-unacquired.yml retries when it happens anyway. The steps also share
+  # one checkout and one Zig cache. The first failing step ends the job. The image
+  # is pinned so benchmark results stay comparable.
   macos:
     name: macOS
     runs-on: macos-26

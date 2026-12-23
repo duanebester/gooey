@@ -1,0 +1,58 @@
+# =============================================================================
+# Rerun jobs that never got a runner
+# =============================================================================
+# GitHub is often short of macOS runners and drops a job that waits about 15
+# minutes for one. That says nothing about the code, so this reruns the job, up
+# to two times per CI run. A run where any job failed on its own is left alone.
+#
+# GitHub starts workflow_run workflows only from the default branch, so changes
+# here take effect after they merge. This checks out and runs no pull request code.
+# =============================================================================
+
+name: Rerun unacquired jobs
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    name: Rerun
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    steps:
+      - name: Rerun jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          # Required Checks only repeats the other jobs' results.
+          jobs=$(gh api --paginate \
+            "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name != "Required Checks")
+              | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          if [ -z "$jobs" ]; then
+            echo "No job to rerun."
+            exit 0
+          fi
+          # A job cancelled by a newer push also has no runner; only the annotation
+          # tells them apart.
+          for job in $jobs; do
+            messages=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+            if ! grep -q "was not acquired by Runner" <<< "$messages"; then
+              echo "Job $job stopped for another reason; leaving the run alone."
+              exit 0
+            fi
+          done
+          gh run rerun "$RUN_ID" --failed
