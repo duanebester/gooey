@@ -1391,6 +1391,56 @@ test "an ellipsis text that does not wrap is cut at its column's width, one line
     try std.testing.expect(engine.elements.getConst(1).text_data.?.wrapped_lines == null);
 }
 
+test "a label keeps its last letter in a box sized to fit it" {
+    // The box adds its padding to the label's width and takes it off again, which in f32 can
+    // leave less than the label needs, and a label marked as cut draws without its last
+    // letter. Fractional advances reach that; whole ones never do.
+    const Font = struct {
+        advance: f32,
+
+        fn measure(
+            content: []const u8,
+            _: u16,
+            _: u16,
+            _: ?f32,
+            user_data: ?*anyopaque,
+        ) engine_mod.TextMeasurement {
+            const self: *const @This() = @ptrCast(@alignCast(user_data.?));
+            return .{
+                .width = self.advance * @as(f32, @floatFromInt(content.len)),
+                .height = 10,
+            };
+        }
+    };
+    var engine = try LayoutEngine.init(&test_capacity);
+    defer engine.deinit();
+    var font = Font{ .advance = 0 };
+    engine.setMeasureTextFn(Font.measure, &font);
+    const fit = Sizing{ .width = SizingAxis.fit(), .height = SizingAxis.fit() };
+    for (1..200) |step| {
+        font.advance = 6 + @as(f32, @floatFromInt(step)) * 0.013;
+        // One pixel short must still cut, so the allowance cannot hide a real overflow.
+        const short = Sizing{
+            .width = SizingAxis.fixed(font.advance * 3 + 24 - 1),
+            .height = SizingAxis.fit(),
+        };
+        for ([_]Sizing{ fit, short, fit, short }, 0..) |sizing, case| {
+            const wrap_mode: types.TextConfig.WrapMode = if (case < 2) .words else .none;
+            engine.beginFrame(800, 600);
+            try engine.openElement(.{ .layout = .{
+                .sizing = sizing,
+                .padding = .{ .left = 12, .right = 12, .top = 0, .bottom = 0 },
+            } });
+            try engine.text("All", .{ .font_size = 10, .wrap_mode = wrap_mode });
+            engine.closeElement();
+            try engine.endFrame();
+            const wrapped = engine.elements.getConst(1).text_data.?.wrapped_lines;
+            const cut = if (wrapped) |lines| lines[0].extent.end != .whole else false;
+            try std.testing.expectEqual(case % 2 == 1, cut);
+        }
+    }
+}
+
 test "a clamp keeps line_count_max lines and cuts the last only when text follows" {
     var engine = try LayoutEngine.init(&test_capacity);
     defer engine.deinit();

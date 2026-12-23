@@ -257,7 +257,7 @@ const frameworks = [_][]const u8{
     "CoreVideo", "CoreMedia",  "AVFoundation",
 };
 
-/// The example's root module and its gooey, components, and charts imports, for iOS.
+/// The example's root module and its gooey, components, charts, and openui imports, for iOS.
 fn addExampleModule(
     b: *std.Build,
     optimize: std.lang.Optimize,
@@ -303,6 +303,12 @@ fn addExampleModule(
         .optimize = optimize,
     });
     charts_mod.addImport("gooey", gooey_mod);
+    const openui_mod = b.createModule(.{
+        .root_source_file = b.path("openui/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    openui_mod.addImport("gooey", gooey_mod);
     return b.createModule(.{
         .root_source_file = b.path(example.source),
         .target = target,
@@ -312,6 +318,7 @@ fn addExampleModule(
             .{ .name = "gooey", .module = gooey_mod },
             .{ .name = "gooey-components", .module = components_mod },
             .{ .name = "gooey-charts", .module = charts_mod },
+            .{ .name = "gooey-openui", .module = openui_mod },
             .{ .name = "objc", .module = objc_mod },
         },
     });

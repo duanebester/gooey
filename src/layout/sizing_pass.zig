@@ -1171,9 +1171,15 @@ fn wrapElementText(engine: *LayoutEngine, index: u32) !void {
         td.container_width = max_width;
 
         const shrunk = elem.computed.sized_width < elem.computed.min_width;
-        const wrap_width = if (shrunk) @min(max_width, elem.computed.sized_width) else max_width;
+        const offered_width = if (shrunk) @min(max_width, elem.computed.sized_width) else max_width;
+        const fits = td.measured_width <= offered_width + text_fit_slop_px;
 
-        if (td.config.wrap_mode != .none and wrap_width > 0) {
+        if (td.config.wrap_mode != .none and offered_width > 0) {
+            // Words are summed one by one, so their total can also pass the measured width.
+            const wrap_width = if (fits)
+                @max(offered_width, td.measured_width + text_fit_slop_px)
+            else
+                offered_width;
             const runs = engine.runsOf(td);
             const wrap_result = try wrapText(engine, td.text, td.config, runs, wrap_width);
             std.debug.assert(wrap_result.max_line_width <= wrap_width);
@@ -1190,11 +1196,16 @@ fn wrapElementText(engine: *LayoutEngine, index: u32) !void {
                 elem.computed.sized_width = wrap_result.max_line_width;
                 elem.computed.sized_height = wrap_result.total_height;
             }
-        } else if (td.measured_width > wrap_width and !scrollsAcross(engine, elem)) {
-            try cutOneLine(engine, elem, wrap_width);
+        } else if (!fits and !scrollsAcross(engine, elem)) {
+            try cutOneLine(engine, elem, offered_width);
         }
     }
 }
+
+/// A box sized to its text adds its padding and takes it off again, which in f32 can offer an
+/// ulp less than the text measures. Without the slop that cuts the last letter, though its room
+/// is there. It is far below a visible gap.
+const text_fit_slop_px: f32 = 0.01;
 
 fn cutOneLine(engine: *LayoutEngine, elem: *LayoutElement, cut_width: f32) !void {
     const td = &elem.text_data.?;
