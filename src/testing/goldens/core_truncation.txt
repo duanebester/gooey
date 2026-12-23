@@ -38,7 +38,7 @@ packed 1560x1200@2.00 clear=#eff1f5ff
   glyphs n=12 (496.50 128.50 101.50 9.50) color=#6c6f85ff hash=6582d1e3
   glyphs n=6 (708.00 128.50 40.50 9.50) color=#4c4f69ff hash=3d8d9721
   glyphs n=8 (272.00 152.00 45.50 9.50) color=#4c4f69ff hash=6f46f6cf
-  glyphs n=11 (496.50 152.00 89.00 9.50) color=#6c6f85ff hash=17bbc0c6
+  glyphs n=12 (496.50 152.00 89.00 9.50) color=#6c6f85ff hash=a2dc0cf6
   glyphs n=5 (715.50 152.00 33.00 9.50) color=#4c4f69ff hash=5223eccd
   quad (258.00 192.80 506.00 148.80) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=10.00,10.00,10.00,10.00
   glyphs n=5 (272.00 208.00 42.00 10.50) color=#4c4f69ff hash=626c4876
@@ -96,7 +96,7 @@ packed 1560x1200@2.00 clear=#eff1f5ff
   glyphs n=12 (496.50 128.50 101.50 9.50) color=#6c6f85ff hash=6582d1e3
   glyphs n=6 (708.00 128.50 40.50 9.50) color=#4c4f69ff hash=3d8d9721
   glyphs n=8 (272.00 152.00 45.50 9.50) color=#4c4f69ff hash=6f46f6cf
-  glyphs n=11 (496.50 152.00 89.00 9.50) color=#6c6f85ff hash=17bbc0c6
+  glyphs n=12 (496.50 152.00 89.00 9.50) color=#6c6f85ff hash=a2dc0cf6
   glyphs n=5 (715.50 152.00 33.00 9.50) color=#4c4f69ff hash=5223eccd
   quad (258.00 192.80 506.00 148.80) fill=#e6e9eeff border=1.00,1.00,1.00,1.00 #9b9eb14d radius=10.00,10.00,10.00,10.00
   glyphs n=5 (272.00 208.00 42.00 10.50) color=#4c4f69ff hash=626c4876
