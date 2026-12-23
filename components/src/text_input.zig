@@ -20,6 +20,12 @@ pub const TextInput = struct {
     padding: ?f32 = null,
     border_width: f32 = 1,
     border_color: ?ui.ColorToken = null,
+    /// False inside a frame the parent draws, as `SearchInput` and `Combobox` do. The input then
+    /// draws no background, border or focus ring, which would cover the parent's border.
+    framed: bool = true,
+    /// Runs on Return, but not on the Return that ends an IME composition or on key repeat.
+    /// The handler decides whether to clear the text. Never runs while disabled.
+    on_submit: ?gooey.Handler = null,
     accessible_name: ?[]const u8 = null,
     accessible_description: ?[]const u8 = null,
     /// Not focusable, ignores input and shows the disabled colors.
@@ -60,7 +66,8 @@ pub const TextInput = struct {
             .gutter_end = 0,
         });
         engine.followHorizontal(cx, self.viewportWidth(cx, id, style.padding.left));
-        const engine_actions = text_field.text_actions(cx, InputEngine, handle);
+        var action_storage: FieldActions = undefined;
+        const field_actions = self.fieldActions(cx, handle, &action_storage);
         engine.blink(cx, focused);
         const enabled = !self.disabled;
         cx.render(ui.box(.{
@@ -72,7 +79,7 @@ pub const TextInput = struct {
             else
                 null,
             .key_context = gooey.keymaps.context_input,
-            .actions = text_field.bound_actions(&engine_actions, self.disabled),
+            .actions = text_field.bound_actions(field_actions, self.disabled),
             .style = style,
             .a11y = .{
                 .role = .textbox,
@@ -91,6 +98,26 @@ pub const TextInput = struct {
         }));
     }
 
+    const engine_action_count = gooey.ResourceLimits.text_field_handlers - 3;
+    const FieldActions = [engine_action_count + 1]ui.ActionBinding;
+
+    /// The editing actions, then `on_submit` if set. Unset, it binds nothing, so Return goes on
+    /// to `on_key` handlers around the input, as Combobox needs.
+    fn fieldActions(
+        self: *const TextInput,
+        cx: *Cx,
+        handle: anytype,
+        storage: *FieldActions,
+    ) []const ui.ActionBinding {
+        storage[0..engine_action_count].* = text_field.text_actions(cx, InputEngine, handle);
+        const handler = self.on_submit orelse return storage[0..engine_action_count];
+        storage[engine_action_count] = .{
+            .action = ui.action(gooey.actions.Submit),
+            .handler = handler,
+        };
+        return storage;
+    }
+
     fn control_style(self: *const TextInput, theme: *const gooey.Theme, options: struct {
         colors: *const gooey.Theme.ControlColors,
         focused: bool,
@@ -99,23 +126,30 @@ pub const TextInput = struct {
         assert(self.border_width >= 0);
         assert((self.padding orelse 0) >= 0);
         assert(options.line_height > 0);
+        if (!self.framed) assert(self.border_color == null);
         const metrics = theme.controlMetrics(self.size);
-        const inset_x = (self.padding orelse metrics.padding_x) + self.border_width;
-        const inset_y_min = (self.padding orelse 0) + self.border_width;
+        const border_width = if (self.framed) self.border_width else 0;
+        const inset_x = (self.padding orelse metrics.padding_x) + border_width;
+        const inset_y_min = (self.padding orelse 0) + border_width;
         // Keep the app font's full line visible, even if it exceeds the themed row.
         const height = @max(metrics.min_height, options.line_height + 2 * inset_y_min);
         const inset_y = (height - options.line_height) * 0.5;
-        return text_field.frame_style(theme, .{
+        var style = text_field.frame_style(theme, .{
             .colors = options.colors,
             .focused = options.focused,
             .disabled = self.disabled,
-            .border_width = self.border_width,
+            .border_width = border_width,
             .border_color = self.border_color,
             .size = self.size,
             .width = if (self.width) |width| .{ .fixed = width } else .{ .grow = 1 },
             .height = .{ .fixed = height },
             .padding = .symmetric(inset_x, inset_y),
         });
+        if (!self.framed) {
+            style.background = null;
+            style.border = null;
+        }
+        return style;
     }
 
     const Metrics = struct { size: u16, ascender: f32, descender: f32, line_height: f32 };

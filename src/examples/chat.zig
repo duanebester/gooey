@@ -204,6 +204,7 @@ pub fn render(cx: *Cx) void {
                 .bind = room.draft.binding(cx),
                 .placeholder = "Ask about tonight's conditions...",
                 .width = null,
+                .on_submit = cx.on(State.send, .{ .arg = list }),
             },
             Button{
                 .label = "Clear",

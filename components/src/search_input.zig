@@ -25,6 +25,8 @@ pub const SearchInput = struct {
     width: f32 = 200,
     disabled: bool = false,
     read_only: bool = false,
+    /// Runs on Return, as `TextInput.on_submit` does.
+    on_submit: ?gooey.Handler = null,
     accessible_name: ?[]const u8 = null,
     accessible_description: ?[]const u8 = null,
 
@@ -74,9 +76,10 @@ pub const SearchInput = struct {
                 .size = self.size,
                 .width = null,
                 .padding = 0,
-                .border_width = 0,
+                .framed = false,
                 .disabled = self.disabled,
                 .read_only = self.read_only,
+                .on_submit = self.on_submit,
                 .accessible_name = self.accessible_name orelse self.placeholder,
                 .accessible_description = self.accessible_description,
             },
@@ -139,6 +142,11 @@ const SearchState = struct {
 
 const TestState = struct {
     query: gooey.TextBuffer(256) = .{},
+    searches: u32 = 0,
+
+    pub fn search(self: *TestState) void {
+        self.searches += 1;
+    }
 
     fn render(cx: *Cx) void {
         const state = cx.state(@This());
@@ -147,7 +155,12 @@ const TestState = struct {
                 .key = "search",
                 .bind = state.query.binding(cx),
                 .accessible_name = "Search",
+                .on_submit = cx.on(search, .{}),
             },
+            ui.box(.{ .a11y = .{
+                .role = .status,
+                .label = cx.fmt("{d} searches", .{state.searches}),
+            } }, .{}),
         }));
     }
 };
@@ -176,5 +189,16 @@ test "a search input clears on Escape and on its clear button" {
         .{ .click = .{ .x = 179, .y = 19 } },
         .{ .expect = .{ .role = .textbox, .focused = true, .value = "" } },
         .{ .absent = .button },
+    });
+}
+
+test "Return in a search input submits and keeps the text" {
+    try gooey.testing.simulate(TestApp, 12, &.{
+        .{ .click = .{ .x = 100, .y = 18 } },
+        .{ .text = "abc" },
+        .{ .expect = .{ .role = .status, .name = "0 searches" } },
+        .{ .key = .@"return" },
+        .{ .expect = .{ .role = .status, .name = "1 searches" } },
+        .{ .expect = .{ .role = .textbox, .focused = true, .value = "abc" } },
     });
 }

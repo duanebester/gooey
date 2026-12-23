@@ -94,6 +94,101 @@ test "the IME rect query is answered synchronously from the rendered frame" {
     try testing.expectApproxEqAbs(preview.x, query.imeCursorRect().?.x, 0.001);
 }
 
+const SubmitState = struct {
+    draft: gooey.TextBuffer(64) = .{},
+    disabled: bool = false,
+    read_only: bool = false,
+    bound: bool = true,
+    submits: u32 = 0,
+    keys: u32 = 0,
+
+    pub fn submit(self: *SubmitState) void {
+        self.submits += 1;
+    }
+
+    pub fn key(self: *SubmitState, effects: *Effects) void {
+        const event = effects.inputEvent() orelse return;
+        if (event.* != .key_down) return;
+        if (event.key_down.key == .@"return") self.keys += 1;
+    }
+
+    fn render(cx: *Cx) void {
+        const state = cx.state(SubmitState);
+        cx.render(ui.box(.{ .on_key = cx.on(key, .{}) }, .{components.TextInput{
+            .key = "draft",
+            .bind = state.draft.binding(cx),
+            .disabled = state.disabled,
+            .read_only = state.read_only,
+            .on_submit = if (state.bound) cx.on(submit, .{}) else null,
+        }}));
+    }
+};
+
+const SubmitApp = gooey.App(SubmitState, SubmitState.render, .{
+    .title = "Submit",
+    .width = 300,
+    .height = 100,
+    .limits = .small,
+});
+
+test "Return submits an input once per press, never while composing or disabled" {
+    // The box around the input counts each Return that reaches it, so a press that should
+    // submit but bubbles instead, or one that does both, shows up in `keys`.
+    const app = try testing.allocator.create(SubmitApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const state = &app.state;
+    const queue = &app.window.queue;
+    const query = internals.Query{ .window = &app.window };
+    const enter = chord(.@"return", .{});
+    var held = enter;
+    held.is_repeat = true;
+    app.tick(0);
+    queue.push(.{ .input = .{ .key_down = chord(.tab, .{}) } });
+    app.tick(1);
+
+    queue.push(.{ .input = .{ .key_down = enter } });
+    queue.push(.{ .input = .{ .key_down = held } });
+    queue.push(.{ .input = .{ .key_down = chord(.keypad_enter, .{}) } });
+    app.tick(2);
+    try testing.expectEqual(@as(u32, 2), state.submits);
+    try testing.expectEqual(@as(u32, 0), state.keys);
+    // The host must not hand the swallowed repeat to the system, which would beep.
+    try testing.expect(query.keymapClaims(held));
+
+    queue.push(.{ .input = .{ .composition = .{ .text = "ni" } } });
+    app.tick(3);
+    queue.push(.{ .input = .{ .key_down = enter } });
+    app.tick(4);
+    try testing.expectEqual(@as(u32, 2), state.submits);
+    queue.push(.{ .input = .{ .composition = .{ .text = "" } } });
+    app.tick(5);
+
+    state.read_only = true;
+    try submitPress(app, 6);
+    try testing.expectEqual(@as(u32, 3), state.submits);
+    state.read_only = false;
+    state.bound = false;
+    const keys = state.keys;
+    try submitPress(app, 8);
+    try testing.expectEqual(@as(u32, 3), state.submits);
+    try testing.expectEqual(keys + 1, state.keys);
+    state.bound = true;
+    state.disabled = true;
+    try submitPress(app, 10);
+    try testing.expectEqual(@as(u32, 3), state.submits);
+}
+
+/// Shows the changed state, then presses Return.
+fn submitPress(app: *SubmitApp, now_ns: u64) !void {
+    app.window.render_requested = true;
+    app.tick(now_ns);
+    app.window.queue.push(.{ .input = .{ .key_down = chord(.@"return", .{}) } });
+    app.tick(now_ns + 1);
+    try testing.expectEqual(@as(u32, 0), app.window.queue.count);
+}
+
 test "menu actions on a focused text field are disabled while IME composition is active" {
     const Driver = core_driver.CoreDriver(todo.App);
     const driver = try testing.allocator.create(Driver);
@@ -1816,6 +1911,71 @@ fn thumbDragged(app: *ScrollApp) bool {
         if (record.quad.fill.a == 0.5 and record.quad.fill.r == 0) return true;
     }
     return false;
+}
+
+const ExactFitState = struct {
+    top: f32 = 0,
+    extra: f32 = 0,
+
+    fn render(cx: *Cx) void {
+        const state = cx.state(ExactFitState);
+        const row = ui.Style{ .width = .fill, .height = .{ .fixed = 36 } };
+        const last = ui.Style{ .width = .fill, .height = .{ .fixed = 36 + state.extra } };
+        cx.render(ui.box(.{}, .{
+            ui.box(.{ .style = .{ .height = .{ .fixed = state.top } } }, .{}),
+            ui.box(.{ .key = .{ .name = "menu" }, .style = .{
+                .width = .{ .fixed = 100 },
+                .height = .{ .fixed = 3 * 36 + 2 * 2 + 2 * 4 },
+                .padding = .all(4),
+                .gap = 2,
+                .scroll = .{ .anchor = .end },
+            } }, .{
+                ui.box(.{ .style = row }, .{}),
+                ui.box(.{ .style = row }, .{}),
+                ui.box(.{ .style = last }, .{}),
+            }),
+        }));
+    }
+};
+
+test "a scroll box whose rows fit exactly has no scrollbar at any position" {
+    // A box below a fractional safe area sums its rows from a fractional origin, so f32
+    // rounding can leave the content an ulp taller than the box. One pixel more must scroll.
+    const App = gooey.App(ExactFitState, ExactFitState.render, .{
+        .title = "Exact fit",
+        .width = 300,
+        .height = 600,
+        .limits = .small,
+    });
+    const app = try testing.allocator.create(App);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 3 });
+    defer app.deinitHeadless();
+    var now: u64 = 0;
+    for (0..300) |step| {
+        app.state.top = @as(f32, @floatFromInt(step)) * 1.1;
+        app.window.render_requested = true;
+        for (0..3) |_| {
+            app.tick(now);
+            now += 1;
+        }
+        try testing.expect(!app.window.render_requested);
+        const scroll = exactFitScroll(&app.window);
+        try testing.expectEqual(null, scroll.track(.y));
+        try testing.expectEqual(@as(f32, 0), scroll.offset_y);
+    }
+    app.state.extra = 1;
+    app.window.render_requested = true;
+    app.tick(now);
+    try testing.expect(exactFitScroll(&app.window).track(.y) != null);
+}
+
+fn exactFitScroll(window: *internals.window.Window) *internals.window.ScrollState {
+    const frame = window.rendered();
+    for (frame.hits[0..frame.hit_count]) |*record| {
+        if (record.scroll) return window.retained.find(internals.window.ScrollState, record.id).?;
+    }
+    unreachable;
 }
 
 test "a scroll box's thumb drags and its track jumps, as 0.3.1's did" {

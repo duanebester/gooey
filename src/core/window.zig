@@ -185,6 +185,13 @@ pub const ScrollState = struct {
     pub const scrollbar_room: f32 = scrollbar_size + scrollbar_padding;
     pub const scrollbar_thumb_min: f32 = 30;
     pub const end_slop_px: f32 = 0.5;
+    /// Rows that fit exactly can sum to an ulp more than the viewport. Layout's slop is wider,
+    /// so an offset it allows is never clamped here, which would redraw on every frame.
+    pub const fit_slop_px: f32 = 0.25;
+
+    comptime {
+        assert(fit_slop_px < layout_mod.position_pass.scroll_fit_slop_px);
+    }
 
     pub const Target = union(enum) {
         start,
@@ -217,12 +224,20 @@ pub const ScrollState = struct {
 
     pub fn maxX(self: *const ScrollState) f32 {
         if (!self.axes.x) return 0;
-        return @max(0, self.content_width - self.viewport.width);
+        return overflow(self.content_width, self.viewport.width);
     }
 
     pub fn maxY(self: *const ScrollState) f32 {
         if (!self.axes.y) return 0;
-        return @max(0, self.content_height - self.viewport.height);
+        return overflow(self.content_height, self.viewport.height);
+    }
+
+    /// The length to scroll. Counting rounding would draw a scrollbar beside content that fits.
+    fn overflow(content_length: f32, viewport_length: f32) f32 {
+        assert(content_length >= 0);
+        assert(viewport_length >= 0);
+        const length = content_length - viewport_length;
+        return if (length > fit_slop_px) length else 0;
     }
 
     fn max(self: *const ScrollState, axis: ScrollAxis) f32 {

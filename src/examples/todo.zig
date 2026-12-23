@@ -146,6 +146,7 @@ pub fn render(cx: *Cx) void {
                 .placeholder = "What needs doing?",
                 .bind = s.draft.binding(cx),
                 .width = null,
+                .on_submit = cx.on(State.addTodo, .{}),
             },
             Button{ .label = "Add", .on_click = cx.on(State.addTodo, .{}) },
         }),

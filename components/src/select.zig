@@ -445,11 +445,12 @@ const SelectMenu = struct {
         assert(self.offset_y > 0);
         const theme = cx.theme();
         const metrics = theme.controlMetrics(select.size);
+        const option_count: u16 = @intCast(selection.option_labels(&select.options).len);
         cx.render(ui.box(popup_box(theme, .{
             .key = self.key,
             .offset_y = self.offset_y,
             .width = select.width,
-            .height_max = menu_height_max(select.padding, metrics),
+            .height = menu_height(select.padding, metrics, @max(option_count, 1)),
             .label = select.accessible_name orelse select.placeholder,
         }), .{SelectOptions{ .select = select, .keys = self.keys }}));
     }
@@ -460,7 +461,7 @@ pub const PopupOptions = struct {
     /// The control height the popup opens below.
     offset_y: f32,
     width: f32,
-    height_max: f32,
+    height: f32,
     label: []const u8,
 };
 
@@ -469,7 +470,7 @@ pub const PopupOptions = struct {
 pub fn popup_box(theme: *const Theme, options: PopupOptions) ui.Box {
     assert(options.offset_y > 0);
     assert(options.width > 0);
-    assert(options.height_max > 0);
+    assert(options.height > 0);
     const colors = theme.controlColors(.input, .rest);
     return .{
         .key = options.key,
@@ -480,7 +481,7 @@ pub fn popup_box(theme: *const Theme, options: PopupOptions) ui.Box {
         },
         .style = .{
             .width = .{ .fixed = options.width },
-            .height_max = options.height_max,
+            .height = .{ .fixed = options.height },
             .padding = .all(menu_padding),
             .background = .{ .rgba = colors.background },
             .border = if (colors.border) |color|
@@ -496,19 +497,26 @@ pub fn popup_box(theme: *const Theme, options: PopupOptions) ui.Box {
     };
 }
 
-/// The menu fits `select_menu_rows_visible_max` rows and scrolls past them. Custom padding
-/// sizes rows to their text, so that height is estimated as the trigger's is.
-pub fn menu_height_max(padding: ?f32, metrics: Theme.ControlMetrics) f32 {
+/// The menu fits its rows up to `select_menu_rows_visible_max` and scrolls past them. The height
+/// is computed because layout gives a `.fit` box with a maximum that maximum, not its content.
+pub fn menu_height(padding: ?f32, metrics: Theme.ControlMetrics, row_count: u16) f32 {
+    assert(row_count > 0);
+    assert(row_count <= select_option_count_max);
+    const rows: f32 = @floatFromInt(@min(row_count, select_menu_rows_visible_max));
+    const height = rows * row_height(padding, metrics) + (rows - 1) * menu_row_gap +
+        menu_padding * 2;
+    assert(height > menu_padding * 2);
+    return height;
+}
+
+/// Custom padding sizes rows from the font size, as it does the trigger. Whole pixels keep the
+/// sum of the rows equal to the menu's height, so a menu that fits never scrolls.
+fn row_height(padding: ?f32, metrics: Theme.ControlMetrics) f32 {
     assert(metrics.min_height > 0);
     assert(metrics.font_size > 0);
-    const font_size: f32 = @floatFromInt(metrics.font_size);
-    const row_height = if (padding) |value| font_size + value * 1.4 + 4 else metrics.min_height;
-    const rows: f32 = select_menu_rows_visible_max;
-    const border_width = 1;
-    const height = rows * row_height + (rows - 1) * menu_row_gap +
-        (menu_padding + border_width) * 2;
-    assert(height > row_height);
-    return height;
+    const value = padding orelse return metrics.min_height;
+    assert(value >= 0);
+    return @round(@as(f32, @floatFromInt(metrics.font_size)) + value * 1.4 + 4);
 }
 
 const SelectOptions = struct {
@@ -547,11 +555,8 @@ pub fn option_row_style(theme: *const Theme, options: RowOptions) ui.Style {
     const colors = theme.controlColors(.input, options.state);
     return .{
         .width = .{ .grow = 1 },
-        .height = if (options.padding == null) .{ .fixed = metrics.min_height } else .fit,
-        .padding = if (options.padding) |value|
-            .symmetric(value, value * 0.7)
-        else
-            .symmetric(metrics.gap, 0),
+        .height = .{ .fixed = row_height(options.padding, metrics) },
+        .padding = .symmetric(options.padding orelse metrics.gap, 0),
         .background = if (options.state == .rest) null else .{ .rgba = colors.background },
         .corner_radius = .all(theme.radius_sm),
         .direction = .row,

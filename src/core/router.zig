@@ -1350,6 +1350,8 @@ fn keyToFocus(window: *Window, event: *const input.InputEvent) void {
     if (debugger.routeKey(window, event)) return;
     if (event.* == .key_down and !focusComposing(window)) {
         if (findAction(window, &event.key_down)) |found| {
+            // A held Return submits once, as it presses a focused button once.
+            if (found.action == actions.submit and event.key_down.is_repeat) return;
             var effects = handler_mod.Effects.init(event, found.id);
             effects.action = found.action;
             effects.action_arg = found.arg;
