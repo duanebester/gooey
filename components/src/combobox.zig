@@ -97,7 +97,7 @@ pub const Combobox = struct {
                 .size = self.size,
                 .width = null,
                 .padding = 0,
-                .border_width = 0,
+                .framed = false,
                 .disabled = self.disabled,
                 .accessible_name = name,
             },
@@ -352,7 +352,8 @@ const ComboboxMenu = struct {
             .key = self.key,
             .offset_y = self.offset_y,
             .width = combobox.width,
-            .height_max = select.menu_height_max(null, metrics),
+            // The empty message takes the place of one row.
+            .height = select.menu_height(null, metrics, @max(self.state.match_count, 1)),
             .label = combobox.accessible_name orelse combobox.placeholder,
         });
         if (self.state.match_count == 0) {
@@ -362,7 +363,10 @@ const ComboboxMenu = struct {
             const colors = theme.controlColors(.input, .rest);
             assert(colors.foreground.a == 1);
             cx.render(ui.box(box, .{ui.box(.{ .style = .{
-                .padding = .symmetric(metrics.gap, metrics.gap),
+                .height = .{ .fixed = metrics.min_height },
+                .padding = .symmetric(metrics.gap, 0),
+                .direction = .row,
+                .alignment = .{ .main = .start, .cross = .center },
             } }, .{ui.text(combobox.empty_text, .{
                 .size = metrics.font_size,
                 .color = .{ .rgba = colors.foreground },
@@ -538,6 +542,19 @@ test "a combobox with no matches shows an empty list and chooses nothing" {
         .{ .key = .escape },
         .{ .absent = .listbox },
         .{ .expect = .{ .role = .textbox, .value = "zz" } },
+    });
+}
+
+// The popup starts 4 px below the 36 px field. One match makes it 44 px tall, so (100, 120) is
+// outside it and closes the list. A popup as tall as its row limit would keep that click.
+test "a combobox list is only as tall as its matches" {
+    try gooey.testing.simulate(TestApp, 13, &.{
+        .{ .click = .{ .x = 40, .y = 18 } },
+        .{ .text = "Ban" },
+        .{ .expect = .{ .role = .listbox } },
+        .{ .click = .{ .x = 100, .y = 120 } },
+        .{ .absent = .listbox },
+        .{ .expect = .{ .role = .status, .value = "none" } },
     });
 }
 
