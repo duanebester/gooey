@@ -435,15 +435,16 @@ pub fn render(cx: *Cx) void {
         .height = .fill,
         .padding = cx.safeArea().plus(.all(24)),
         .gap = 16,
-        .background = .{ .rgba = .rgb(0.96, 0.96, 0.97) },
+        .background = .bg,
     } }, .{
-        ui.text("Todos", .{ .size = 28, .color = .{ .rgba = .rgb(0.1, 0.1, 0.15) } }),
+        ui.text("Todos", .{ .size = 28 }),
         ui.row(.{ .width = .fill, .gap = 8, .alignment = .center_cross }, .{
             TextInput{
                 .key = "new-todo",
                 .placeholder = "What needs doing?",
                 .bind = s.draft.binding(cx),
                 .width = null,
+                .on_submit = cx.on(State.addTodo, .{}),
             },
             Button{ .label = "Add", .on_click = cx.on(State.addTodo, .{}) },
         }),
@@ -468,7 +469,7 @@ const row_style: ui.Style = .{
     .gap = 12,
     .alignment = .center_cross,
     .padding = .all(10),
-    .background = .{ .rgba = ui.Color.white },
+    .background = .surface,
     .corner_radius = .all(8),
 };
 
@@ -477,14 +478,16 @@ const TodoRow = struct {
 
     pub fn render(self: TodoRow, cx: *Cx) void {
         const todo = self.todo;
-        const color = if (todo.done) ui.Color.rgb(0.6, 0.6, 0.6) else ui.Color.rgb(0.1, 0.1, 0.1);
+        const color: ui.ColorToken = if (todo.done) .muted else .text;
         cx.render(ui.box(.{ .key = .{ .index = todo.id }, .style = row_style }, .{
             Checkbox{
                 .checked = todo.done,
+                // Small matches the small Delete button so both share the 32 px row.
+                .size = .small,
                 .on_click = cx.on(State.toggle, .{ .arg = todo.id }),
                 .accessible_name = todo.text(),
             },
-            ui.text(todo.text(), .{ .size = 16, .color = .{ .rgba = color } }),
+            ui.text(todo.text(), .{ .size = 16, .color = color }),
             spacer,
             Button{
                 .label = "Delete",
@@ -915,6 +918,11 @@ actions `gooey.actions.Undo`, `Redo`, `Cut`, `Copy`, `Paste`, and `SelectAll`, a
 `.move_word_backward` or `.newline`. Every app has the default bindings,
 `gooey.keymaps.text_default`, so text fields work without a `keymap`.
 
+Return in a `TextInput` or `SearchInput` runs `gooey.actions.Submit`, which calls the field's
+`on_submit`. Holding the key submits once, and the Return that ends an IME composition does not
+submit. A field without `on_submit` lets the key reach `on_key`. In a `TextArea`, Return adds a
+line; bind it as shown below to send instead.
+
 `text_default` holds two tables: macOS conventions (Alt+Left moves by word, Cmd+Left to the
 line start, and the Emacs keys Ctrl+A, Ctrl+E, and Ctrl+K) and Linux and Windows
 conventions (Ctrl+Left moves by word, Ctrl+Backspace deletes a word, Home and End reach the
@@ -1138,7 +1146,7 @@ import-ban` fails if `components/` or `charts/` reference `gooey.internals`. Imp
 | `ContextMenu(Child)` | Right-click and Shift+F10 menu of `MenuItem` rows over `child`         |
 | `Modal(Child)`  | Dialog over a backdrop on a modal layer                                     |
 | `List(Row)`     | Virtual list that builds only visible rows                                  |
-| `TextInput`     | Single-line input bound to an app-owned `TextBuffer`                        |
+| `TextInput`     | Single-line input bound to a `TextBuffer`; `on_submit` runs on Return       |
 | `TextArea`      | Multi-line input; `width = null` fills the parent; needs `limits.text.area` |
 | `CodeEditor`    | Line numbers, status bar, Tab indent; needs `limits.text.editor`            |
 | `Lucide`        | SVG data for every Lucide icon, for `Painter.svg`                           |

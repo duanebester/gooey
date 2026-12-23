@@ -7,12 +7,12 @@ const Color = ui.Color;
 const InputEngine = gooey.InputEngine;
 
 // Selection can change between two keys in one drain. The router checks it at dispatch.
-// The field budget also reserves one key handler and one pointer handler.
+// The field budget also reserves a key handler, a pointer handler, and a submit handler.
 pub fn text_actions(
     cx: *Cx,
     comptime Engine: type,
     handle: anytype,
-) [gooey.ResourceLimits.text_field_handlers - 2]ui.ActionBinding {
+) [gooey.ResourceLimits.text_field_handlers - 3]ui.ActionBinding {
     const handler = cx.on(Engine.onAction, .{ .entity = handle });
     return .{
         .{ .action = ui.action(gooey.actions.TextCommand), .handler = handler },

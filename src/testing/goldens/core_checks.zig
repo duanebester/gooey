@@ -94,6 +94,101 @@ test "the IME rect query is answered synchronously from the rendered frame" {
     try testing.expectApproxEqAbs(preview.x, query.imeCursorRect().?.x, 0.001);
 }
 
+const SubmitState = struct {
+    draft: gooey.TextBuffer(64) = .{},
+    disabled: bool = false,
+    read_only: bool = false,
+    bound: bool = true,
+    submits: u32 = 0,
+    keys: u32 = 0,
+
+    pub fn submit(self: *SubmitState) void {
+        self.submits += 1;
+    }
+
+    pub fn key(self: *SubmitState, effects: *Effects) void {
+        const event = effects.inputEvent() orelse return;
+        if (event.* != .key_down) return;
+        if (event.key_down.key == .@"return") self.keys += 1;
+    }
+
+    fn render(cx: *Cx) void {
+        const state = cx.state(SubmitState);
+        cx.render(ui.box(.{ .on_key = cx.on(key, .{}) }, .{components.TextInput{
+            .key = "draft",
+            .bind = state.draft.binding(cx),
+            .disabled = state.disabled,
+            .read_only = state.read_only,
+            .on_submit = if (state.bound) cx.on(submit, .{}) else null,
+        }}));
+    }
+};
+
+const SubmitApp = gooey.App(SubmitState, SubmitState.render, .{
+    .title = "Submit",
+    .width = 300,
+    .height = 100,
+    .limits = .small,
+});
+
+test "Return submits an input once per press, never while composing or disabled" {
+    // The box around the input counts each Return that reaches it, so a press that should
+    // submit but bubbles instead, or one that does both, shows up in `keys`.
+    const app = try testing.allocator.create(SubmitApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    const state = &app.state;
+    const queue = &app.window.queue;
+    const query = internals.Query{ .window = &app.window };
+    const enter = chord(.@"return", .{});
+    var held = enter;
+    held.is_repeat = true;
+    app.tick(0);
+    queue.push(.{ .input = .{ .key_down = chord(.tab, .{}) } });
+    app.tick(1);
+
+    queue.push(.{ .input = .{ .key_down = enter } });
+    queue.push(.{ .input = .{ .key_down = held } });
+    queue.push(.{ .input = .{ .key_down = chord(.keypad_enter, .{}) } });
+    app.tick(2);
+    try testing.expectEqual(@as(u32, 2), state.submits);
+    try testing.expectEqual(@as(u32, 0), state.keys);
+    // The host must not hand the swallowed repeat to the system, which would beep.
+    try testing.expect(query.keymapClaims(held));
+
+    queue.push(.{ .input = .{ .composition = .{ .text = "ni" } } });
+    app.tick(3);
+    queue.push(.{ .input = .{ .key_down = enter } });
+    app.tick(4);
+    try testing.expectEqual(@as(u32, 2), state.submits);
+    queue.push(.{ .input = .{ .composition = .{ .text = "" } } });
+    app.tick(5);
+
+    state.read_only = true;
+    try submitPress(app, 6);
+    try testing.expectEqual(@as(u32, 3), state.submits);
+    state.read_only = false;
+    state.bound = false;
+    const keys = state.keys;
+    try submitPress(app, 8);
+    try testing.expectEqual(@as(u32, 3), state.submits);
+    try testing.expectEqual(keys + 1, state.keys);
+    state.bound = true;
+    state.disabled = true;
+    try submitPress(app, 10);
+    try testing.expectEqual(@as(u32, 3), state.submits);
+}
+
+/// Shows the changed state, then presses Return.
+fn submitPress(app: *SubmitApp, now_ns: u64) !void {
+    app.window.render_requested = true;
+    app.tick(now_ns);
+    app.window.queue.push(.{ .input = .{ .key_down = chord(.@"return", .{}) } });
+    app.tick(now_ns + 1);
+    try testing.expectEqual(@as(u32, 0), app.window.queue.count);
+}
+
 test "menu actions on a focused text field are disabled while IME composition is active" {
     const Driver = core_driver.CoreDriver(todo.App);
     const driver = try testing.allocator.create(Driver);

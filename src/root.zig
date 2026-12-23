@@ -67,6 +67,7 @@ pub const actions = struct {
     pub const Copy = core.actions.Copy;
     pub const Paste = core.actions.Paste;
     pub const SelectAll = core.actions.SelectAll;
+    pub const Submit = core.actions.Submit;
     pub const Unbind = core.actions.Unbind;
     pub const TextCommand = core.actions.TextCommand;
 };

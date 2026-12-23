@@ -10,6 +10,10 @@ pub const Copy = struct {};
 pub const Paste = struct {};
 pub const SelectAll = struct {};
 
+/// Return in a single-line field. A field binds it only when the app asks for it, so the key
+/// otherwise still reaches `on_key`.
+pub const Submit = struct {};
+
 pub const Unbind = struct {};
 
 pub const TextCommand = enum(u8) {
@@ -101,6 +105,7 @@ pub const cut = element.action(Cut);
 pub const copy = element.action(Copy);
 pub const paste = element.action(Paste);
 pub const select_all = element.action(SelectAll);
+pub const submit = element.action(Submit);
 pub const unbind = element.action(Unbind);
 
 test "every command is a move, a delete, or an edit, and moves decode both ways" {

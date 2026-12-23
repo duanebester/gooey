@@ -70,6 +70,7 @@ const Intent = enum {
     open,
     select,
     send,
+    send_key,
     scroll,
     wait,
 };
@@ -101,6 +102,7 @@ pub const ChatModel = struct {
         discarded: u32 = 0,
         backdrops: u32 = 0,
         sent: u32 = 0,
+        key_sends: u32 = 0,
         busy_refusals: u32 = 0,
         full_refusals: u32 = 0,
         partial_updates: u32 = 0,
@@ -180,6 +182,7 @@ pub const ChatModel = struct {
             },
             .select => click_control(view, .option, stations[self.target.?]),
             .send => click_center(hit_bounds(view, send_button)),
+            .send_key => .{ .key = .{ .key = .@"return", .modifiers = .{} } },
             .scroll => .{ .scroll = .{
                 .x = 400,
                 .y = 360,
@@ -213,6 +216,7 @@ pub const ChatModel = struct {
         }
         const draft = self.rooms[self.selected].draft();
         if (draft.len != 0) {
+            if (roll >= 88 and self.focus == self.composer()) return .send_key;
             if (roll >= 76) return .send;
             if (roll >= 46 or draft.len >= 24) return .clear;
         }
@@ -326,6 +330,14 @@ pub const ChatModel = struct {
                 if (self.streaming()) self.counts.switched_streams += 1;
             },
             .send => self.submit(win, room),
+            // The same rules as the Send button, but the composer keeps the focus.
+            .send_key => {
+                assert(self.focus == self.composer());
+                const sent = self.counts.sent;
+                self.submit(win, room);
+                self.focus = self.composer();
+                self.counts.key_sends += self.counts.sent - sent;
+            },
             .scroll => {
                 room.above_end = !room.above_end;
                 self.focus = null;

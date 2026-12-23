@@ -18,7 +18,7 @@ const Scope = enum { fields, lines, editor };
 
 const Entry = struct { keys: []const u8, command: TextCommand, scope: Scope };
 
-const Standard = struct { keys: []const u8, action: u64 };
+const Standard = struct { keys: []const u8, action: u64, context: ?element.KeyContext = null };
 
 const mac_text = [_]Entry{
     .{ .keys = "left", .command = .move_backward, .scope = .fields },
@@ -106,6 +106,8 @@ const mac_standard = [_]Standard{
     .{ .keys = "cmd-c", .action = actions.copy },
     .{ .keys = "cmd-v", .action = actions.paste },
     .{ .keys = "cmd-a", .action = actions.select_all },
+    .{ .keys = "enter", .action = actions.submit, .context = context_input },
+    .{ .keys = "numpadenter", .action = actions.submit, .context = context_input },
 };
 
 const pc_standard = [_]Standard{
@@ -116,6 +118,8 @@ const pc_standard = [_]Standard{
     .{ .keys = "ctrl-c", .action = actions.copy },
     .{ .keys = "ctrl-v", .action = actions.paste },
     .{ .keys = "ctrl-a", .action = actions.select_all },
+    .{ .keys = "enter", .action = actions.submit, .context = context_input },
+    .{ .keys = "numpadenter", .action = actions.submit, .context = context_input },
 };
 
 pub const text_mac: []const Binding = expand(&mac_standard, &mac_text, .mac);
@@ -148,6 +152,7 @@ fn expand(
             table[count] = .{
                 .keys = binding.keys,
                 .action = binding.action,
+                .key_context = binding.context,
                 .convention = convention,
             };
             count += 1;
@@ -181,7 +186,8 @@ fn expectComplete(comptime convention: Convention) !void {
             try std.testing.expect(binding.context != 0);
             seen[@intCast(binding.arg)] = true;
         } else {
-            try std.testing.expectEqual(@as(u64, 0), binding.context);
+            const context = if (binding.action == actions.submit) context_input.hash else 0;
+            try std.testing.expectEqual(context, binding.context);
             standard_count += 1;
         }
         for (table[0..index]) |earlier| {
@@ -190,7 +196,7 @@ fn expectComplete(comptime convention: Convention) !void {
         }
     }
     for (seen) |covered| try std.testing.expect(covered);
-    try std.testing.expect(standard_count >= 6);
+    try std.testing.expect(standard_count >= 8);
 }
 
 test "each platform table covers every command once per keystroke and context" {
@@ -260,8 +266,10 @@ test "Linux and Windows move by word with Ctrl and reach the text's ends with Ct
     try std.testing.expectEqual(@as(?keymap.Match, null), find(.pc, "alt-left", area));
 }
 
-test "Return and Tab are commands only where a field has lines or indents" {
-    try std.testing.expectEqual(@as(?keymap.Match, null), find(.pc, "enter", context_input));
+test "Return submits an input, and Return and Tab edit only where a field has lines or indents" {
+    try std.testing.expectEqual(actions.submit, find(.mac, "enter", context_input).?.action);
+    try std.testing.expectEqual(actions.submit, find(.pc, "numpadenter", context_input).?.action);
+    try std.testing.expectEqual(@as(?keymap.Match, null), find(.pc, "shift-enter", context_input));
     try expectCommand(.pc, "enter", context_area, .newline);
     try std.testing.expectEqual(@as(?keymap.Match, null), find(.mac, "tab", context_area));
     try expectCommand(.mac, "tab", context_editor, .indent);

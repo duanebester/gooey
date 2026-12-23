@@ -372,8 +372,9 @@ fn pinExactLeaves() void {
             "tweenOn",               "loop",               "motion",
         });
         expectDecls(gooey.actions, "gooey.actions", &.{
-            "Undo",  "Redo",      "Cut",    "Copy",
-            "Paste", "SelectAll", "Unbind", "TextCommand",
+            "Undo",        "Redo",      "Cut",    "Copy",
+            "Paste",       "SelectAll", "Submit", "Unbind",
+            "TextCommand",
         });
         expectDecls(gooey.keymaps, "gooey.keymaps", &.{
             "Binding",       "text_default", "text_mac",       "text_pc",
