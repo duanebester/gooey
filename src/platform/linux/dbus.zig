@@ -18,6 +18,7 @@ pub const TIMEOUT_USE_DEFAULT: c_int = -1;
 pub const PORTAL_BUS_NAME = "org.freedesktop.portal.Desktop";
 pub const PORTAL_OBJECT_PATH = "/org/freedesktop/portal/desktop";
 pub const PORTAL_FILE_CHOOSER_INTERFACE = "org.freedesktop.portal.FileChooser";
+pub const PORTAL_OPEN_URI_INTERFACE = "org.freedesktop.portal.OpenURI";
 pub const PORTAL_REQUEST_INTERFACE = "org.freedesktop.portal.Request";
 pub const PORTAL_SETTINGS_INTERFACE = "org.freedesktop.portal.Settings";
 

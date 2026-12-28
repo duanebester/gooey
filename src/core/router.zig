@@ -1724,6 +1724,7 @@ fn call(window: *Window, handler: handler_mod.Handler, effects: *handler_mod.Eff
     // malformed handles reach the normal diagnostics.
     if (window.store.target_stale(handler.target, window.awaiting_flip)) return;
     effects.clipboard = &window.clipboard;
+    effects.url_opener = &window.url_opener;
     effects.store = window.store;
     effects.jobs = &window.jobs;
     effects.media = &window.media;

@@ -4,6 +4,7 @@ const platform_mod = @import("platform.zig");
 const window_mod = @import("window.zig");
 const interface = @import("../interface.zig");
 const clipboard = @import("clipboard.zig");
+const open_url = @import("open_url.zig");
 const file_dialog = @import("file_dialog.zig");
 const core_window = @import("../../core/window.zig");
 const core_limits = @import("../../core/limits.zig");
@@ -208,6 +209,7 @@ pub const Host = struct {
             .read = clipboardRead,
             .write = clipboardWrite,
         };
+        self.core.url_opener.service = .{ .context = self, .open = openUrl };
         self.window.setImeEnabled(false);
         self.core.bindScreenReader(&self.window.uia_host, null);
         assert(self.window.core != null);
@@ -237,6 +239,7 @@ pub const Host = struct {
         self.core.file_dialog = null;
         self.core.bindWake(null);
         self.core.clipboard.service = null;
+        self.core.url_opener.service = null;
         self.core.unbindScreenReader();
     }
 
@@ -697,6 +700,10 @@ fn clipboardRead(_: *anyopaque, out: []u8) u32 {
 
 fn clipboardWrite(_: *anyopaque, text: []const u8) void {
     if (!clipboard.setText(text)) std.log.warn("core host: clipboard write failed", .{});
+}
+
+fn openUrl(_: *anyopaque, url: [:0]const u8) void {
+    if (!open_url.open(url)) std.log.warn("core host: could not open {s}", .{url});
 }
 
 comptime {

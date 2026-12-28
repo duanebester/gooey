@@ -190,6 +190,7 @@ pub const Host = struct {
             .read = clipboardRead,
             .write = clipboardWrite,
         };
+        core.url_opener.service = .{ .context = self, .open = openUrl };
         assert(core.file_dialog == null);
     }
 
@@ -394,4 +395,9 @@ fn clipboardRead(_: *anyopaque, out: []u8) u32 {
 fn clipboardWrite(_: *anyopaque, text: []const u8) void {
     assert(text.len > 0);
     _ = clipboard.setText(text);
+}
+
+fn openUrl(_: *anyopaque, url: [:0]const u8) void {
+    assert(url.len > 0);
+    imports.openUrl(url.ptr, @intCast(url.len));
 }

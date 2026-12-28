@@ -11,6 +11,7 @@ const jobs_mod = @import("jobs.zig");
 const retained_mod = @import("retained.zig");
 const text_engine = @import("text_engine.zig");
 const clipboard_mod = @import("clipboard.zig");
+const url_mod = @import("url.zig");
 const element = @import("element.zig");
 const theme_mod = @import("theme.zig");
 const limits_mod = @import("limits.zig");
@@ -607,6 +608,7 @@ pub const Window = struct {
     editors_reserved: bool,
     clipboard: clipboard_mod.Clipboard,
     clipboard_bytes: []u8,
+    url_opener: url_mod.Opener,
     dialog_request_bytes: []u8,
     packed_frame: PackedFrame,
     texture_slots: texture_slots_mod.TextureSlots,
@@ -1175,6 +1177,7 @@ fn initRuntimeStorage(self: *Window, gpa: std.mem.Allocator, options: *const Opt
     self.clipboard_bytes = try gpa.alloc(u8, clipboardBytes(&limits.text));
     errdefer gpa.free(self.clipboard_bytes);
     self.clipboard = .init(self.clipboard_bytes);
+    self.url_opener = .{};
     self.dialog_request_bytes = try gpa.alloc(u8, limits.events.dialog_path_bytes_max);
     errdefer gpa.free(self.dialog_request_bytes);
     try initRenderTargets(self, limits);

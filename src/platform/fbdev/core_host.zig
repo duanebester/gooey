@@ -108,6 +108,7 @@ pub const Host = struct {
             .read = clipboardRead,
             .write = clipboardWrite,
         };
+        self.core.url_opener.service = .{ .context = self, .open = openUrl };
         self.core.bindViewport(.{
             .width = @floatCast(self.window.size.width),
             .height = @floatCast(self.window.size.height),
@@ -127,6 +128,7 @@ pub const Host = struct {
         self.core.file_dialog = null;
         self.core.bindWake(null);
         self.core.clipboard.service = null;
+        self.core.url_opener.service = null;
         clipboard.release(self.core.gpa);
         _ = std.c.close(self.wake_fd);
         self.wake_fd = -1;
@@ -277,6 +279,10 @@ fn clipboardRead(_: *anyopaque, out: []u8) u32 {
 
 fn clipboardWrite(_: *anyopaque, text: []const u8) void {
     if (!clipboard.setText(text)) std.log.warn("fbdev core host: clipboard write failed", .{});
+}
+
+fn openUrl(_: *anyopaque, url: [:0]const u8) void {
+    std.log.warn("fbdev core host: no browser to open {s} here", .{url});
 }
 
 fn eventFd() !posix.fd_t {

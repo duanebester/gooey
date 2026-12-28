@@ -1538,6 +1538,15 @@
             console.warn("[Gooey] Clipboard write failed:", err);
           });
         },
+
+        // The core allows only http, https and mailto. This runs in the frame after the click,
+        // within the few seconds browsers let a click open a tab. A mail link opened in a new
+        // tab would leave that tab blank.
+        openUrl: (ptr, len) => {
+          const url = getString(ptr, len);
+          const target = /^mailto:/i.test(url) ? "_self" : "_blank";
+          window.open(url, target, "noopener,noreferrer");
+        },
       };
 
       async function init() {

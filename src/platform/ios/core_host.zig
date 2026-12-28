@@ -35,6 +35,7 @@ const window_mod = @import("window.zig");
 const touch_mod = @import("touch.zig");
 const keyboard = @import("keyboard.zig");
 const clipboard = @import("clipboard.zig");
+const open_url = @import("open_url.zig");
 const uikit = @import("uikit.zig");
 const play = @import("play.zig");
 const text_input = @import("text_input.zig");
@@ -244,6 +245,7 @@ pub const Host = struct {
         });
         errdefer self.text_input_state.deinit(gpa);
         self.core.clipboard.service = try clipboard.init();
+        self.core.url_opener.service = .{ .context = self, .open = openUrl };
         if (play.enabled) self.player.initInPlace(playSink(self));
         self.bindCore();
         errdefer self.unbindCore();
@@ -307,6 +309,7 @@ pub const Host = struct {
         self.core.unbindScreenReader();
         clipboard.deinit(&self.core.clipboard.service.?);
         self.core.clipboard.service = null;
+        self.core.url_opener.service = null;
     }
 
     pub fn scheduleTick(self: *Host) void {
@@ -762,4 +765,8 @@ fn playRotate(context: *anyopaque, landscape: bool) void {
         uikit.orientation_mask_landscape_right
     else
         uikit.orientation_mask_portrait);
+}
+
+fn openUrl(_: *anyopaque, url: [:0]const u8) void {
+    if (!open_url.open(url)) std.log.warn("iOS host: could not open {s}", .{url});
 }

@@ -228,6 +228,19 @@ pub extern "shell32" fn SHCreateItemFromParsingName(
     ppv: *?*anyopaque,
 ) callconv(.winapi) HRESULT;
 
+pub const SW_SHOWNORMAL: i32 = 1;
+/// `ShellExecuteW` returns a value above this on success and an error code otherwise.
+pub const shell_execute_error_max: usize = 32;
+
+pub extern "shell32" fn ShellExecuteW(
+    hwnd: ?win32.HWND,
+    lpOperation: win32.LPCWSTR,
+    lpFile: win32.LPCWSTR,
+    lpParameters: ?win32.LPCWSTR,
+    lpDirectory: ?win32.LPCWSTR,
+    nShowCmd: i32,
+) callconv(.winapi) usize;
+
 fn assertSlot(comptime VTable: type, comptime name: []const u8, comptime slot: u32) void {
     assert(@offsetOf(VTable, name) == slot * @sizeOf(usize));
 }
