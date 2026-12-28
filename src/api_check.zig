@@ -180,6 +180,7 @@ fn pinEffects() void {
         _ = @TypeOf(Effects.followSystemTheme);
         _ = @TypeOf(Effects.setFont);
         _ = @TypeOf(Effects.announce);
+        _ = @TypeOf(Effects.copyText);
         _ = @TypeOf(Effects.create);
         _ = @TypeOf(Effects.remove);
         _ = @TypeOf(Effects.handler);

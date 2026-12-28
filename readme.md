@@ -608,6 +608,7 @@ returns.
 | `setTheme(theme)`, `setFont(name, size)` | Switch the theme or the app font family.            |
 | `followSystemTheme()`                    | Undo `setTheme` and follow the system again.        |
 | `announce(text, politeness)`             | Ask the screen reader to speak.                     |
+| `copyText(text)`                         | Put text on the system clipboard; see below.        |
 | `create(T, value)`, `remove(T, handle)`  | Create or remove an entity.                         |
 | `handler(method)`                        | A root-state handler for a completion.              |
 | `inputEvent()`, `completionEvent()`      | What invoked this handler.                          |
@@ -619,6 +620,20 @@ returns.
 | `cancelJob(id)`                          | Cancel a job; its `on_done` reports `.cancelled`.   |
 | `jobResult(Job)`, `jobDone()`, `jobId()` | The job result or end being delivered.              |
 | `scrollTo(id, target)`                   | Scroll a box: start, end, offset, or keyed child.   |
+
+**Copying text.** `copyText` serves a Copy button. It takes its own copy of the text, so a
+stack buffer is fine, and empty text leaves the clipboard as it was. It holds as much as the
+app's largest kind of text field in `limits.text`: 1 KiB at `nano`, 64 KiB at `small`, and
+128 KiB at `standard`. Longer text returns `error.TextTooLong` and is never cut. No call reads
+the clipboard, since a web page cannot read it on demand; pasting stays with the text fields.
+
+```zig
+    pub fn copyLink(self: *State, effects: *Effects) void {
+        effects.copyText(self.link) catch |err| switch (err) {
+            error.TextTooLong => self.message = "The link is too long to copy",
+        };
+    }
+```
 
 **File dialogs.** A handler requests a dialog and names the handler that receives the
 outcome. The dialog opens on the main thread after the handler returns, and the outcome
