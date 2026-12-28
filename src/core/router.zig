@@ -131,7 +131,7 @@ pub const Query = struct {
     }
 };
 
-fn hitIndex(frame: *const records.Frame, point: Point) u32 {
+pub fn hitIndex(frame: *const records.Frame, point: Point) u32 {
     assert(frame.hit_count <= frame.hits.len);
     assert(frame.modal_hit_start <= frame.hit_count);
     var index = frame.hit_count;

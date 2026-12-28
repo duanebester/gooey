@@ -23,17 +23,16 @@ test "a full simulation script accepts 63 named keys and one expectation" {
 fn replay(comptime seed: u64, comptime expected_focus: bool) !void {
     const keep_editing = seed % 2 == 0;
     try gooey.testing.simulate(chat.App, seed, &.{
-        .{ .click = .{ .x = 100, .y = 645 } },
+        .{ .click_on = .{ .role = .textbox } },
         .{ .text = "Wind tonight?" },
         .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = true } },
-        // The fixed 800 by 720 replay clicks the center of the rendered Clear button.
-        .{ .click = .{ .x = 676, .y = 648 } },
+        .{ .click_on = .{ .role = .button, .name = "Clear" } },
         .{ .expect = .{ .role = .alertdialog, .name = "Clear draft?" } },
         // Opening focuses Cancel; Return closes only by pressing it, keeping the draft.
         .{ .key = .@"return" },
         .{ .absent = .alertdialog },
         .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = true } },
-        .{ .click = .{ .x = 676, .y = 648 } },
+        .{ .click_on = .{ .role = .button, .name = "Clear" } },
         .{ .expect = .{ .role = .alertdialog } },
         if (keep_editing) .{ .key = .escape } else .{ .click = .{ .x = 100, .y = 200 } },
         .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = expected_focus } },

@@ -189,6 +189,77 @@ fn submitPress(app: *SubmitApp, now_ns: u64) !void {
     try testing.expectEqual(@as(u32, 0), app.window.queue.count);
 }
 
+const SimulationStep = gooey.testing.SimulationStep;
+
+/// Adds `count` todos through the real field, two steps each after the first click.
+fn addTodos(comptime names: []const []const u8) [1 + 2 * names.len]SimulationStep {
+    var steps: [1 + 2 * names.len]SimulationStep = undefined;
+    steps[0] = .{ .click_on = .{ .role = .textbox } };
+    for (names, 0..) |name, index| {
+        steps[1 + 2 * index] = .{ .text = name };
+        steps[2 + 2 * index] = .{ .key = .@"return" };
+    }
+    return steps;
+}
+
+// Every todo row has a Delete button and the page has more, so each step here needs a name or
+// an index. The rows that remain show which button each click reached.
+test "simulate reaches one of several buttons by name and index" {
+    const steps = comptime addTodos(&.{ "milk", "eggs", "bread" }) ++ [_]SimulationStep{
+        .{ .expect = .{ .role = .button, .name = "Add" } },
+        .{ .expect = .{ .role = .button, .name = "Delete", .index = 2 } },
+        .{ .click_on = .{ .role = .button, .name = "Delete", .index = 1 } },
+        .{ .expect = .{ .role = .checkbox, .index = 0, .name = "milk" } },
+        .{ .expect = .{ .role = .checkbox, .name = "bread" } },
+        .{ .absent_named = .{ .role = .checkbox, .name = "eggs" } },
+        .{ .click_on = .{ .role = .checkbox, .name = "milk" } },
+        .{ .click_on = .{ .role = .button, .name = "Clear completed" } },
+        .{ .absent_named = .{ .role = .checkbox, .name = "milk" } },
+        .{ .expect = .{ .role = .checkbox, .name = "bread" } },
+    };
+    try gooey.testing.simulate(todo.App, 1, &steps);
+}
+
+// A target that is missing, repeated or absent only by claim must fail with its own error, or a
+// script could pass while testing the wrong control.
+test "simulate refuses a target it cannot single out" {
+    const Case = struct { step: SimulationStep, expected: anyerror };
+    const cases = comptime [_]Case{
+        .{
+            .step = .{ .expect = .{ .role = .button, .name = "Delete" } },
+            .expected = error.AmbiguousRole,
+        },
+        .{
+            .step = .{ .expect = .{ .role = .button, .name = "Delete", .index = 2 } },
+            .expected = error.MissingIndex,
+        },
+        .{
+            .step = .{ .expect = .{ .role = .button, .name = "delete" } },
+            .expected = error.NameMismatch,
+        },
+        .{ .step = .{ .expect = .{ .role = .slider } }, .expected = error.MissingRole },
+        .{
+            .step = .{ .absent_named = .{ .role = .checkbox, .name = "eggs" } },
+            .expected = error.UnexpectedRole,
+        },
+    };
+    inline for (cases) |case| {
+        const steps = comptime addTodos(&.{ "milk", "eggs" }) ++ [_]SimulationStep{case.step};
+        try testing.expectError(case.expected, gooey.testing.simulate(todo.App, 1, &steps));
+    }
+}
+
+// The list scrolls its last row out of view, where no click can land on it.
+test "simulate refuses to click a target scrolled out of view" {
+    const names: [20][]const u8 = @splat("todo");
+    const hidden = comptime addTodos(&names) ++ [_]SimulationStep{
+        .{ .expect = .{ .role = .checkbox, .index = 19 } },
+        .{ .click_on = .{ .role = .checkbox, .index = 19 } },
+        .{ .absent = .slider },
+    };
+    try testing.expectError(error.TargetHidden, gooey.testing.simulate(todo.App, 1, &hidden));
+}
+
 /// A page and its dialog that both have a Delete button. The dialog also holds a link that
 /// its scroll box hides.
 const ModalNamesState = struct {
@@ -254,6 +325,24 @@ const ModalNamesApp = gooey.App(ModalNamesState, ModalNamesState.render, .{
     .limits = .small,
 });
 
+// While the dialog is open, "Delete" means the dialog's button and the page's status is out of
+// reach. Closing it brings the page back.
+test "simulate ignores what is behind an open modal" {
+    try gooey.testing.simulate(ModalNamesApp, 1, &.{
+        .{ .click_on = .{ .role = .button, .name = "Delete" } },
+        .{ .expect = .{ .role = .dialog } },
+        .{ .absent = .status },
+        .{ .expect = .{ .role = .link, .name = "terms" } },
+        .{ .click_on = .{ .role = .button, .name = "Delete" } },
+        .{ .absent = .dialog },
+        .{ .expect = .{ .role = .status, .value = "1" } },
+    });
+    try testing.expectError(error.MissingRole, gooey.testing.simulate(ModalNamesApp, 1, &.{
+        .{ .click_on = .{ .role = .button, .name = "Delete" } },
+        .{ .expect = .{ .role = .status } },
+    }));
+}
+
 // A screen reader reads a dialog's links in or out of view, so its press must run one that is
 // scrolled away. The router drops a press on anything recorded behind the modal.
 test "a screen reader press follows a link scrolled out of view inside a modal" {
@@ -273,6 +362,58 @@ test "a screen reader press follows a link scrolled out of view inside a modal" 
     }));
     app.tick(1);
     try testing.expectEqual(@as(u32, 1), app.state.followed);
+}
+
+const ReachState = struct {
+    presses: u32 = 0,
+
+    pub fn press(self: *ReachState) void {
+        self.presses += 1;
+    }
+
+    pub fn pick(_: *ReachState, _: u32) void {}
+
+    fn render(cx: *Cx) void {
+        const presses = cx.fmt("{d}", .{cx.state(ReachState).presses});
+        const list: ui.Style = .{ .height = .{ .fixed = 50 }, .scroll = .{} };
+        cx.render(ui.box(.{ .style = .{ .width = .fill, .height = .fill } }, .{
+            components.Select{
+                .key = "menu",
+                .options = components.choices(&.{ "A", "B", "C" }, ReachState.pick),
+                .selected = null,
+                .width = 200,
+            },
+            components.Button{ .label = "Under", .on_click = cx.on(ReachState.press, .{}) },
+            ui.box(.{ .key = .{ .name = "list" }, .style = list }, .{
+                ui.box(.{ .style = .{ .height = .{ .fixed = 40 } } }, .{}),
+                components.Button{ .label = "Cut", .on_click = cx.on(ReachState.press, .{}) },
+            }),
+            ui.box(.{ .a11y = .{ .role = .status, .value = presses } }, .{}),
+        }));
+    }
+};
+
+const ReachApp = gooey.App(ReachState, ReachState.render, .{
+    .title = "Reach",
+    .width = 300,
+    .height = 400,
+    .limits = .small,
+});
+
+// Only the top 10 px of the Cut button show, so its layout center is clipped away and the click
+// must aim at the visible part. An open menu lies over Under without being modal.
+test "simulate clicks the visible part of a target and not what lies over it" {
+    try gooey.testing.simulate(ReachApp, 1, &.{
+        .{ .click_on = .{ .role = .button, .name = "Cut" } },
+        .{ .expect = .{ .role = .status, .value = "1" } },
+        .{ .click_on = .{ .role = .button, .name = "Under" } },
+        .{ .expect = .{ .role = .status, .value = "2" } },
+    });
+    try testing.expectError(error.TargetCovered, gooey.testing.simulate(ReachApp, 1, &.{
+        .{ .click_on = .{ .role = .combobox } },
+        .{ .click_on = .{ .role = .button, .name = "Under" } },
+        .{ .absent = .slider },
+    }));
 }
 
 const CopyState = struct {

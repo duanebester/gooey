@@ -121,20 +121,24 @@ the reply in `State`, and the next render displays it.
 
 `gooey.testing.simulate` runs your app headlessly. This excerpt from the
 [Fieldnotes test](src/examples/chat_simulation.zig) clicks the composer, types a draft,
-and checks the displayed textbox without reading `State` or calling a handler directly.
+and checks the displayed controls without reading `State` or calling a handler directly.
 
 ```zig
 try gooey.testing.simulate(chat.App, seed, &.{
-    .{ .click = .{ .x = 100, .y = 645 } },
+    .{ .click_on = .{ .role = .textbox } },
     .{ .text = "Wind tonight?" },
     .{ .expect = .{ .role = .textbox, .value = "Wind tonight?", .focused = true } },
+    .{ .click_on = .{ .role = .button, .name = "Clear" } },
+    .{ .expect = .{ .role = .alertdialog, .name = "Clear draft?" } },
 });
 ```
 
-The script chooses the inputs. The seed varies the virtual time between them. The full test
-opens a dialog and checks that dismissing it preserves the draft. Run `zig build simulate-chat`
-from a macOS or Linux checkout. See [simulation](docs/simulation.md) for the single-window,
-64-step limit and how expectations match a unique role.
+Steps find controls by role and accessible name, as a screen reader does. When several match,
+such as a Delete button per row, add `.index`, counted from 0. The script chooses the inputs.
+The seed varies the virtual time between them. The full test opens a dialog and checks that
+dismissing it preserves the draft. Run `zig build simulate-chat` from a macOS or Linux
+checkout. See [simulation](docs/simulation.md) for the single-window, 64-step limit and how
+steps pick their targets.
 
 ### How Gooey tests itself
 
