@@ -11,6 +11,11 @@ pub const State = struct {
     pub fn open(self: *State) void {
         self.opened += 1;
     }
+
+    pub fn openDesign(self: *State, effects: *gooey.Effects) void {
+        effects.openUrl(design_url) catch unreachable; // A fixed URL that always passes.
+        self.opened += 1;
+    }
 };
 
 pub const App = gooey.App(State, render, .{
@@ -31,6 +36,8 @@ const limits = blk: {
 };
 
 pub const main = App.main;
+
+const design_url = "https://github.com/duanebester/gooey/blob/main/docs/rich-text.md";
 
 const page: ColorToken = .bg;
 const card: ColorToken = .surface;
@@ -95,7 +102,7 @@ fn links(cx: *Cx) [5]ui.Span {
         .{ .text = "See " },
         .{
             .text = "the rich text design",
-            .link = .{ .on_click = open, .href = "docs/rich-text.md" },
+            .link = .{ .on_click = cx.on(State.openDesign, .{}), .href = design_url },
         },
         .{ .text = " or run " },
         .{

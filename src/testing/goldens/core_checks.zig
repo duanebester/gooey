@@ -518,6 +518,84 @@ test "effects.copyText puts whole text on the clipboard or refuses it" {
     try testing.expectEqual(internals.lifecycle.Lifecycle.running, app.guard.lifecycle);
 }
 
+const OpenState = struct {
+    url: []const u8 = "",
+    refused: ?Effects.OpenUrlError = null,
+    second: ?Effects.OpenUrlError = null,
+
+    /// Opens from a stack buffer that is overwritten before the handler returns, then asks for
+    /// a second URL in the same drain.
+    pub fn open(self: *OpenState, effects: *Effects) void {
+        var scratch: [64]u8 = undefined;
+        @memcpy(scratch[0..self.url.len], self.url);
+        self.refused = null;
+        self.second = null;
+        effects.openUrl(scratch[0..self.url.len]) catch |err| {
+            self.refused = err;
+            return;
+        };
+        @memset(&scratch, '#');
+        effects.openUrl("https://second.dev") catch |err| {
+            self.second = err;
+        };
+    }
+
+    fn render(cx: *Cx) void {
+        cx.render(components.Button{ .label = "Open", .on_click = cx.on(OpenState.open, .{}) });
+    }
+};
+
+const OpenApp = gooey.App(OpenState, OpenState.render, .{
+    .title = "Open",
+    .width = 200,
+    .height = 100,
+    .limits = .nano,
+});
+
+const OpenedUrls = struct {
+    bytes: [64]u8 = undefined,
+    len: u32 = 0,
+    count: u32 = 0,
+
+    fn open(context: *anyopaque, url: [:0]const u8) void {
+        const self: *OpenedUrls = @ptrCast(@alignCast(context));
+        assert(url[url.len] == 0);
+        @memcpy(self.bytes[0..url.len], url);
+        self.len = @intCast(url.len);
+        self.count += 1;
+    }
+};
+
+// Each click runs a handler that opens a URL. The fake platform records what reaches it: the
+// first URL of a drain, whole, and nothing for one the check refuses.
+test "effects.openUrl opens one checked URL per drain" {
+    const app = try testing.allocator.create(OpenApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    var opened = OpenedUrls{};
+    app.window.url_opener.service = .{ .context = &opened, .open = OpenedUrls.open };
+    app.tick(0);
+
+    const Case = struct { url: []const u8, count: u32, refused: ?Effects.OpenUrlError = null };
+    const cases = [_]Case{
+        .{ .url = "https://first.dev/?a=b", .count = 1 },
+        .{ .url = "file:///etc/hosts", .count = 1, .refused = error.UrlSchemeRefused },
+        .{ .url = "mailto:a@b.dev", .count = 2 },
+    };
+    for (cases, 1..) |case, step| {
+        app.state.url = case.url;
+        app.window.queue.push(.{ .input = .{ .mouse_down = mouse(10, 10) } });
+        app.window.queue.push(.{ .input = .{ .mouse_up = mouse(10, 10) } });
+        app.tick(step);
+        try testing.expectEqual(case.refused, app.state.refused);
+        try testing.expectEqual(case.count, opened.count);
+        if (case.refused != null) continue;
+        try testing.expectEqualStrings(case.url, opened.bytes[0..opened.len]);
+        try testing.expectEqual(error.UrlBusy, app.state.second.?);
+    }
+}
+
 test "menu actions on a focused text field are disabled while IME composition is active" {
     const Driver = core_driver.CoreDriver(todo.App);
     const driver = try testing.allocator.create(Driver);

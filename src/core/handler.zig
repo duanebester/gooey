@@ -7,6 +7,7 @@ const platform_interface = @import("../platform/interface.zig");
 const Theme = @import("theme.zig").Theme;
 const Live = @import("../accessibility/types.zig").Live;
 const Clipboard = @import("clipboard.zig").Clipboard;
+const url_mod = @import("url.zig");
 const entities = @import("entities.zig");
 const retained_mod = @import("retained.zig");
 const records = @import("records.zig");
@@ -243,6 +244,7 @@ pub const Effects = struct {
     announcement: ?Announcement,
     click_request: ?ElementId,
     clipboard: ?*Clipboard,
+    url_opener: ?*url_mod.Opener,
     store: ?*Store,
     current: ElementId,
     pointer_drag: ?PointerDrag,
@@ -290,6 +292,7 @@ pub const Effects = struct {
     pub const DialogError = error{DialogBusy};
 
     pub const CopyError = error{TextTooLong};
+    pub const OpenUrlError = url_mod.Error;
 
     pub const DragStart = struct { id: ElementId, started: bool };
 
@@ -353,6 +356,7 @@ pub const Effects = struct {
             .announcement = null,
             .click_request = null,
             .clipboard = null,
+            .url_opener = null,
             .store = null,
             .current = current,
             .pointer_drag = null,
@@ -644,6 +648,22 @@ pub const Effects = struct {
         assert(std.unicode.utf8ValidateSlice(text));
         clipboard.write(text);
         assert(clipboard.pending_len.? == text.len);
+    }
+
+    /// Opens `url` in the user's browser or mail app once this drain's handlers have run.
+    /// `url` is copied now, so it may live on the handler's stack.
+    ///
+    /// Only absolute `http`, `https` and `mailto` URLs open, so text from outside the app
+    /// cannot start a program or open a local file. Percent-encode anything RFC 3986 does not
+    /// allow, such as a space or an accented letter. Whether the platform then opened it is
+    /// logged, not returned.
+    pub fn openUrl(self: *Effects, url: []const u8) OpenUrlError!void {
+        const opener = self.url_opener orelse std.debug.panic(
+            "effects.openUrl outside a routed handler; on_init opens nothing",
+            .{},
+        );
+        try opener.request(url);
+        assert(opener.pending_len.? == url.len);
     }
 
     pub fn create(self: *Effects, comptime T: type, value: T) Entity(T) {

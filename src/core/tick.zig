@@ -238,6 +238,7 @@ fn drain(window: *Window) bool {
     window.a11y_actions.clear();
     routeVideos(window, videos);
     window.clipboard.flush();
+    window.url_opener.flush();
     window.store.freeRemoved();
     if (window.jobs.runQueued()) window.render_requested = true;
     var dialog_ran = false;

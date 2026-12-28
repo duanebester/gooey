@@ -8,6 +8,8 @@ const interface = @import("../interface.zig");
 const file_dialog = @import("file_dialog.zig");
 const appearance_mod = @import("appearance.zig");
 const clipboard = @import("clipboard.zig");
+const open_url = @import("open_url.zig");
+const dbus = @import("dbus.zig");
 const linux_backend = @import("../linux_backend.zig");
 const core_window = @import("../../core/window.zig");
 const core_element = @import("../../core/element.zig");
@@ -134,6 +136,8 @@ pub const Host = struct {
     dialog: ?PendingDialog,
     dialog_paths: []u8,
     appearance_watch: ?appearance_mod.Watch,
+    /// Kept until the next URL or exit, because the portal drops a leaving client's request.
+    url_connection: ?dbus.Connection,
 
     frame_callback: ?*wayland.Callback,
     frame_callback_deadline_ns: u64,
@@ -182,6 +186,7 @@ pub const Host = struct {
         self.ime_rect = null;
         self.ime_owner = null;
         self.dialog = null;
+        self.url_connection = null;
         self.appearance_watch = null;
         self.frame_callback = null;
         self.frame_callback_deadline_ns = 0;
@@ -261,6 +266,7 @@ pub const Host = struct {
             .read = clipboardRead,
             .write = clipboardWrite,
         };
+        self.core.url_opener.service = .{ .context = self, .open = openUrl };
         self.core.bindScreenReader(null, null);
         self.core.bindViewport(.{
             .width = @floatCast(self.window.size.width),
@@ -284,6 +290,7 @@ pub const Host = struct {
         if (self.dialog) |*pending| pending.request.close();
         self.dialog = null;
         self.closeAppearance();
+        self.closeUrlConnection();
         if (self.thread) |thread| {
             self.stopping.store(true, .release);
             signal(self.render_wake_fd);
@@ -298,6 +305,11 @@ pub const Host = struct {
         assert(self.dialog == null);
     }
 
+    fn closeUrlConnection(self: *Host) void {
+        if (self.url_connection) |*connection| connection.deinit();
+        self.url_connection = null;
+    }
+
     fn unbindWindow(self: *Host) void {
         assert(self.thread == null);
         if (cpu_renderer) self.window.renderer.setEventQueue(null);
@@ -307,6 +319,7 @@ pub const Host = struct {
         self.core.file_dialog = null;
         self.core.bindWake(null);
         self.core.clipboard.service = null;
+        self.core.url_opener.service = null;
         self.core.unbindScreenReader();
     }
 
@@ -922,4 +935,15 @@ fn clipboardRead(_: *anyopaque, out: []u8) u32 {
 
 fn clipboardWrite(_: *anyopaque, text: []const u8) void {
     if (!clipboard.setText(text)) std.log.warn("core host: clipboard write failed", .{});
+}
+
+fn openUrl(context: *anyopaque, url: [:0]const u8) void {
+    const host: *Host = @ptrCast(@alignCast(context));
+    assert(host.core.phase == .drain);
+    const connection = open_url.open(url) catch |err| {
+        std.log.warn("core host: the portal could not open {s}: {t}", .{ url, err });
+        return;
+    };
+    host.closeUrlConnection();
+    host.url_connection = connection;
 }

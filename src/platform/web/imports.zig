@@ -164,4 +164,6 @@ pub extern "env" fn videoCopyFrame(
 
 pub extern "env" fn clipboardWriteText(ptr: [*]const u8, len: u32) void;
 
+pub extern "env" fn openUrl(ptr: [*]const u8, len: u32) void;
+
 pub extern "env" fn isApplePlatform() bool;

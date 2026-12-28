@@ -231,7 +231,7 @@ fn savePath(scratch: Allocator, dialog: *shell.IFileDialog) DialogError![]const 
     return itemPath(scratch, item);
 }
 
-fn comEnter() Apartment {
+pub fn comEnter() Apartment {
     const result = shell.CoInitializeEx(
         null,
         shell.COINIT_APARTMENTTHREADED | shell.COINIT_DISABLE_OLE1DDE,
@@ -248,7 +248,7 @@ fn comEnter() Apartment {
     return .foreign;
 }
 
-fn comLeave(apartment: Apartment) void {
+pub fn comLeave(apartment: Apartment) void {
     if (apartment == .entered) shell.CoUninitialize();
 }
 

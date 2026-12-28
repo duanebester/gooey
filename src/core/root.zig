@@ -139,6 +139,7 @@ test {
     _ = menu;
     _ = touch;
     _ = @import("clipboard.zig");
+    _ = @import("url.zig");
     _ = @import("text_history.zig");
     _ = @import("images.zig");
     _ = jobs;

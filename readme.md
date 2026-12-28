@@ -613,6 +613,7 @@ returns.
 | `followSystemTheme()`                    | Undo `setTheme` and follow the system again.        |
 | `announce(text, politeness)`             | Ask the screen reader to speak.                     |
 | `copyText(text)`                         | Put text on the system clipboard; see below.        |
+| `openUrl(url)`                           | Open a web or mail link; see below.                 |
 | `create(T, value)`, `remove(T, handle)`  | Create or remove an entity.                         |
 | `handler(method)`                        | A root-state handler for a completion.              |
 | `inputEvent()`, `completionEvent()`      | What invoked this handler.                          |
@@ -638,6 +639,23 @@ the clipboard, since a web page cannot read it on demand; pasting stays with the
         };
     }
 ```
+
+**Opening links.** `openUrl` opens a page in the user's browser, or a `mailto:` link in their
+mail app. A link's `href` only tells screen readers where it goes, so its `on_click` opens it.
+
+```zig
+    pub fn openDocs(self: *State, effects: *Effects) void {
+        effects.openUrl("https://github.com/duanebester/gooey") catch |err| {
+            self.message = @errorName(err);
+        };
+    }
+```
+
+Only absolute `http`, `https` and `mailto` URLs of up to 2,048 bytes open, so a link that came
+from data cannot start a program or open a local file. The rest return an error:
+`UrlSchemeRefused`, `UrlTooLong`, or `UrlInvalid` for relative URLs and characters that need
+percent-encoding. One URL opens per drain; a second returns `UrlBusy`. A platform that cannot
+open one logs a warning. Linux uses the desktop portal, and `fbdev` and EVE have no browser.
 
 **File dialogs.** A handler requests a dialog and names the handler that receives the
 outcome. The dialog opens on the main thread after the handler returns, and the outcome

@@ -402,7 +402,8 @@ pub const Link = struct {
     /// id and the span's index, so inserting a span before it moves focus.
     key: ?Key = null,
     /// The link's URL, kept on its accessibility node as `A11y.href` is for a box, which
-    /// VoiceOver reads as the URL; Gooey never opens it.
+    /// VoiceOver reads as the URL. Gooey never opens it: `on_click` does, with
+    /// `effects.openUrl`.
     href: ?[]const u8 = null,
 };
 
