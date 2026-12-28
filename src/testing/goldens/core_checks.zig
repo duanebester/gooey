@@ -189,6 +189,92 @@ fn submitPress(app: *SubmitApp, now_ns: u64) !void {
     try testing.expectEqual(@as(u32, 0), app.window.queue.count);
 }
 
+/// A page and its dialog that both have a Delete button. The dialog also holds a link that
+/// its scroll box hides.
+const ModalNamesState = struct {
+    open: bool = false,
+    deleted: u32 = 0,
+    followed: u32 = 0,
+
+    pub fn ask(self: *ModalNamesState) void {
+        self.open = true;
+    }
+
+    pub fn delete(self: *ModalNamesState) void {
+        self.open = false;
+        self.deleted += 1;
+    }
+
+    pub fn follow(self: *ModalNamesState) void {
+        self.followed += 1;
+    }
+
+    fn render(cx: *Cx) void {
+        const state = cx.state(ModalNamesState);
+        cx.render(ui.box(.{ .style = .{ .width = .fill, .height = .fill } }, .{
+            components.Button{ .label = "Delete", .on_click = cx.on(ModalNamesState.ask, .{}) },
+            ui.box(.{ .a11y = .{
+                .role = .status,
+                .value = cx.fmt("{d}", .{state.deleted}),
+            } }, .{}),
+            components.Modal(Content){
+                .key = "ask",
+                .open = state.open,
+                .close_on_backdrop = false,
+                .child = .{},
+            },
+        }));
+    }
+
+    const Content = struct {
+        pub fn render(_: Content, cx: *Cx) void {
+            const list: ui.Style = .{ .height = .{ .fixed = 40 }, .scroll = .{} };
+            const spans = [_]ui.Span{.{
+                .text = "terms",
+                .link = .{ .on_click = cx.on(ModalNamesState.follow, .{}) },
+            }};
+            cx.render(ui.box(.{}, .{
+                components.Button{
+                    .label = "Delete",
+                    .on_click = cx.on(ModalNamesState.delete, .{}),
+                },
+                ui.box(.{ .key = .{ .name = "list" }, .style = list }, .{
+                    ui.box(.{ .style = .{ .height = .{ .fixed = 80 } } }, .{}),
+                    ui.rich(&spans, .{}),
+                }),
+            }));
+        }
+    };
+};
+
+const ModalNamesApp = gooey.App(ModalNamesState, ModalNamesState.render, .{
+    .title = "Modal names",
+    .width = 400,
+    .height = 300,
+    .limits = .small,
+});
+
+// A screen reader reads a dialog's links in or out of view, so its press must run one that is
+// scrolled away. The router drops a press on anything recorded behind the modal.
+test "a screen reader press follows a link scrolled out of view inside a modal" {
+    const app = try testing.allocator.create(ModalNamesApp);
+    defer testing.allocator.destroy(app);
+    try app.initHeadless(testing.allocator, testing.io, .{ .scale_factor = 1 });
+    defer app.deinitHeadless();
+    app.state.open = true;
+    app.tick(0);
+    const frame = app.window.rendered();
+    const link = for (frame.a11y[0..frame.a11y_count]) |*node| {
+        if (node.role == .link) break node;
+    } else return error.MissingLink;
+    try testing.expect(app.window.completions.pushA11yAction(.{
+        .action = .press,
+        .id = @backingInt(link.id),
+    }));
+    app.tick(1);
+    try testing.expectEqual(@as(u32, 1), app.state.followed);
+}
+
 const CopyState = struct {
     text: []const u8 = "",
     text_second: ?[]const u8 = null,

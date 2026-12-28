@@ -1220,6 +1220,8 @@ fn placeOffscreenLinks(window: *Window, text: *const TextRuns, view: *const Text
         assert(link.a11y < frame.a11y_count);
         const first = linkLine(window, text, view, @intCast(run_index)).?;
         frame.a11y[link.a11y].bounds = view.lineRect(text, first);
+        // Without its layer, a link in a modal would read as the page behind and lose presses.
+        frame.a11y[link.a11y].fragment = text.links.hit.fragment;
     }
 }
 
